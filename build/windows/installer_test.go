@@ -69,12 +69,20 @@ func TestInstaller(t *testing.T) {
 	}
 	checkProgram(t, program)
 
+	// While nobody has signed in, the page starts by asking for the session of
+	// az. This az shows that the page has loaded and can talk to the program.
+	az := t.TempDir()
+	write(t, filepath.Join(az, "az.bat"), "@type nul > \"%~dp0asked\"\r\n@exit 1\r\n")
 	app := exec.Command(program)
+	app.Env = append(os.Environ(), "PATH="+az+";"+os.Getenv("PATH"))
 	if err := app.Start(); err != nil {
 		t.Fatal(err)
 	}
 	defer app.Process.Kill()
 	window := findWindow(t, "Strongroom")
+	if !soon(func() bool { return exists(filepath.Join(az, "asked")) }) {
+		t.Error("the page does not work")
+	}
 	time.Sleep(5 * time.Second)
 	savePicture(t, os.Getenv("STRONGROOM_PICTURE"))
 	if !exists(webData) {
@@ -117,9 +125,7 @@ func TestInstaller(t *testing.T) {
 	}
 	// It goes on as a copy of itself, after this has returned.
 	run(t, filepath.Join(folder, "uninstall.exe"), "/S")
-	for i := 0; registered() && i < 120; i++ {
-		time.Sleep(500 * time.Millisecond)
-	}
+	soon(func() bool { return !registered() })
 	ours = append(ours, program, link, filepath.Join(folder, "uninstall.exe"), filepath.Join(local, "Strongroom"), filepath.Join(roaming, "Strongroom"))
 	for _, path := range ours {
 		if exists(path) {
@@ -135,6 +141,14 @@ func TestInstaller(t *testing.T) {
 		}
 		os.Remove(path)
 	}
+}
+
+// soon gives something a minute to become true.
+func soon(is func() bool) bool {
+	for i := 0; i < 120 && !is(); i++ {
+		time.Sleep(500 * time.Millisecond)
+	}
+	return is()
 }
 
 // run returns the exit code.

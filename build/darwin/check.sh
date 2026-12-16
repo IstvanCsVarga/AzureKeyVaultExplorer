@@ -1,8 +1,10 @@
 #!/bin/bash
-# Starts the app from its disk image and quits it. With a second name it also
-# saves a picture of the screen:
+# Starts the app from its disk image, checks that its page works, and quits it.
+# With a second name it also saves a picture of the screen:
 #
 #   build/darwin/check.sh bin/Strongroom-2.0.0.dmg [bin/picture.png]
+#
+# Nobody may have signed in to Strongroom on this Mac.
 set -e
 
 folder=$(mktemp -d)
@@ -14,10 +16,23 @@ hdiutil detach -quiet "$folder/image"
 codesign --verify --strict "$app"
 codesign --display --verbose "$app" 2>&1 | grep 'flags=.*runtime'
 
-open -n "$app"
-sleep 8
+# While nobody has signed in, the page starts by asking for the session of az.
+# This az shows that the page has loaded and can talk to the program.
+printf '#!/bin/sh\ntouch "%s/asked"\nexit 1\n' "$folder" >"$folder/az"
+chmod +x "$folder/az"
+open -n --env "PATH=$folder:$PATH" "$app"
+for _ in {1..60}; do
+	[ -e "$folder/asked" ] && break
+	sleep 0.5
+done
 process=$(pgrep -f "$app/Contents/MacOS/strongroom")
+if [ ! -e "$folder/asked" ]; then
+	echo "the page does not work"
+	kill "$process"
+	exit 1
+fi
 if [ -n "$2" ]; then
+	sleep 5
 	screencapture -x "$2"
 fi
 kill "$process"
