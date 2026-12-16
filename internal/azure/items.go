@@ -91,26 +91,9 @@ func (c *Client) List(vault string, kind Kind) (*List, error) {
 
 // Versions lists every version of an item, newest first.
 func (c *Client) Versions(ctx context.Context, vault string, kind Kind, name string) ([]Item, error) {
-	v, err := c.open(vault)
+	l, err := c.versions(vault, kind, name)
 	if err != nil {
 		return nil, err
-	}
-	if err := checkItem(name, ""); err != nil {
-		return nil, err
-	}
-	path := "/" + string(kind) + "s/" + name + "/versions"
-	var l *List
-	switch kind {
-	case Secret:
-		l = list(path, v.secrets.NewListSecretPropertiesVersionsPager(name, nil), func(p azsecrets.ListSecretPropertiesVersionsResponse) []Item { return convert(p.Value, secretItem) })
-	case Key:
-		l = list(path, v.keys.NewListKeyPropertiesVersionsPager(name, nil), func(p azkeys.ListKeyPropertiesVersionsResponse) []Item { return convert(p.Value, keyItem) })
-	case Certificate:
-		l = list(path, v.certificates.NewListCertificatePropertiesVersionsPager(name, nil), func(p azcertificates.ListCertificatePropertiesVersionsResponse) []Item {
-			return convert(p.Value, certificateItem)
-		})
-	default:
-		return nil, fmt.Errorf("unknown kind %q", kind)
 	}
 	versions := []Item{}
 	for l.More() {
@@ -122,6 +105,28 @@ func (c *Client) Versions(ctx context.Context, vault string, kind Kind, name str
 	}
 	slices.SortStableFunc(versions, func(a, b Item) int { return b.Created.Compare(a.Created) })
 	return versions, nil
+}
+
+func (c *Client) versions(vault string, kind Kind, name string) (*List, error) {
+	v, err := c.open(vault)
+	if err != nil {
+		return nil, err
+	}
+	if err := CheckItem(name, ""); err != nil {
+		return nil, err
+	}
+	path := "/" + string(kind) + "s/" + name + "/versions"
+	switch kind {
+	case Secret:
+		return list(path, v.secrets.NewListSecretPropertiesVersionsPager(name, nil), func(p azsecrets.ListSecretPropertiesVersionsResponse) []Item { return convert(p.Value, secretItem) }), nil
+	case Key:
+		return list(path, v.keys.NewListKeyPropertiesVersionsPager(name, nil), func(p azkeys.ListKeyPropertiesVersionsResponse) []Item { return convert(p.Value, keyItem) }), nil
+	case Certificate:
+		return list(path, v.certificates.NewListCertificatePropertiesVersionsPager(name, nil), func(p azcertificates.ListCertificatePropertiesVersionsResponse) []Item {
+			return convert(p.Value, certificateItem)
+		}), nil
+	}
+	return nil, fmt.Errorf("unknown kind %q", kind)
 }
 
 func convert[P any](from []*P, item func(*P) Item) []Item {
@@ -215,16 +220,24 @@ func (c *Client) SecretValue(ctx context.Context, vault, name, version string) (
 	if err != nil {
 		return Value{}, err
 	}
-	if err := checkItem(name, version); err != nil {
+	if err := CheckItem(name, version); err != nil {
 		return Value{}, err
 	}
 	got, err := v.secrets.GetSecret(ctx, name, version, nil)
+	if err != nil {
+		return Value{}, hideAnswer(err)
+	}
+	return newValue(value(got.Value)), nil
+}
+
+// hideAnswer keeps a secret out of an error. The SDK expects 200 and quotes any
+// other answer as a whole, also one that holds the secret.
+func hideAnswer(err error) error {
 	var odd *azcore.ResponseError
 	if errors.As(err, &odd) && odd.StatusCode < 300 {
-		// The SDK expects 200 and quotes the whole answer, with the secret.
-		return Value{}, fmt.Errorf("Azure answered %d %s", odd.StatusCode, http.StatusText(odd.StatusCode))
+		return fmt.Errorf("Azure answered %d %s", odd.StatusCode, http.StatusText(odd.StatusCode))
 	}
-	return newValue(value(got.Value)), err
+	return err
 }
 
 type KeyInfo struct {
@@ -239,7 +252,7 @@ func (c *Client) KeyDetails(ctx context.Context, vault, name, version string) (K
 	if err != nil {
 		return KeyInfo{}, err
 	}
-	if err := checkItem(name, version); err != nil {
+	if err := CheckItem(name, version); err != nil {
 		return KeyInfo{}, err
 	}
 	got, err := v.keys.GetKey(ctx, name, version, nil)
@@ -283,6 +296,7 @@ type CertificateInfo struct {
 	NotBefore   time.Time `json:"notBefore"`
 	NotAfter    time.Time `json:"notAfter"`
 	ContentType string    `json:"contentType"` // format of the private part
+	Exportable  bool      `json:"exportable"`  // whether Key Vault gives out the private part
 	PEM         string    `json:"pem"`
 }
 
@@ -292,7 +306,7 @@ func (c *Client) CertificateDetails(ctx context.Context, vault, name, version st
 	if err != nil {
 		return CertificateInfo{}, err
 	}
-	if err := checkItem(name, version); err != nil {
+	if err := CheckItem(name, version); err != nil {
 		return CertificateInfo{}, err
 	}
 	got, err := v.certificates.GetCertificate(ctx, name, version, nil)
@@ -304,7 +318,7 @@ func (c *Client) CertificateDetails(ctx context.Context, vault, name, version st
 		PEM: string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: got.CER})),
 	}
 	policy := value(got.Policy)
-	info.ContentType = value(value(policy.SecretProperties).ContentType)
+	info.ContentType, info.Exportable = value(value(policy.SecretProperties).ContentType), exportable(got.Policy)
 	x, err := x509.ParseCertificate(got.CER)
 	if err != nil {
 		// Go does not know every kind of key, such as secp256k1. Key Vault can

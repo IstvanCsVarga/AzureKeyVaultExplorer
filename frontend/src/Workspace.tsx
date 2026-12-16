@@ -7,7 +7,7 @@ import { SettingsDialog } from "./SettingsDialog";
 import { Sidebar } from "./Sidebar";
 import { VaultView } from "./VaultView";
 
-const show = (tab: HTMLElement | null) => tab?.scrollIntoView({ block: "nearest", inline: "nearest" });
+const scrollTo = (tab: HTMLElement | null) => tab?.scrollIntoView({ block: "nearest", inline: "nearest" });
 
 /** Workspace is the window once somebody is signed in: vaults, and open ones in tabs. */
 export function Workspace({ notices }: { notices: ReactNode }) {
@@ -18,11 +18,15 @@ export function Workspace({ notices }: { notices: ReactNode }) {
   const [settings, setSettings] = useState(false);
   const search = useRef<HTMLInputElement>(null);
 
+  const show = (tab: string) => {
+    setTabs((old) => (old.includes(tab) ? old : [...old, tab]));
+    setActive(tab);
+  };
   // Vault names are the same in any case, so there is only one way to write them here.
   const open = (name: string) => {
     const tab = name.toLowerCase();
-    setTabs((old) => (old.includes(tab) ? old : [...old, tab]));
-    setActive(tab);
+    if (tabs.includes(tab) || vaults.value?.some((v) => v.name.toLowerCase() === tab)) return show(tab);
+    void service.AllowVault(tab).then((yes) => yes && show(tab), app.fail); // the user is asked about this one
   };
   const close = (tab: string) => {
     const at = tabs.indexOf(tab);
@@ -46,7 +50,7 @@ export function Workspace({ notices }: { notices: ReactNode }) {
       <main>
         <div className="tabs" role="tablist" aria-label="Open vaults">
           {tabs.map((tab) => (
-            <div key={tab} className="tab" data-active={tab === active} ref={tab === active ? show : undefined} onAuxClick={(e) => e.button === 1 && close(tab)}>
+            <div key={tab} className="tab" data-active={tab === active} ref={tab === active ? scrollTo : undefined} onAuxClick={(e) => e.button === 1 && close(tab)}>
               <button role="tab" aria-selected={tab === active} onClick={() => setActive(tab)} title={tab}>
                 {tab}
               </button>

@@ -29,6 +29,8 @@ const (
 	Unreachable Reason = "unreachable"  // offline, deleted, or only known to a private network
 	Intercepted Reason = "intercepted"  // something on the network answers instead of Azure
 	NotFound    Reason = "not-found"
+	Exists      Reason = "exists"      // the name is taken
+	NotAllowed  Reason = "not-allowed" // the user may not change who can use the vault
 	Disabled    Reason = "disabled"
 	Throttled   Reason = "throttled"
 	SignIn      Reason = "sign-in"    // Azure wants to hear from the user
@@ -43,12 +45,24 @@ type Problem struct {
 	Address string `json:"address"` // the user's address as the vault's firewall saw it
 }
 
+// finding is a problem that Strongroom notices by itself.
+type finding struct {
+	reason  Reason
+	message string
+}
+
+func (f *finding) Error() string { return f.message }
+
 var clientAddress = regexp.MustCompile(`Client address:? \(?([0-9A-Fa-f.:]+)`)
 
 // Explain returns nil for a nil error.
 func Explain(err error) *Problem {
 	if err == nil {
 		return nil
+	}
+	var found *finding
+	if errors.As(err, &found) {
+		return &Problem{Reason: found.reason, Message: found.message}
 	}
 	var refused *azcore.ResponseError
 	if errors.As(err, &refused) {
@@ -63,6 +77,15 @@ func Explain(err error) *Problem {
 		return &Problem{Reason: Unreachable, Message: err.Error()}
 	}
 	return &Problem{Reason: Other, Message: err.Error()}
+}
+
+// errorCode is what Azure calls an error, or empty if it is not from Azure.
+func errorCode(err error) string {
+	var refused *azcore.ResponseError
+	if !errors.As(err, &refused) {
+		return ""
+	}
+	return refused.ErrorCode
 }
 
 func explainResponse(refused *azcore.ResponseError) *Problem {
@@ -105,6 +128,8 @@ func explainResponse(refused *azcore.ResponseError) *Problem {
 		p.Reason = PrivateOnly
 	case inner == "ForbiddenByFirewall", p.Address != "":
 		p.Reason = Firewall
+	case strings.HasSuffix(refused.ErrorCode, "AuthorizationFailed"): // also for what a rule refers to
+		p.Reason = NotAllowed
 	case strings.HasSuffix(inner, "Disabled"):
 		p.Reason = Disabled
 	case strings.HasPrefix(p.Message, "AKV10032"):

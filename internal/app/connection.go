@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"maps"
 	"net/http"
-	"net/url"
 	"slices"
 	"strconv"
 	"strings"
@@ -23,11 +22,15 @@ type connection struct {
 	session *auth.Session
 	azure   *azure.Client
 
-	mu     sync.Mutex
-	vaults []azure.Vault
-	lists  map[string]*openList           // by vault and kind
-	count  int                            // names the pages of lists
-	texts  map[string]map[string][]string // by vault and item: what to search in
+	listing sync.Mutex // held while Azure is asked for its list of vaults
+
+	mu       sync.Mutex
+	vaults   []azure.Vault
+	seen     map[string]bool                // every vault that was ever listed
+	open     map[string]*openList           // by vault and kind
+	count    int                            // names the pages of open lists
+	texts    map[string]map[string][]string // by vault and item: what to search in
+	password azure.Value                    // of the certificate that was exported last
 }
 
 // openList is a list that the window is going through.
@@ -39,11 +42,18 @@ type openList struct {
 func newConnection(s *auth.Session, client *http.Client) *connection {
 	return &connection{
 		session: s, azure: azure.New(s.Credential(), client),
-		lists: map[string]*openList{}, texts: map[string]map[string][]string{},
+		seen: map[string]bool{}, open: map[string]*openList{}, texts: map[string]map[string][]string{},
 	}
 }
 
 func (c *connection) listVaults(ctx context.Context) ([]azure.Vault, error) {
+	c.listing.Lock()
+	defer c.listing.Unlock()
+	return c.updateVaults(ctx)
+}
+
+// updateVaults needs c.listing.
+func (c *connection) updateVaults(ctx context.Context) ([]azure.Vault, error) {
 	vaults, err := c.azure.Vaults(ctx)
 	if err != nil {
 		return nil, err
@@ -51,7 +61,54 @@ func (c *connection) listVaults(ctx context.Context) ([]azure.Vault, error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.vaults = vaults
+	for _, v := range vaults {
+		c.seen[strings.ToLower(v.Name)] = true
+	}
 	return vaults, nil
+}
+
+// lists tells whether Azure has listed the vault, now or before. If not, the
+// vault may be new, or the first list is still on its way.
+func (c *connection) lists(ctx context.Context, vault string) (bool, error) {
+	seen := func() bool {
+		c.mu.Lock()
+		defer c.mu.Unlock()
+		return c.seen[strings.ToLower(vault)]
+	}
+	if seen() {
+		return true, nil
+	}
+	c.listing.Lock()
+	defer c.listing.Unlock()
+	if seen() {
+		return true, nil
+	}
+	_, err := c.updateVaults(ctx)
+	return seen(), err
+}
+
+// listed finds a vault in the latest list.
+func (c *connection) listed(vault string) (azure.Vault, bool) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	for _, v := range c.vaults {
+		if strings.EqualFold(v.Name, vault) {
+			return v, true
+		}
+	}
+	return azure.Vault{}, false
+}
+
+func (c *connection) keepPassword(password azure.Value) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.password = password
+}
+
+func (c *connection) lastPassword() azure.Value {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.password
 }
 
 func (c *connection) findVaults(query string) []string {
@@ -88,11 +145,11 @@ func (c *connection) items(ctx context.Context, vault string, kind azure.Kind, n
 		}
 		l = &openList{list: list}
 		c.mu.Lock()
-		c.lists[key] = l
+		c.open[key] = l
 		c.mu.Unlock()
 	} else {
 		c.mu.Lock()
-		l = c.lists[key]
+		l = c.open[key]
 		if l == nil || l.next != next {
 			c.mu.Unlock()
 			return Page{}, replaced
@@ -104,11 +161,11 @@ func (c *connection) items(ctx context.Context, vault string, kind azure.Kind, n
 	items, err := l.list.Next(ctx)
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	if c.lists[key] != l {
+	if c.open[key] != l {
 		return Page{}, replaced
 	}
 	if err != nil || !l.list.More() {
-		delete(c.lists, key)
+		delete(c.open, key)
 	}
 	if err != nil {
 		return Page{}, err
@@ -160,13 +217,9 @@ func (c *connection) portalLink(vault string, kind azure.Kind, name string) (str
 		k := string(kind)
 		return base + "/asset/Microsoft_Azure_KeyVault/" + strings.ToUpper(k[:1]) + k[1:] + "/" + item, nil
 	}
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	for _, v := range c.vaults {
-		if strings.EqualFold(v.Name, vault) {
-			return fmt.Sprintf("%s/resource/subscriptions/%s/resourceGroups/%s/providers/Microsoft.KeyVault/vaults/%s",
-				base, url.PathEscape(v.SubscriptionID), url.PathEscape(v.ResourceGroup), url.PathEscape(v.Name)), nil
-		}
+	v, ok := c.listed(vault)
+	if !ok {
+		return "", fmt.Errorf("%q is not one of the listed vaults", vault)
 	}
-	return "", fmt.Errorf("%q is not one of the listed vaults", vault)
+	return base + "/resource" + v.Path(), nil
 }

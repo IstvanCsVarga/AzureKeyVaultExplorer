@@ -19,6 +19,8 @@ import (
 	"time"
 
 	"github.com/wailsapp/wails/v3/pkg/application"
+
+	"github.com/IstvanCsVarga/strongroom/internal/pressing"
 )
 
 var (
@@ -82,14 +84,34 @@ func show(page fstest.MapFS, target string) error {
 	return run(o, reports{page}, testBoard(target))
 }
 
-// reports prints what the page has to say. It says it by asking for files.
+// reports prints what the page has to say. It says it by asking for files. The
+// same way it has a button of the app's dialogs pressed, and waits for that.
 type reports struct{ fstest.MapFS }
 
 func (r reports) Open(name string) (fs.File, error) {
-	if dir, text := path.Split(name); dir == "report/" && path.Ext(text) != ".html" {
+	if text, ok := strings.CutPrefix(name, "report/"); ok && path.Ext(text) != ".html" {
+		if button, ok := strings.CutPrefix(text, "press "); ok {
+			text = "asked before " + button + ": " + press(button)
+		}
 		fmt.Println(strings.ReplaceAll(text, "\n", " "))
 	}
 	return r.MapFS.Open(name)
+}
+
+// press returns what the dialog has said.
+func press(button string) string {
+	var text string
+	var err error
+	switch button {
+	case "Return":
+		err = pressing.Return()
+	default:
+		text, err = pressing.Button(button)
+	}
+	if err != nil {
+		return err.Error()
+	}
+	return text
 }
 
 // listen notes everything that arrives at an address of this computer.
@@ -242,6 +264,18 @@ func TestNothingLeavesTheWindow(t *testing.T) {
 	if said["reveal"] != "got the secret" {
 		t.Errorf("revealing a secret said %q", said["reveal"])
 	}
+	if !strings.Contains(said["another question"], "question") {
+		t.Errorf("asking for two changes at once said %q, want a refusal", said["another question"])
+	}
+	if said["changed"] != "null" {
+		t.Errorf("a change that nobody has agreed to said %q, want nothing", said["changed"])
+	}
+	if !strings.HasPrefix(said["asked before Create"], "Create new-one?") || !strings.Contains(said["refused"], `"no-role"`) {
+		t.Errorf("a change that the user has agreed to: asked %q, then said %q, want to hear what Azure says", said["asked before Create"], said["refused"])
+	}
+	if !strings.Contains(said["other vault"], "you have not opened") {
+		t.Errorf("a vault that is not the user's said %q, want a refusal", said["other vault"])
+	}
 	if said["copy"] != "30" {
 		t.Errorf("copying a secret said %q, want to hear that it stays for 30 seconds", said["copy"])
 	}
@@ -253,8 +287,10 @@ func TestNothingLeavesTheWindow(t *testing.T) {
 	if text := clipboardText(t, address); text != "" {
 		t.Errorf("the clipboard still holds %q after the app has quit", text)
 	}
-	if secret != "" && strings.Contains(logs, secret) {
-		t.Error("the secret is in the app's log")
+	for _, secret := range []string{secret, "demo-typed-by-the-user"} {
+		if secret != "" && strings.Contains(logs, secret) {
+			t.Errorf("the secret %s is in the app's log", secret)
+		}
 	}
 	if strings.Contains(logs, "no content rules") {
 		t.Error("the second line of defence is missing")

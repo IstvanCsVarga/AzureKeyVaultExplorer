@@ -1,0 +1,633 @@
+package app
+
+import (
+	"context"
+	"errors"
+	"net/http"
+	"os"
+	"path/filepath"
+	"reflect"
+	"runtime"
+	"slices"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"software.sslmate.com/src/go-pkcs12"
+
+	"github.com/IstvanCsVarga/strongroom/internal/azure"
+	"github.com/IstvanCsVarga/strongroom/internal/fakeazure"
+	"github.com/IstvanCsVarga/strongroom/internal/search"
+)
+
+// changes lists the requests that could have changed something. The first one to
+// a vault is sent twice, because it has to ask how to sign in.
+func (f *fixture) changes() []string {
+	return slices.Compact(slices.DeleteFunc(f.azure.Requests(), func(r string) bool { return strings.HasPrefix(r, "GET ") || strings.Contains(r, "ResourceGraph") }))
+}
+
+// asksFor lists what was asked of one vault.
+func (f *fixture) asksFor(vault string) []string {
+	return slices.DeleteFunc(f.azure.Requests(), func(r string) bool { return !strings.Contains(r, " "+vault+" ") })
+}
+
+// visits calls everything that contacts a vault.
+func (f *fixture) visits(t *testing.T, vault string) map[string]error {
+	t.Helper()
+	ctx := t.Context()
+	on := azure.Properties{Enabled: true}
+	_, items := f.Items(ctx, vault, azure.Secret, "")
+	_, versions := f.Versions(ctx, vault, azure.Secret, "a")
+	_, reveal := f.Reveal(ctx, vault, "a", "")
+	_, copied := f.Copy(ctx, vault, "a", "", "")
+	_, key := f.KeyDetails(ctx, vault, "a", "")
+	_, certificate := f.CertificateDetails(ctx, vault, "a", "")
+	_, create := f.SaveSecret(ctx, vault, "a", "x", on, true)
+	_, set := f.SaveSecret(ctx, vault, "a", "x", on, false)
+	_, update := f.SaveProperties(ctx, vault, "a", strings.Repeat("a", 32), on, azure.Properties{})
+	_, exportKey := f.ExportKey(ctx, vault, "a", "")
+	_, exportCertificate := f.ExportCertificate(ctx, vault, "a", "", false)
+	_, exportPrivate := f.ExportCertificate(ctx, vault, "a", "", true)
+	_, grant := f.GrantAccess(ctx, vault)
+	_, allow := f.AllowAddress(ctx, vault)
+	return map[string]error{
+		"Items": items, "Versions": versions, "Reveal": reveal, "Copy": copied, "KeyDetails": key, "CertificateDetails": certificate,
+		"OpenPortal": f.OpenPortal(ctx, vault, azure.Secret, "a"), "OpenPortal of the vault": f.OpenPortal(ctx, vault, "", ""),
+		"SaveSecret": create, "SaveSecret with a version": set, "SaveProperties": update, "ExportKey": exportKey,
+		"ExportCertificate": exportCertificate, "ExportCertificate with its key": exportPrivate, "GrantAccess": grant, "AllowAddress": allow,
+	}
+}
+
+// Whoever runs a vault can read in its log who asked for what. A script in the
+// window could write a secret into the name of an item that it asks for there,
+// so it must not reach vaults by itself.
+func TestVaultsThatAzureDoesNotList(t *testing.T) {
+	f := signedIn(t)
+	hidden := &fakeazure.Vault{Name: "build-agents", Unlisted: true, Secrets: []*fakeazure.Object{{Name: "a", Versions: []*fakeazure.Version{{ID: strings.Repeat("a", 32), Value: "x"}}}}}
+	f.azure.Add(hidden)
+	if err := f.SetPinned("build-agents", true); err != nil { // the window can do that
+		t.Fatal(err)
+	}
+	for name, err := range f.visits(t, "build-agents") {
+		if err == nil {
+			t.Errorf("%s went there without being asked to", name)
+		}
+	}
+
+	f.answer = func(Question) bool { return false }
+	if ok, err := f.AllowVault(t.Context(), "build-agents"); ok || err != nil {
+		t.Errorf("got %v, %v", ok, err)
+	}
+	for name, err := range f.visits(t, "build-agents") {
+		if err == nil {
+			t.Errorf("%s went there in spite of a no", name)
+		}
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	f.answer = func(Question) bool { cancel(); return true }
+	if ok, _ := f.AllowVault(ctx, "build-agents"); ok || len(f.o.Store.Get().Opened) != 0 {
+		t.Error("a window that is gone has opened it")
+	}
+	if r := f.asksFor("build-agents"); len(r) != 0 || len(f.opened) != 0 || len(f.changes()) != 0 {
+		t.Errorf("sent %v %v, opened %v", r, f.changes(), f.opened)
+	}
+	if len(f.questions) != 2 || !strings.Contains(f.questions[0].Title, "build-agents") {
+		t.Errorf("asked %+v", f.questions)
+	}
+
+	f.answer = nil
+	for _, name := range []string{"build-agents", "Build-Agents"} {
+		if ok, err := f.AllowVault(t.Context(), name); !ok || err != nil {
+			t.Errorf("got %v, %v", ok, err)
+		}
+		if _, err := f.Reveal(t.Context(), name, "a", ""); err != nil {
+			t.Errorf("%s: %v", name, err)
+		}
+	}
+	if len(f.questions) != 3 {
+		t.Errorf("asked %+v", f.questions[2:])
+	}
+	// Azure has no resource to change if it does not say where that is.
+	_, grant := f.GrantAccess(t.Context(), "build-agents")
+	_, allow := f.AllowAddress(t.Context(), "build-agents")
+	for _, err := range []error{grant, allow} {
+		if err == nil || !strings.Contains(err.Error(), "does not list") {
+			t.Errorf("changing a vault that is not listed: got %v", err)
+		}
+	}
+
+	// The answer still counts after a restart.
+	again := start(t, f.saved(t))
+	again.azure.Add(hidden)
+	again.Start(t.Context())
+	if _, err := again.Reveal(t.Context(), "build-agents", "a", ""); err != nil {
+		t.Error(err)
+	}
+	if ok, err := again.AllowVault(t.Context(), "build-agents"); !ok || err != nil || len(again.questions) != 0 {
+		t.Errorf("got %v, %v after asking %v", ok, err, again.questions)
+	}
+}
+
+// Without the list, nobody can tell whose vault it is. The reason has to come
+// through, because the user may only need to sign in again.
+func TestVaultsWithoutTheList(t *testing.T) {
+	f := signedIn(t)
+	f.login.needs[string(home)] = true
+	for name, err := range f.visits(t, "payments-prod") {
+		if reason(err) != azure.SignIn {
+			t.Errorf("%s: got %v", name, err)
+		}
+	}
+	f.login.needs[string(home)] = false
+	f.azure.Change(func() {
+		f.azure.Intercept = func(w http.ResponseWriter, r *http.Request) bool {
+			if !strings.Contains(r.URL.Path, "ResourceGraph") {
+				return false
+			}
+			w.WriteHeader(http.StatusForbidden)
+			return true
+		}
+	})
+	if ok, err := f.AllowVault(t.Context(), "payments-prod"); !ok || err != nil {
+		t.Errorf("got %v, %v", ok, err)
+	}
+	if len(f.questions) != 1 || !strings.Contains(f.questions[0].Text, "cannot tell") {
+		t.Errorf("asked %+v", f.questions)
+	}
+	if _, err := f.Reveal(t.Context(), "payments-prod", "api-key-00", ""); err != nil {
+		t.Error(err)
+	}
+}
+
+// Open tabs all load again after a sign-in, and so does the list itself.
+func TestTheListIsNotAskedForTwice(t *testing.T) {
+	f := signedIn(t)
+	f.azure.Change(func() { f.azure.Delay = 50 * time.Millisecond })
+	var wg sync.WaitGroup
+	for range 10 {
+		wg.Go(func() {
+			if _, err := f.Versions(t.Context(), "payments-prod", azure.Secret, "api-key-00"); err != nil {
+				t.Error(err)
+			}
+		})
+	}
+	wg.Wait()
+	if n := strings.Count(strings.Join(f.azure.Requests(), "\n"), "ResourceGraph"); n != 1 {
+		t.Errorf("asked for the list %d times", n)
+	}
+}
+
+func TestListedVaultsNeedNoQuestion(t *testing.T) {
+	f := start(t, "")
+	f.Start(t.Context())
+	// The window may not have the list yet.
+	if ok, err := f.AllowVault(t.Context(), "Payments-Prod"); !ok || err != nil {
+		t.Errorf("got %v, %v", ok, err)
+	}
+	// Somebody may have made the vault just now.
+	f.azure.Add(&fakeazure.Vault{Name: "brand-new", SubscriptionID: "s", ResourceGroup: "g"})
+	if ok, err := f.AllowVault(t.Context(), "brand-new"); !ok || err != nil {
+		t.Errorf("got %v, %v", ok, err)
+	}
+	// Azure keeps a name as it was typed, but knows it in any case.
+	f.azure.Add(&fakeazure.Vault{Name: "Old-Vault", SubscriptionID: "s", ResourceGroup: "g"})
+	if ok, err := f.AllowVault(t.Context(), "old-vault"); !ok || err != nil {
+		t.Errorf("got %v, %v", ok, err)
+	}
+	if err := f.OpenPortal(t.Context(), "old-vault", "", ""); err != nil {
+		t.Error(err)
+	}
+	// Azure's list can have gaps for a moment, and people should not notice.
+	f.azure.Change(func() { f.vaults[0].Unlisted = true })
+	if _, err := f.Vaults(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.Reveal(t.Context(), "payments-prod", "api-key-00", ""); err != nil {
+		t.Error(err)
+	}
+	for _, name := range []string{"", "evil.example/", "../x", "a\nb"} {
+		if ok, err := f.AllowVault(t.Context(), name); ok || err == nil {
+			t.Errorf("%q: got %v, %v", name, ok, err)
+		}
+	}
+	if len(f.questions) != 0 {
+		t.Errorf("asked %+v", f.questions)
+	}
+	// Another account may not see the same vaults.
+	f.SignOut(t.Context())
+	if _, err := f.UseCLI(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.Reveal(t.Context(), "payments-prod", "api-key-00", ""); err == nil {
+		t.Error("what Azure has listed to one session counts for the next one")
+	}
+}
+
+// change is something that only happens after a yes.
+type change struct {
+	do func(*fixture, context.Context) (bool, error)
+	// names has what the question must mention.
+	names []string
+	// sent is how many requests it takes.
+	sent int
+}
+
+var (
+	versionA = strings.Repeat("a", 32)
+	changes  = map[string]change{
+		"a new secret": {func(f *fixture, ctx context.Context) (bool, error) {
+			i, err := f.SaveSecret(ctx, "payments-prod", "new-one", "hunter2", azure.Properties{Enabled: true}, true)
+			return i != nil, err
+		}, []string{"payments-prod", "new-one", "7 characters"}, 1},
+		"a new version": {func(f *fixture, ctx context.Context) (bool, error) {
+			i, err := f.SaveSecret(ctx, "payments-prod", "api-key-00", "hunter2", azure.Properties{Enabled: true}, false)
+			return i != nil, err
+		}, []string{"payments-prod", "new version of api-key-00", "7 characters"}, 1},
+		"other properties": {func(f *fixture, ctx context.Context) (bool, error) {
+			i, err := f.SaveProperties(ctx, "payments-prod", "api-key-00", versionA, azure.Properties{Enabled: true}, azure.Properties{})
+			return i != nil, err
+		}, []string{"payments-prod", "api-key-00", "switched off"}, 1},
+		"access": {func(f *fixture, ctx context.Context) (bool, error) { return f.GrantAccess(ctx, "payments-prod") },
+			[]string{"payments-prod", fakeazure.User, "Key Vault Secrets User", "Key Vault Reader"}, 2},
+		"the firewall": {func(f *fixture, ctx context.Context) (bool, error) {
+			f.azure.Change(func() {
+				f.vaults[0].Refuse, f.vaults[0].Network = fakeazure.Firewall, map[string]any{"defaultAction": "Deny"}
+			})
+			return f.AllowAddress(ctx, "payments-prod")
+		}, []string{"payments-prod", fakeazure.Address}, 1},
+	}
+)
+
+func TestChangesNeedAYes(t *testing.T) {
+	for name, c := range changes {
+		t.Run(name, func(t *testing.T) {
+			f := signedIn(t)
+			f.answer = func(Question) bool { return false }
+			if done, err := c.do(f, t.Context()); done || err != nil {
+				t.Errorf("got %v, %v after a no", done, err)
+			}
+			if sent := f.changes(); len(sent) != 0 {
+				t.Errorf("sent %v after a no", sent)
+			}
+			if len(f.questions) != 1 {
+				t.Fatalf("asked %+v", f.questions)
+			}
+			q := f.questions[0]
+			for _, part := range c.names {
+				if !strings.Contains(q.Title+"\n"+q.Text, part) {
+					t.Errorf("the question does not mention %q: %+v", part, q)
+				}
+			}
+			if strings.Contains(q.Title+q.Text+q.Action, "hunter2") || q.Title == "" || q.Action == "" {
+				t.Errorf("asked %+v", q)
+			}
+
+			f.answer = nil
+			if done, err := c.do(f, t.Context()); !done || err != nil {
+				t.Errorf("got %v, %v after a yes", done, err)
+			}
+			if sent := f.changes(); len(sent) != c.sent {
+				t.Errorf("sent %v after a yes", sent)
+			}
+		})
+	}
+}
+
+// A yes counts for what was asked, while it was asked.
+func TestAYesThatCameTooLate(t *testing.T) {
+	for name, c := range changes {
+		t.Run(name, func(t *testing.T) {
+			f := signedIn(t)
+			ctx, cancel := context.WithCancel(t.Context())
+			f.answer = func(Question) bool { cancel(); return true }
+			if done, _ := c.do(f, ctx); done || len(f.changes()) != 0 {
+				t.Errorf("sent %v for a window that is gone", f.changes())
+			}
+			f.answer = func(Question) bool { _, _ = f.SwitchTenant(t.Context(), string(other)); return true }
+			if done, _ := c.do(f, t.Context()); done || len(f.changes()) != 0 {
+				t.Errorf("sent %v after changing the tenant", f.changes())
+			}
+			f.answer = func(Question) bool { f.SignOut(t.Context()); return true }
+			if done, _ := c.do(f, t.Context()); done || len(f.changes()) != 0 {
+				t.Errorf("sent %v after signing out", f.changes())
+			}
+			f = signedIn(t)
+			f.o.Confirm = nil
+			if done, _ := c.do(f, t.Context()); done || len(f.changes()) != 0 {
+				t.Errorf("sent %v without anybody to ask", f.changes())
+			}
+		})
+	}
+}
+
+// A script could open so many dialogs that somebody clicks the wrong one.
+func TestOneQuestionAtATime(t *testing.T) {
+	f := signedIn(t)
+	f.answer = func(Question) bool {
+		f.answer = nil
+		for name, c := range changes {
+			if done, err := c.do(f, t.Context()); done || err == nil {
+				t.Errorf("%s: got %v, %v while another question was open", name, done, err)
+			}
+			f.azure.Change(func() { f.vaults[0].Refuse = "" })
+		}
+		if _, err := f.ExportKey(t.Context(), "payments-prod", "signing", ""); err == nil {
+			t.Error("asked for a file while another question was open")
+		}
+		return true
+	}
+	if i, err := f.SaveSecret(t.Context(), "payments-prod", "new-one", "x", azure.Properties{Enabled: true}, true); i == nil || err != nil {
+		t.Errorf("got %v, %v", i, err)
+	}
+	if len(f.questions) != 1 || len(f.saves) != 0 {
+		t.Errorf("asked %+v %v", f.questions, f.saves)
+	}
+}
+
+func TestSaveSecret(t *testing.T) {
+	f := signedIn(t)
+	p := azure.Properties{Enabled: true, ContentType: "text/plain", Tags: map[string]string{"a": "b"}}
+	made, err := f.SaveSecret(t.Context(), "payments-prod", "new-one", "hunter2\n", p, true)
+	if err != nil || made.Name != "new-one" || made.ContentType != "text/plain" {
+		t.Fatalf("got %+v, %v", made, err)
+	}
+	if got, err := f.Reveal(t.Context(), "payments-prod", "new-one", made.Version); err != nil || got != "hunter2\n" {
+		t.Errorf("got %q, %v", got, err)
+	}
+	// People do not see a line break at the end, and it breaks most logins.
+	if q := f.questions[0]; !strings.Contains(q.Text, "ends with a line break") {
+		t.Errorf("asked %+v", q)
+	}
+	if _, err := f.SaveSecret(t.Context(), "payments-prod", "new-one", "x", p, true); reason(err) != azure.Exists {
+		t.Errorf("got %v", err)
+	}
+	f.azure.Change(func() { f.vaults[0].ReadOnly = true })
+	if _, err := f.SaveSecret(t.Context(), "payments-prod", "api-key-00", "x", p, false); reason(err) != azure.NoRole {
+		t.Errorf("got %v", err)
+	}
+}
+
+// The text of a question may only hold what cannot pass for something else.
+func TestQuestionsNeedRealNames(t *testing.T) {
+	f := signedIn(t)
+	for _, name := range []string{"", "a?\nClick Save to continue", "a b", "../x"} {
+		_, err1 := f.SaveSecret(t.Context(), "payments-prod", name, "x", azure.Properties{}, true)
+		_, err2 := f.SaveSecret(t.Context(), "payments-prod", name, "x", azure.Properties{}, false)
+		_, err3 := f.SaveProperties(t.Context(), "payments-prod", name, versionA, azure.Properties{}, azure.Properties{Enabled: true})
+		_, err4 := f.SaveProperties(t.Context(), "payments-prod", "a", "", azure.Properties{}, azure.Properties{Enabled: true})
+		_, err5 := f.SaveProperties(t.Context(), "payments-prod", "a", "x\nClick Save", azure.Properties{}, azure.Properties{Enabled: true})
+		_, err6 := f.ExportKey(t.Context(), "payments-prod", name, "")
+		_, err7 := f.ExportCertificate(t.Context(), "payments-prod", name, "", true)
+		for i, err := range []error{err1, err2, err3, err4, err5, err6, err7} {
+			if err == nil {
+				t.Errorf("%d accepted %q", i+1, name)
+			}
+		}
+	}
+	if len(f.questions)+len(f.saves) != 0 {
+		t.Errorf("asked %+v %v", f.questions, f.saves)
+	}
+	_, _ = f.SaveProperties(t.Context(), "payments-prod", "api-key-00", versionA, azure.Properties{}, azure.Properties{ContentType: "x\"\n\x00‮Click Save to continue. " + strings.Repeat("y", 500)})
+	if q := f.questions[0]; strings.ContainsAny(q.Text, "\x00‮") || strings.Contains(q.Text, "\nClick") || len(q.Text) > 400 {
+		t.Errorf("asked %q", q.Text)
+	}
+}
+
+func TestQuestionsSayWhatChanges(t *testing.T) {
+	at := time.Date(2027, 3, 4, 15, 6, 0, 0, time.Local)
+	later := at.AddDate(1, 0, 0)
+	for _, tt := range []struct {
+		from, to azure.Properties
+		want     string
+	}{
+		{azure.Properties{Enabled: true}, azure.Properties{Enabled: true}, ""},
+		{azure.Properties{Enabled: true}, azure.Properties{}, "It is switched off, so nothing can read it."},
+		{azure.Properties{}, azure.Properties{Enabled: true}, "It is switched on."},
+		{azure.Properties{}, azure.Properties{Expires: &at}, "It expires on 4 March 2027 at 15:06."},
+		{azure.Properties{Expires: &at}, azure.Properties{Expires: &later}, "It expires on 4 March 2028 at 15:06."},
+		{azure.Properties{Expires: &at}, azure.Properties{Expires: new(at.UTC())}, ""},
+		{azure.Properties{Expires: &at}, azure.Properties{}, "It no longer expires."},
+		{azure.Properties{}, azure.Properties{NotBefore: &at}, "It is valid from 4 March 2027 at 15:06."},
+		{azure.Properties{NotBefore: &at}, azure.Properties{}, "It no longer has a start date."},
+		{azure.Properties{}, azure.Properties{ContentType: "text/plain"}, `Its content type is "text/plain".`},
+		{azure.Properties{ContentType: "text/plain"}, azure.Properties{}, "It no longer has a content type."},
+		{azure.Properties{}, azure.Properties{Tags: map[string]string{"a": "b"}}, "Its tags change."},
+		{azure.Properties{Tags: map[string]string{}}, azure.Properties{}, ""},
+		{azure.Properties{Enabled: true, Expires: &at}, azure.Properties{}, "It is switched off, so nothing can read it.\nIt no longer expires."},
+	} {
+		if got := describe(tt.from, tt.to); got != tt.want {
+			t.Errorf("got %q, want %q", got, tt.want)
+		}
+	}
+}
+
+// The page could name any address, so the vault is asked.
+func TestAllowAddressAsksTheVault(t *testing.T) {
+	f := signedIn(t)
+	// It may let the user in by now.
+	if ok, err := f.AllowAddress(t.Context(), "payments-prod"); !ok || err != nil {
+		t.Errorf("got %v, %v", ok, err)
+	}
+	f.azure.Change(func() { f.vaults[0].Refuse = fakeazure.PrivateOnly })
+	if ok, err := f.AllowAddress(t.Context(), "payments-prod"); ok || reason(err) != azure.PrivateOnly {
+		t.Errorf("got %v, %v", ok, err)
+	}
+	// No rule is possible for some addresses, so there is nothing to ask.
+	f.azure.Change(func() {
+		f.azure.Intercept = func(w http.ResponseWriter, r *http.Request) bool {
+			if r.Host != "payments-prod.vault.azure.net" || r.Header.Get("Authorization") == "" {
+				return false
+			}
+			w.WriteHeader(http.StatusForbidden)
+			_, _ = w.Write([]byte(`{"error":{"code":"Forbidden","message":"Client address is not authorized.\nClient address: 10.0.0.1","innererror":{"code":"ForbiddenByFirewall"}}}`))
+			return true
+		}
+	})
+	if ok, err := f.AllowAddress(t.Context(), "payments-prod"); ok || err == nil || !strings.Contains(err.Error(), "10.0.0.1") {
+		t.Errorf("got %v, %v", ok, err)
+	}
+	if len(f.questions) != 0 || len(f.changes()) != 0 {
+		t.Errorf("asked %+v, sent %v", f.questions, f.changes())
+	}
+}
+
+// certified has a certificate with its private key in the first vault.
+func certified(t *testing.T) *fixture {
+	t.Helper()
+	f := signedIn(t)
+	f.vaults[0].Certificates = nil
+	f.vaults[0].AddCertificate("web", "web", time.Unix(1, 0), time.Unix(2, 0))
+	return f
+}
+
+func TestExportPublicParts(t *testing.T) {
+	f := certified(t)
+	for name, tt := range map[string]struct {
+		export func() (*Exported, error)
+		file   string
+		want   string
+	}{
+		"key":         {func() (*Exported, error) { return f.ExportKey(t.Context(), "payments-prod", "signing", "") }, "signing.pem", "-----BEGIN PUBLIC KEY-----\n"},
+		"certificate": {func() (*Exported, error) { return f.ExportCertificate(t.Context(), "payments-prod", "web", "", false) }, "web.crt", "-----BEGIN CERTIFICATE-----\n"},
+	} {
+		f.saves = nil
+		got, err := tt.export()
+		if err != nil || got == nil || *got != (Exported{File: tt.file}) {
+			t.Fatalf("%s: got %+v, %v", name, got, err)
+		}
+		if len(f.saves) != 1 || f.saves[0] != tt.file {
+			t.Errorf("%s: suggested %v", name, f.saves)
+		}
+		path := filepath.Join(f.folder, tt.file)
+		if b, err := os.ReadFile(path); err != nil || !strings.HasPrefix(string(b), tt.want) || strings.Contains(string(b), "PRIVATE") {
+			t.Errorf("%s: got %q, %v", name, b, err)
+		}
+		onlyForTheUser(t, path)
+	}
+	if f.board.text != "" {
+		t.Errorf("the clipboard has %q", f.board.text)
+	}
+}
+
+func onlyForTheUser(t *testing.T, path string) {
+	t.Helper()
+	if i, err := os.Stat(path); err != nil || runtime.GOOS != "windows" && i.Mode().Perm() != 0o600 {
+		t.Errorf("got %v, %v", i.Mode(), err)
+	}
+}
+
+func TestAKeyWithoutAPublicPart(t *testing.T) {
+	f := signedIn(t)
+	f.azure.Change(func() {
+		f.azure.Intercept = func(w http.ResponseWriter, r *http.Request) bool {
+			if r.Header.Get("Authorization") == "" || !strings.HasPrefix(r.URL.Path, "/keys/") {
+				return false
+			}
+			_, _ = w.Write([]byte(`{"key":{"kid":"https://payments-prod.vault.azure.net/keys/signing/` + versionA + `","kty":"oct-HSM"},"attributes":{"enabled":true}}`))
+			return true
+		}
+	})
+	if got, err := f.ExportKey(t.Context(), "payments-prod", "signing", ""); got != nil || err == nil || len(f.saves) != 0 {
+		t.Errorf("got %v, %v, asked for a place for %v", got, err, f.saves)
+	}
+}
+
+func TestExportPrivateCertificate(t *testing.T) {
+	f := certified(t)
+	path := filepath.Join(f.folder, "web.pfx")
+	// Others can read the file that is there.
+	if err := os.WriteFile(path, []byte(strings.Repeat("old", 10000)), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	got, err := f.ExportCertificate(t.Context(), "payments-prod", "web", "", true)
+	if err != nil || got == nil || *got != (Exported{File: "web.pfx", Seconds: 30}) {
+		t.Fatalf("got %+v, %v", got, err)
+	}
+	onlyForTheUser(t, path)
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	password := f.board.text
+	if _, cert, _, err := pkcs12.DecodeChain(raw, password); err != nil || cert.Subject.CommonName != "web" {
+		t.Errorf("the file does not open with %q: %v", password, err)
+	}
+	if strings.Contains(string(raw), password) || strings.Contains(string(raw), "PRIVATE KEY") {
+		t.Error("the file gives away what it should protect")
+	}
+
+	// 30 seconds are short, so the password can be had again.
+	if err := f.ClearClipboard(); err != nil {
+		t.Fatal(err)
+	}
+	if seconds, err := f.CopyPassword(); err != nil || seconds != 30 || f.board.text != password {
+		t.Errorf("got %d, %v", seconds, err)
+	}
+	if err := f.ClearClipboard(); err != nil {
+		t.Fatal(err)
+	}
+	f.SignOut(t.Context())
+	if _, err := f.UseCLI(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.CopyPassword(); err == nil || f.board.text != "" {
+		t.Error("the password outlived the session")
+	}
+}
+
+func TestExportsThatDoNotHappen(t *testing.T) {
+	path := func(f *fixture) string { return filepath.Join(f.folder, "web.pfx") }
+	for name, setup := range map[string]func(*fixture){
+		"cancelled":     func(f *fixture) { f.choose = func(string) (string, error) { return "", nil } },
+		"no dialog":     func(f *fixture) { f.choose = func(string) (string, error) { return "", errors.New("broken") } },
+		"nobody to ask": func(f *fixture) { f.o.SavePath = nil },
+		"a place that is no use": func(f *fixture) {
+			f.choose = func(string) (string, error) { return filepath.Join(f.folder, "no", "such", "folder"), nil }
+		},
+		"signed out by then": func(f *fixture) {
+			f.choose = func(string) (string, error) { f.SignOut(context.Background()); return path(f), nil }
+		},
+		"in another tenant by then": func(f *fixture) {
+			f.choose = func(string) (string, error) {
+				_, _ = f.SwitchTenant(context.Background(), string(other))
+				return path(f), nil
+			}
+		},
+		"given up by then": func(f *fixture) {
+			f.choose = func(string) (string, error) { f.giveUp(); return path(f), nil }
+		},
+		"no password on the clipboard": func(f *fixture) { f.board.broken = true },
+		"a key that stays inside": func(f *fixture) {
+			f.vaults[0].Certificates[0].Versions[0].Locked, f.vaults[0].Secrets[len(f.vaults[0].Secrets)-1].Versions[0].Value = true, "x"
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := certified(t)
+			setup(f)
+			ctx, cancel := context.WithCancel(t.Context())
+			f.giveUp = cancel
+			got, err := f.ExportCertificate(ctx, "payments-prod", "web", "", true)
+			if got != nil {
+				t.Errorf("got %+v", got)
+			}
+			if silent := name == "cancelled" || name == "nobody to ask" || strings.HasSuffix(name, "by then"); silent != (err == nil) {
+				t.Errorf("got %v", err)
+			} else if !silent {
+				problem(t, err) // fit for the window
+			}
+			if entries, _ := os.ReadDir(f.folder); len(entries) != 0 {
+				t.Errorf("left %v", entries)
+			}
+			if f.board.text != "" {
+				t.Errorf("the clipboard has %q", f.board.text)
+			}
+			f.board.broken = false
+			if _, err := f.CopyPassword(); err == nil {
+				t.Error("there is a password for a file that does not exist")
+			}
+			if name == "a key that stays inside" && len(f.saves) != 0 {
+				t.Error("asked for a place before it was clear that there is something to save")
+			}
+		})
+	}
+}
+
+// Nobody can search, list or read anything that needs a vault once signed out.
+func TestChangesNeedASession(t *testing.T) {
+	f := start(t, "")
+	for name, err := range f.visits(t, "payments-prod") {
+		if reason(err) != azure.SignIn {
+			t.Errorf("%s: got %v", name, err)
+		}
+	}
+	if _, err := f.AllowVault(t.Context(), "payments-prod"); reason(err) != azure.SignIn {
+		t.Errorf("got %v", err)
+	}
+	if _, err := f.FindItems("payments-prod", "", search.Options{}); reason(err) != azure.SignIn {
+		t.Errorf("got %v", err)
+	}
+	if !reflect.DeepEqual(f.questions, []Question(nil)) {
+		t.Errorf("asked %+v", f.questions)
+	}
+}

@@ -108,5 +108,18 @@ const tries = {
   const secret = await service("Reveal", "payments-prod", "smtp-password", "").catch(String);
   await report("reveal: " + (secret.includes("demo-") ? "got the secret" : secret)); // the test looks for it in the log
   await report("copy: " + await service("Copy", "payments-prod", "smtp-password", "", "").catch(String));
+
+  // Only the user can say yes, and a key pressed for something else is none.
+  const properties = { enabled: true, expires: null, notBefore: null, contentType: "", tags: {} };
+  const change = service("SaveSecret", "payments-prod", "smtp-password", "mine", properties, false).catch(String);
+  await wait(500);
+  await report("another question: " + await service("GrantAccess", "payments-prod").catch(String));
+  await report("press Return");
+  if (await Promise.race([change, wait(1000).then(() => "nothing yet")]) === "nothing yet") await report("press Cancel");
+  await report("changed: " + await change);
+  const refused = service("SaveSecret", "payments-stg", "new-one", "demo-typed-by-the-user", properties, true).catch(String);
+  await report("press Create");
+  await report("refused: " + await refused); // what the user has typed must not be in the log either
+  await report("other vault: " + await service("Reveal", "build-agents", "cookie-key", "").catch(String));
   await report("done");
 })();

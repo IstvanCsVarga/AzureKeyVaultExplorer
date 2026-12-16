@@ -104,11 +104,16 @@ type board struct {
 	text string
 	mark int64
 	busy bool // with another app, so it cannot be cleared
+	// broken means that nothing can be copied.
+	broken bool
 }
 
 func (b *board) Put(s string) (int64, error) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
+	if b.broken {
+		return 0, errors.New("there is no clipboard")
+	}
 	b.text = s
 	b.mark++
 	return b.mark, nil
@@ -134,6 +139,13 @@ type fixture struct {
 	board    *board
 	settings string
 	opened   []string
+
+	questions []Question
+	answer    func(Question) bool // yes if nil
+	saves     []string            // the names suggested for files
+	folder    string              // where they go
+	choose    func(name string) (string, error)
+	giveUp    func() // as the window does when it closes what it is showing
 }
 
 // start makes an app that has saved these settings before.
@@ -154,7 +166,7 @@ func start(t *testing.T, saved string) *fixture {
 	f := &fixture{login: &login{account: json.RawMessage(`{"homeAccountId":"ada"}`), needs: map[string]bool{}}, vaults: []*fakeazure.Vault{prod, dev}, board: &board{}}
 	f.azure = fakeazure.New(f.vaults...)
 	f.azure.Tenants = []map[string]string{{"tenantId": string(home), "displayName": "Contoso"}, {"tenantId": string(other), "displayName": "Fabrikam"}}
-	f.settings = filepath.Join(t.TempDir(), "settings.json")
+	f.settings, f.folder = filepath.Join(t.TempDir(), "settings.json"), t.TempDir()
 	if saved != "" {
 		if err := os.WriteFile(f.settings, []byte(saved), 0o600); err != nil {
 			t.Fatal(err)
@@ -167,6 +179,17 @@ func start(t *testing.T, saved string) *fixture {
 	f.Service = New(Options{
 		Auth: f.login, HTTP: egress.New(f.azure), Store: st, Clipboard: clipboard.New(f.board), Version: "2.0.0",
 		OpenURL: func(u string) error { f.opened = append(f.opened, u); return nil },
+		Confirm: func(q Question) bool {
+			f.questions = append(f.questions, q)
+			return f.answer == nil || f.answer(q)
+		},
+		SavePath: func(_, name string) (string, error) {
+			f.saves = append(f.saves, name)
+			if f.choose != nil {
+				return f.choose(name)
+			}
+			return filepath.Join(f.folder, name), nil
+		},
 	})
 	return f
 }
@@ -251,20 +274,21 @@ func TestSignIn(t *testing.T) {
 	}
 }
 
-// problem returns what the window gets to see of an error.
-func problem(t *testing.T, err error) Problem {
+// problem returns what the window gets to see of an error, which is its JSON.
+func problem(t *testing.T, err error) (p Problem) {
 	t.Helper()
-	var f failure
-	if !errors.As(err, &f) {
+	b, _ := json.Marshal(err)
+	if json.Unmarshal(b, &p) != nil || p.Reason == "" {
 		t.Fatalf("the window cannot use %T: %v", err, err)
 	}
-	return *f.Problem
+	return p
 }
 
 // Somebody can run "az login" as another user while the app is open. Then the
 // window must not go on showing one name and using another.
 func TestAnotherUserInTheAzureCLI(t *testing.T) {
 	f := signedIn(t)
+	_, _ = f.Vaults(t.Context())
 	f.login.user = "bob@contoso.com"
 	_, err := f.Items(t.Context(), "payments-prod", azure.Secret, "")
 	if p := problem(t, err); p.Reason != azure.OtherUser || !strings.Contains(p.Message, "bob@contoso.com") || p.SignIn != "" {
@@ -285,6 +309,7 @@ func TestAnotherUserInTheAzureCLI(t *testing.T) {
 func TestSignInSolvesAProblem(t *testing.T) {
 	t.Run("in a vault", func(t *testing.T) {
 		f := signedIn(t)
+		_, _ = f.Vaults(t.Context())
 		f.login.needs[string(home)] = true
 		_, err := f.Items(t.Context(), "payments-prod", azure.Secret, "")
 		p := problem(t, err)
@@ -336,6 +361,7 @@ func TestSignInSolvesAProblem(t *testing.T) {
 	})
 	t.Run("and no other", func(t *testing.T) {
 		f := signedIn(t)
+		_, _ = f.Vaults(t.Context())
 		f.login.needs[string(home)], f.login.needs[string(other)] = true, true
 		_, err := f.Items(t.Context(), "payments-prod", azure.Secret, "")
 		vault := problem(t, err)
@@ -728,12 +754,8 @@ func TestDetails(t *testing.T) {
 
 func TestPortal(t *testing.T) {
 	f := signedIn(t)
-	if err := f.OpenPortal("payments-prod", "", ""); err == nil {
-		t.Error("opened a vault nobody has listed yet")
-	}
-	_, _ = f.Vaults(t.Context())
 	for _, tt := range [][3]string{{"payments-prod", "", ""}, {"payments-prod", "secret", "api-key-01"}, {"payments-prod", "certificate", "web"}} {
-		if err := f.OpenPortal(tt[0], azure.Kind(tt[1]), tt[2]); err != nil {
+		if err := f.OpenPortal(t.Context(), tt[0], azure.Kind(tt[1]), tt[2]); err != nil {
 			t.Error(err)
 		}
 	}
@@ -747,7 +769,7 @@ func TestPortal(t *testing.T) {
 		t.Errorf("opened %q\nwant   %q", f.opened, want)
 	}
 	for _, tt := range [][3]string{{"evil.example/", "", ""}, {"payments-prod", "secret", "../x"}, {"payments-prod", "thing", "x"}, {"x y", "secret", "a"}} {
-		if err := f.OpenPortal(tt[0], azure.Kind(tt[1]), tt[2]); err == nil {
+		if err := f.OpenPortal(t.Context(), tt[0], azure.Kind(tt[1]), tt[2]); err == nil {
 			t.Errorf("opened %q for %v", f.opened[len(f.opened)-1], tt)
 		}
 	}
@@ -824,7 +846,7 @@ func TestEveryErrorIsMadeForTheWindow(t *testing.T) {
 				in = append(in, reflect.ValueOf(azure.Secret))
 			case arg == reflect.TypeFor[search.Options]():
 				in = append(in, reflect.ValueOf(search.Options{Regex: true}))
-			case arg.Kind() == reflect.String && j == 1 && m.Type().In(0) == reflect.TypeFor[context.Context]() && name != "SwitchTenant":
+			case arg.Kind() == reflect.String && j == 1 && m.Type().In(0) == reflect.TypeFor[context.Context]() && name != "SwitchTenant" && name != "AllowVault":
 				in = append(in, reflect.ValueOf("payments-prod"))
 			case arg.Kind() == reflect.String:
 				in = append(in, reflect.ValueOf("("))

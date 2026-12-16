@@ -22,6 +22,9 @@ type Settings struct {
 	ClipboardSeconds int    `json:"clipboardSeconds"` // 0 means never clear it
 	// Pins are vault names. Azure makes sure a name exists only once.
 	Pins []string `json:"pins"`
+	// Opened are vaults that Azure does not list and that the user still wanted
+	// to open. The window cannot add to them.
+	Opened []string `json:"opened"`
 	// Account identifies the browser sign-in to resume. It contains no tokens.
 	Account json.RawMessage `json:"account,omitempty"`
 }
@@ -85,11 +88,14 @@ func repair(s Settings) Settings {
 	if s.Pins == nil {
 		s.Pins = d.Pins
 	}
+	if s.Opened == nil {
+		s.Opened = d.Opened
+	}
 	return s
 }
 
 func defaults() Settings {
-	return Settings{Theme: "system", ClipboardSeconds: 30, Pins: []string{}}
+	return Settings{Theme: "system", ClipboardSeconds: 30, Pins: []string{}, Opened: []string{}}
 }
 
 func (st *Store) Get() Settings {
@@ -142,6 +148,7 @@ func (st *Store) SetPinned(vault string, pinned bool) error {
 
 func clone(s Settings) Settings {
 	s.Pins = append([]string{}, s.Pins...)
+	s.Opened = append([]string{}, s.Opened...)
 	s.Account = slices.Clone(s.Account)
 	return s
 }

@@ -108,6 +108,29 @@ test("a vault that is not listed can be opened by name", async () => {
   expect(await screen.findByRole("tab", { name: "web-prod" })).toBeTruthy();
 });
 
+test("a vault that is not listed opens only if the user agrees", async () => {
+  go.Settings.mockImplementation(async () => ({ theme: "system", clipboardSeconds: 30, pins: ["build-agents"], version: "2.0.0", demo: false, notice: "" }));
+  const user = start();
+  const pinned = await screen.findByRole("button", { name: "build-agents" });
+  await screen.findByRole("button", { name: "payments-prod" });
+  go.AllowVault.mockResolvedValueOnce(false);
+  await user.click(pinned);
+  await later(100);
+  expect(go.AllowVault.mock.calls).toEqual([["build-agents"]]);
+  expect(screen.queryByRole("tab")).toBeNull();
+  go.AllowVault.mockRejectedValueOnce(trouble(Reason.Other, { message: "there is another question to answer first" }));
+  await user.click(pinned);
+  expect(await screen.findByText("There is another question to answer first")).toBeTruthy();
+  expect(screen.queryByRole("tab")).toBeNull();
+  expect(go.Items).not.toHaveBeenCalled();
+  await user.click(pinned);
+  expect(await screen.findByRole("tab", { name: "build-agents" })).toBeTruthy();
+  // Neither a listed vault nor one that is open needs to be asked about.
+  await user.click(screen.getByRole("button", { name: "payments-prod" }));
+  await user.click(pinned);
+  expect(go.AllowVault).toHaveBeenCalledTimes(3);
+});
+
 test("a list of vaults that fails says why and can be tried again", async () => {
   go.Vaults.mockRejectedValueOnce(trouble(Reason.Unreachable)).mockReturnValueOnce(new Promise(() => {})).mockImplementationOnce(() => slowly([vault("payments-prod", "Production")]));
   const user = start();

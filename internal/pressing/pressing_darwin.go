@@ -1,0 +1,105 @@
+//go:build !server
+
+package pressing
+
+/*
+#cgo CFLAGS: -x objective-c -fobjc-arc
+#cgo LDFLAGS: -framework AppKit
+#import <AppKit/AppKit.h>
+#import <objc/runtime.h>
+#include <stdlib.h>
+#include <string.h>
+
+// press returns the text of the question, or NULL if there is none with such a button.
+static char *press(const char *label) {
+	__block char *found = NULL;
+	dispatch_sync(dispatch_get_main_queue(), ^{
+		for (NSWindow *window in NSApp.windows) {
+			NSWindow *sheet = window.attachedSheet;
+			if (!sheet || [sheet isKindOfClass:NSSavePanel.class]) continue;
+			NSMutableArray<NSView *> *views = [NSMutableArray arrayWithObject:sheet.contentView];
+			NSMutableString *text = [NSMutableString string];
+			NSButton *button = nil;
+			for (NSUInteger i = 0; i < views.count; i++) {
+				NSView *v = views[i];
+				if ([v isKindOfClass:NSButton.class] && [((NSButton *)v).title isEqualToString:@(label)]) button = (NSButton *)v;
+				if ([v isKindOfClass:NSTextField.class]) [text appendFormat:@"%@\n", ((NSTextField *)v).stringValue];
+				[views addObjectsFromArray:v.subviews];
+			}
+			if (!button) continue;
+			found = strdup(text.UTF8String);
+			[button performClick:nil];
+			return;
+		}
+	});
+	return found;
+}
+
+static bool pressReturn(void) {
+	__block bool found = false;
+	dispatch_sync(dispatch_get_main_queue(), ^{
+		for (NSWindow *window in NSApp.windows) {
+			NSWindow *sheet = window.attachedSheet;
+			if (!sheet || [sheet isKindOfClass:NSSavePanel.class]) continue;
+			found = true;
+			[sheet performKeyEquivalent:[NSEvent keyEventWithType:NSEventTypeKeyDown location:NSZeroPoint modifierFlags:0 timestamp:NSProcessInfo.processInfo.systemUptime
+				windowNumber:sheet.windowNumber context:nil characters:@"\r" charactersIgnoringModifiers:@"\r" isARepeat:NO keyCode:36]];
+			return;
+		}
+	});
+	return found;
+}
+
+// saveIn has the dialogs for saving start in a folder. Once one is open it is too late for that.
+static void saveIn(const char *folder) {
+	NSURL *dir = [NSURL fileURLWithPath:@(folder) isDirectory:YES];
+	SEL begin = @selector(beginSheetModalForWindow:completionHandler:);
+	void (*real)(id, SEL, NSWindow *, id) = (void (*)(id, SEL, NSWindow *, id))class_getMethodImplementation(NSSavePanel.class, begin);
+	class_replaceMethod(NSSavePanel.class, begin, imp_implementationWithBlock(^(NSSavePanel *panel, NSWindow *window, id then) {
+		panel.directoryURL = dir;
+		real(panel, begin, window, then);
+	}), "v@:@@?");
+}
+
+// save returns what the dialog says, or NULL if there is none.
+static char *save(bool yes) {
+	__block char *found = NULL;
+	dispatch_sync(dispatch_get_main_queue(), ^{
+		for (NSWindow *window in NSApp.windows) {
+			NSSavePanel *panel = (NSSavePanel *)window.attachedSheet;
+			if (![panel isKindOfClass:NSSavePanel.class]) continue;
+			found = strdup([NSString stringWithFormat:@"%@\n%@", panel.message, panel.URL.path].UTF8String);
+			[window endSheet:panel returnCode:yes ? NSModalResponseOK : NSModalResponseCancel];
+			return;
+		}
+	});
+	return found;
+}
+*/
+import "C"
+
+import "unsafe"
+
+func press(label string) (string, bool) {
+	l := C.CString(label)
+	defer C.free(unsafe.Pointer(l))
+	return take(C.press(l))
+}
+
+func pressReturn() bool { return bool(C.pressReturn()) }
+
+func saveIn(folder string) {
+	f := C.CString(folder)
+	defer C.free(unsafe.Pointer(f))
+	C.saveIn(f)
+}
+
+func save(yes bool) (string, bool) { return take(C.save(C.bool(yes))) }
+
+func take(text *C.char) (string, bool) {
+	if text == nil {
+		return "", false
+	}
+	defer C.free(unsafe.Pointer(text))
+	return C.GoString(text), true
+}

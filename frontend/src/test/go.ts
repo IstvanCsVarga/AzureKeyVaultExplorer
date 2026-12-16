@@ -57,6 +57,9 @@ const company: Service = {
   SetPinned: async () => {},
   Vaults: async () => [vault("payments-prod", "Production"), vault("web-prod", "Production"), vault("sandbox", "Development")],
   FindVaults: async (query) => ["payments-prod", "web-prod", "sandbox"].filter((name) => name.includes(query.toLowerCase())),
+  AllowVault: async () => true,
+  GrantAccess: async () => true,
+  AllowAddress: async () => true,
   Items: async (name, kind) => ({ items: (contents[name] ?? []).filter((i) => i.kind === kind), next: "" }),
   FindItems: async (name, query) => (contents[name] ?? []).filter((i) => i.name.includes(query.toLowerCase())).map((i) => `${i.kind}/${i.name}`),
   Versions: async (name, kind, itemName) => {
@@ -72,8 +75,13 @@ const company: Service = {
   KeyDetails: async () => ({ type: "RSA", operations: ["sign", "verify"], publicKey: "-----BEGIN PUBLIC KEY-----\n" }),
   CertificateDetails: async () => ({
     subject: "CN=pay.contoso.example", issuer: "CN=Contoso CA", names: ["pay.contoso.example"], serial: "0a1b", thumbprint: "c0ffee",
-    notBefore: days(-30), notAfter: days(25), contentType: "application/x-pkcs12", pem: "-----BEGIN CERTIFICATE-----\n",
+    notBefore: days(-30), notAfter: days(25), contentType: "application/x-pkcs12", exportable: true, pem: "-----BEGIN CERTIFICATE-----\n",
   }),
+  SaveSecret: async (_, name, _value, p) => item(Kind.Secret, name, { ...p, version: "3".repeat(32), created: days(0), updated: days(0) }),
+  SaveProperties: async (_, name, version, _from, to) => item(Kind.Secret, name, { ...to, version, updated: days(0) }),
+  ExportKey: async (_, name) => ({ file: `${name}.pem`, seconds: 0 }),
+  ExportCertificate: async (_, name, _version, withKey) => ({ file: name + (withKey ? ".pfx" : ".crt"), seconds: withKey ? 30 : 0 }),
+  CopyPassword: async () => 30,
   OpenPortal: async () => {},
 };
 

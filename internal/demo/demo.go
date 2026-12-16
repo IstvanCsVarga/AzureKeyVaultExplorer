@@ -7,7 +7,6 @@ import (
 	"crypto/rand"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"slices"
 	"strings"
 	"sync/atomic"
@@ -88,12 +87,16 @@ func Azure() *fakeazure.Azure {
 		vault("web-prod", production, "rg-web-prod", web),
 		vault("identity-prod", production, "rg-identity-prod", web),
 		vault("data-platform-prod", production, "rg-data-prod", large),
-		vault("people-prod", production, "rg-people", refuse(fakeazure.NoRole)),
-		vault("finance-prod", production, "rg-finance", refuse(fakeazure.Firewall)),
+		vault("people-prod", production, "rg-people", func(v *fakeazure.Vault) { web(v); v.Refuse = fakeazure.NoRole }),
+		vault("finance-prod", production, "rg-finance", func(v *fakeazure.Vault) {
+			web(v)
+			v.Refuse, v.PublicAccess = fakeazure.Firewall, "Enabled"
+			v.Network = map[string]any{"bypass": "AzureServices", "defaultAction": "Deny", "ipRules": []any{map[string]any{"value": "198.51.100.0/24"}}, "virtualNetworkRules": []any{}}
+		}),
 		vault("core-network-prod", production, "rg-network", refuse(fakeazure.PrivateOnly)),
 		vault("billing-legacy", production, "rg-billing", func(v *fakeazure.Vault) { v.Refuse, v.RBAC = fakeazure.NoPolicy, &no }),
 		vault("reports-2019", production, "rg-billing", func(v *fakeazure.Vault) { v.Refuse, v.RBAC = fakeazure.Gone, nil }),
-		vault("payments-stg", staging, "rg-payments-stg", payments),
+		vault("payments-stg", staging, "rg-payments-stg", func(v *fakeazure.Vault) { payments(v); v.ReadOnly, v.Fixed = true, true }),
 		vault("web-stg", staging, "rg-web-stg", web),
 		vault("payments-dev", development, "rg-payments-dev", payments),
 		vault("web-dev", development, "rg-web-dev", web),
@@ -105,6 +108,7 @@ func Azure() *fakeazure.Azure {
 		vault("fabrikam-shop", partner, "rg-shop", func(v *fakeazure.Vault) { web(v); v.Tenant = fabrikam }),
 	)
 	a.Delay = 120 * time.Millisecond
+	a.Propagation = 20 * time.Second // the real one takes minutes
 	a.Tenants = []map[string]string{
 		{"tenantId": fakeazure.Tenant, "displayName": "Contoso", "defaultDomain": "contoso.com"},
 		{"tenantId": fabrikam, "displayName": "Fabrikam", "defaultDomain": "fabrikam.com"},
@@ -223,17 +227,6 @@ func key(name string, ago ...int) *fakeazure.Object {
 	return o
 }
 
-// certificate adds one with the secret and the key that Azure makes for it.
 func certificate(v *fakeazure.Vault, name string, from, to int) {
-	version := func(change func(*fakeazure.Version)) *fakeazure.Object {
-		x := &fakeazure.Version{ID: fakeazure.VersionID(), Created: days(from), Updated: days(from), NotBefore: days(from), Expires: days(to)}
-		change(x)
-		return &fakeazure.Object{Name: name, Versions: []*fakeazure.Version{x}}
-	}
-	host := strings.ReplaceAll(name, "-", ".")
-	v.Certificates = append(v.Certificates, version(func(x *fakeazure.Version) { x.CER = fakeazure.NewCertificate(host, days(from), days(to)) }))
-	v.Keys = append(v.Keys, version(func(x *fakeazure.Version) { x.Key, x.Managed = fakeazure.NewKey(), true }))
-	v.Secrets = append(v.Secrets, version(func(x *fakeazure.Version) {
-		x.Value, x.ContentType, x.Managed = fmt.Sprintf("demo: the private part of %s", host), "application/x-pkcs12", true
-	}))
+	v.AddCertificate(name, strings.ReplaceAll(name, "-", "."), days(from), days(to))
 }

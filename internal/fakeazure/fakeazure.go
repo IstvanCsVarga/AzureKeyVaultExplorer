@@ -24,6 +24,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"software.sslmate.com/src/go-pkcs12"
 )
 
 const (
@@ -77,7 +79,7 @@ type Vault struct {
 	Refuse         string
 	ReadOnly       bool           // the user may not change secrets
 	Fixed          bool           // the user may not change who can use the vault
-	PublicAccess   string         // "Enabled" if empty
+	PublicAccess   string         // publicNetworkAccess, which old vaults do not have
 	Network        map[string]any // networkAcls in the management API
 	Roles          []string       // what the user has been given, by ID
 	Secrets        []*Object
@@ -105,6 +107,7 @@ type Version struct {
 	NotBefore   time.Time
 	Tags        map[string]string
 	Managed     bool // belongs to a certificate
+	Locked      bool // the certificate's private key cannot leave the vault
 	Key         *ecdsa.PublicKey
 	CER         []byte
 }
@@ -129,6 +132,9 @@ func New(vaults ...*Vault) *Azure {
 	}
 	return a
 }
+
+// Add adds a vault while the fake is in use.
+func (a *Azure) Add(v *Vault) { a.Change(func() { a.vaults = append(a.vaults, v) }) }
 
 // Requests lists what was asked so far, such as "GET myvault /secrets".
 func (a *Azure) Requests() []string {
@@ -378,6 +384,7 @@ func (a *Azure) get(kind string) http.HandlerFunc {
 			answer["sid"] = base + "secrets/" + o.Name + "/" + ver.ID
 			answer["cer"] = base64.StdEncoding.EncodeToString(ver.CER)
 			answer["policy"] = map[string]any{
+				"key_props":    map[string]any{"exportable": !ver.Locked},
 				"secret_props": map[string]any{"contentType": cmp.Or(ver.ContentType, "application/x-pkcs12")},
 				"x509_props":   map[string]any{"subject": "CN=" + o.Name, "sans": map[string]any{"dns_names": []string{o.Name}}},
 			}
@@ -437,6 +444,37 @@ func NewKey() *ecdsa.PublicKey {
 
 // NewCertificate returns a self-signed certificate in DER form.
 func NewCertificate(name string, from, to time.Time) []byte {
+	der, _ := newCertificate(name, from, to)
+	return der
+}
+
+// AddCertificate adds a certificate with the key and the secret that Key Vault
+// makes for it. The secret is a PKCS #12 file without a password, and holds the
+// private key.
+func (v *Vault) AddCertificate(name, host string, from, to time.Time) {
+	der, k := newCertificate(host, from, to)
+	c, err := x509.ParseCertificate(der)
+	if err != nil {
+		panic(err)
+	}
+	file, err := pkcs12.LegacyDES.Encode(k, c, nil, "")
+	if err != nil {
+		panic(err)
+	}
+	id := VersionID() // the same for all three
+	version := func(change func(*Version)) *Object {
+		x := &Version{ID: id, Created: from, Updated: from, NotBefore: from, Expires: to}
+		change(x)
+		return &Object{Name: name, Versions: []*Version{x}}
+	}
+	v.Certificates = append(v.Certificates, version(func(x *Version) { x.CER = der }))
+	v.Keys = append(v.Keys, version(func(x *Version) { x.Key, x.Managed = &k.PublicKey, true }))
+	v.Secrets = append(v.Secrets, version(func(x *Version) {
+		x.Value, x.ContentType, x.Managed = base64.StdEncoding.EncodeToString(file), "application/x-pkcs12", true
+	}))
+}
+
+func newCertificate(name string, from, to time.Time) ([]byte, *ecdsa.PrivateKey) {
 	k, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	if err != nil {
 		panic(err)
@@ -446,5 +484,5 @@ func NewCertificate(name string, from, to time.Time) []byte {
 	if err != nil {
 		panic(err)
 	}
-	return der
+	return der, k
 }

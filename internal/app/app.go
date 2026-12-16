@@ -1,8 +1,9 @@
 // Package app is everything the window can ask for.
 //
 // The page can call each exported method of Service with any arguments, so all
-// of them treat their input as untrusted. Tokens never leave Go, and Reveal is
-// the only method that returns a secret.
+// of them treat their input as untrusted. Tokens never leave Go, Reveal is the
+// only method that returns a secret, and nothing is changed or saved unless the
+// user says so outside the page.
 package app
 
 import (
@@ -42,9 +43,14 @@ type Options struct {
 	Store     *store.Store
 	Clipboard *clipboard.Clipboard
 	OpenURL   func(string) error // shows a web page in the user's browser
-	Version   string
-	Demo      bool
-	Notice    string // something the user should know at the start
+	// Confirm waits for the user's answer. Without it, the answer is always no.
+	Confirm func(Question) bool
+	// SavePath lets the user choose where to save a file with the given name.
+	// It is empty if they don't want to.
+	SavePath func(title, name string) (string, error)
+	Version  string
+	Demo     bool
+	Notice   string // something the user should know at the start
 }
 
 type Service struct {
@@ -56,8 +62,9 @@ type Service struct {
 	wishes  int               // how often the user wanted it to
 	asked   map[string]signIn // what Azure wants to be asked for, by Problem.SignIn
 
-	copies  atomic.Int64 // how often Copy was called
+	copies  atomic.Int64 // how often something was to be copied
 	copying sync.Mutex   // held while writing to the clipboard
+	asking  sync.Mutex   // held while a dialog is open
 }
 
 // signIn is what a sign-in has to ask for to solve a problem.
@@ -373,10 +380,10 @@ func (s *Service) FindVaults(query string) []string {
 }
 
 // Items returns a page of a vault's secrets, keys or certificates: the first
-// one if next is empty, else the one that Page.Next stands for. The vault can
-// be any the user knows the name of.
+// one if next is empty, else the one that Page.Next stands for. Like everything
+// that contacts a vault, it needs AllowVault first if Azure does not list it.
 func (s *Service) Items(ctx context.Context, vault string, kind azure.Kind, next string) (Page, error) {
-	c, err := s.current()
+	c, err := s.with(ctx, vault)
 	if err != nil {
 		return Page{}, err
 	}
@@ -397,7 +404,7 @@ func (s *Service) FindItems(vault, query string, o search.Options) ([]string, er
 
 // Versions lists an item's versions, newest first.
 func (s *Service) Versions(ctx context.Context, vault string, kind azure.Kind, name string) ([]azure.Item, error) {
-	c, err := s.current()
+	c, err := s.with(ctx, vault)
 	if err != nil {
 		return nil, err
 	}
@@ -408,7 +415,7 @@ func (s *Service) Versions(ctx context.Context, vault string, kind azure.Kind, n
 // Reveal returns a secret for the window to show. An empty version means the
 // current one.
 func (s *Service) Reveal(ctx context.Context, vault, name, version string) (string, error) {
-	c, err := s.current()
+	c, err := s.with(ctx, vault)
 	if err != nil {
 		return "", err
 	}
@@ -420,7 +427,7 @@ func (s *Service) Reveal(ctx context.Context, vault, name, version string) (stri
 // a part of it if that is not empty. It returns after how many seconds the
 // clipboard will be cleared, or 0 for never.
 func (s *Service) Copy(ctx context.Context, vault, name, version, part string) (int, error) {
-	c, err := s.current()
+	c, err := s.with(ctx, vault)
 	if err != nil {
 		return 0, err
 	}
@@ -436,23 +443,30 @@ func (s *Service) Copy(ctx context.Context, vault, name, version, part string) (
 		}
 		text = part
 	}
+	seconds, err := s.toClipboard(c, this, text)
+	return seconds, s.fail(c, err)
+}
+
+// toClipboard copies text, unless something else was to be copied since, or c is
+// no longer the session. It returns after how many seconds it is cleared.
+func (s *Service) toClipboard(c *connection, this int64, text string) (int, error) {
 	s.copying.Lock()
 	defer s.copying.Unlock()
 	if this != s.copies.Load() {
-		return 0, s.fail(c, errors.New("you have copied something else since")) // and that was faster
+		return 0, errors.New("you have copied something else since") // and that was faster
 	}
 	if now, _ := s.current(); now != c {
-		return 0, s.fail(c, errors.New("you have signed out since, or changed the tenant"))
+		return 0, errors.New("you have signed out since, or changed the tenant")
 	}
 	seconds := s.o.Store.Get().ClipboardSeconds
-	return seconds, s.fail(c, s.o.Clipboard.Copy(text, time.Duration(seconds)*time.Second))
+	return seconds, s.o.Clipboard.Copy(text, time.Duration(seconds)*time.Second)
 }
 
 // ClearClipboard removes a copied secret right away.
 func (s *Service) ClearClipboard() error { return s.fail(nil, s.o.Clipboard.Flush()) }
 
 func (s *Service) KeyDetails(ctx context.Context, vault, name, version string) (azure.KeyInfo, error) {
-	c, err := s.current()
+	c, err := s.with(ctx, vault)
 	if err != nil {
 		return azure.KeyInfo{}, err
 	}
@@ -461,7 +475,7 @@ func (s *Service) KeyDetails(ctx context.Context, vault, name, version string) (
 }
 
 func (s *Service) CertificateDetails(ctx context.Context, vault, name, version string) (azure.CertificateInfo, error) {
-	c, err := s.current()
+	c, err := s.with(ctx, vault)
 	if err != nil {
 		return azure.CertificateInfo{}, err
 	}
@@ -471,8 +485,8 @@ func (s *Service) CertificateDetails(ctx context.Context, vault, name, version s
 
 // OpenPortal shows an item in the Azure portal, or a listed vault if kind is
 // empty.
-func (s *Service) OpenPortal(vault string, kind azure.Kind, name string) error {
-	c, err := s.current()
+func (s *Service) OpenPortal(ctx context.Context, vault string, kind azure.Kind, name string) error {
+	c, err := s.with(ctx, vault)
 	if err != nil {
 		return err
 	}

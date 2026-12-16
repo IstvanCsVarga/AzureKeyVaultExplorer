@@ -15,7 +15,6 @@ import (
 	"time"
 
 	"github.com/Azure/azure-sdk-for-go/sdk/azcore"
-	"github.com/Azure/azure-sdk-for-go/sdk/azcore/arm"
 	"github.com/Azure/azure-sdk-for-go/sdk/azcore/cloud"
 	"github.com/Azure/azure-sdk-for-go/sdk/azcore/policy"
 	"github.com/Azure/azure-sdk-for-go/sdk/resourcemanager/resourcegraph/armresourcegraph"
@@ -80,7 +79,7 @@ const vaultQuery = `resources
 // leaves out vaults where the user has only data roles, such as Key Vault
 // Secrets User.
 func (c *Client) Vaults(ctx context.Context) ([]Vault, error) {
-	graph, err := armresourcegraph.NewClient(c.cred, &arm.ClientOptions{ClientOptions: c.options})
+	graph, err := armresourcegraph.NewClient(c.cred, c.armOptions())
 	if err != nil {
 		return nil, err
 	}
@@ -143,7 +142,9 @@ func CheckVault(name string) error {
 	return err
 }
 
-func checkItem(name, version string) error {
+// CheckItem reports whether name could be an item, and version one of its
+// versions. An empty version means the current one.
+func CheckItem(name, version string) error {
 	if !itemName.MatchString(name) {
 		return fmt.Errorf("%q is not a name Key Vault allows", name)
 	}
@@ -159,7 +160,7 @@ func ItemURL(vault string, kind Kind, name string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	if err := checkItem(name, ""); err != nil {
+	if err := CheckItem(name, ""); err != nil {
 		return "", err
 	}
 	if kind != Secret && kind != Key && kind != Certificate {
@@ -170,7 +171,7 @@ func ItemURL(vault string, kind Kind, name string) (string, error) {
 
 // Tenants lists the tenants the user can switch to.
 func (c *Client) Tenants(ctx context.Context) ([]auth.Tenant, error) {
-	return auth.Tenants(ctx, c.cred, &arm.ClientOptions{ClientOptions: c.options})
+	return auth.Tenants(ctx, c.cred, c.armOptions())
 }
 
 func (c *Client) open(vault string) (*vaultClient, error) {

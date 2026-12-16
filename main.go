@@ -41,6 +41,8 @@ func run(o app.Options, page fs.FS, board clipboard.Board) error {
 	var window *application.WebviewWindow
 	o.Clipboard, o.Version = clipboard.New(board), version
 	o.OpenURL = func(link string) error { return wails.Browser.OpenURL(link) }
+	o.Confirm = func(q app.Question) bool { return confirm(wails, window, q) }
+	o.SavePath = func(title, name string) (string, error) { return savePath(wails, window, title, name) }
 
 	wails = application.New(application.Options{
 		Name:        "Strongroom",

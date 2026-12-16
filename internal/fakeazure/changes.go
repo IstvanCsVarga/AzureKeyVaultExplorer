@@ -139,11 +139,10 @@ func (a *Azure) manage(version, action string, do func(http.ResponseWriter, *htt
 }
 
 func (a *Azure) readVault(w http.ResponseWriter, _ *http.Request, v *Vault) {
-	access := v.PublicAccess
-	if access == "" {
-		access = "Enabled"
+	properties := map[string]any{"enableRbacAuthorization": v.RBAC, "vaultUri": "https://" + v.Name + ".vault.azure.net/"}
+	if v.PublicAccess != "" {
+		properties["publicNetworkAccess"] = v.PublicAccess
 	}
-	properties := map[string]any{"enableRbacAuthorization": v.RBAC, "publicNetworkAccess": access, "vaultUri": "https://" + v.Name + ".vault.azure.net/"}
 	if v.Network != nil {
 		properties["networkAcls"] = v.Network
 	}
@@ -154,7 +153,9 @@ func (a *Azure) readVault(w http.ResponseWriter, _ *http.Request, v *Vault) {
 // whole.
 func (a *Azure) changeVault(w http.ResponseWriter, r *http.Request, v *Vault) {
 	var body map[string]map[string]map[string]any
-	if err := json.NewDecoder(r.Body).Decode(&body); err != nil || len(body) != 1 || len(body["properties"]) != 1 || body["properties"]["networkAcls"] == nil {
+	d := json.NewDecoder(r.Body)
+	d.UseNumber() // or big numbers would not survive
+	if err := d.Decode(&body); err != nil || len(body) != 1 || len(body["properties"]) != 1 || body["properties"]["networkAcls"] == nil {
 		fail(w, http.StatusBadRequest, "BadRequest", "The fake only changes networkAcls.", "")
 		return
 	}
