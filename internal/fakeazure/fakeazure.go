@@ -56,6 +56,11 @@ type Azure struct {
 	GraphPage int
 	// Delay is how long every answer takes.
 	Delay time.Duration
+	// Propagation is how long a change of who can use a vault takes to work.
+	Propagation time.Duration
+	// KeepDates leaves dates alone that a request wants to remove. Microsoft
+	// does not say which way the real one does it.
+	KeepDates bool
 	// Intercept, if set, may answer a request itself by returning true.
 	Intercept func(w http.ResponseWriter, r *http.Request) bool
 }
@@ -70,9 +75,17 @@ type Vault struct {
 	Tenant         string // the package's Tenant if empty
 	Unlisted       bool   // the user may use it but has no role to see it
 	Refuse         string
+	ReadOnly       bool           // the user may not change secrets
+	Fixed          bool           // the user may not change who can use the vault
+	PublicAccess   string         // "Enabled" if empty
+	Network        map[string]any // networkAcls in the management API
+	Roles          []string       // what the user has been given, by ID
 	Secrets        []*Object
 	Keys           []*Object
 	Certificates   []*Object
+	Deleted        []string // names of secrets that could be brought back
+
+	changed time.Time // when its roles or its firewall changed
 }
 
 // Object is a secret, key or certificate with its versions, oldest first.
@@ -102,6 +115,12 @@ func New(vaults ...*Vault) *Azure {
 	a.arm.HandleFunc("GET /tenants", func(w http.ResponseWriter, _ *http.Request) {
 		reply(w, http.StatusOK, map[string]any{"value": a.Tenants})
 	})
+	const vault = "/subscriptions/{sub}/resourceGroups/{group}/providers/Microsoft.KeyVault/vaults/{name}"
+	a.arm.HandleFunc("GET "+vault, a.manage("2026-02-01", "Microsoft.KeyVault/vaults/read", a.readVault))
+	a.arm.HandleFunc("PATCH "+vault, a.manage("2026-02-01", "Microsoft.KeyVault/vaults/write", a.changeVault))
+	a.arm.HandleFunc("PUT "+vault+"/providers/Microsoft.Authorization/roleAssignments/{id}", a.manage("2022-04-01", "Microsoft.Authorization/roleAssignments/write", a.assignRole))
+	a.data.HandleFunc("PUT /secrets/{name}", a.setSecret)
+	a.data.HandleFunc("PATCH /secrets/{name}/{version}", a.updateSecret)
 	for _, kind := range []string{"secrets", "keys", "certificates"} {
 		a.data.HandleFunc("GET /"+kind, a.list(kind))
 		a.data.HandleFunc("GET /"+kind+"/{name}/versions", a.versions(kind))
@@ -186,7 +205,15 @@ func (a *Azure) authorize(w http.ResponseWriter, r *http.Request, v *Vault) {
 	caller := "appid=04b07795-8ddb-461a-bbee-02f9e1bf7b46;oid=" + ObjectID + ";iss=https://sts.windows.net/" + tenant + "/"
 	at := v.Name + ";location=" + v.Location
 	kind, _, _ := strings.Cut(strings.TrimPrefix(r.URL.Path, "/"), "/")
-	switch v.Refuse {
+	refuse := v.Refuse
+	if time.Since(v.changed) >= a.Propagation && (refuse == NoRole && v.hasReadRoles() || refuse == Firewall && v.lets(Address)) {
+		refuse = ""
+	}
+	if refuse == "" && v.ReadOnly && r.Method != http.MethodGet {
+		fail(w, http.StatusForbidden, "Forbidden", "Caller is not authorized to perform action on resource.\r\nCaller: "+caller+"\r\nAction: 'Microsoft.KeyVault/vaults/secrets/setSecret/action'\r\nVault: "+at+"\r\n", NoRole)
+		return
+	}
+	switch refuse {
 	case "":
 		a.data.ServeHTTP(w, r)
 	case NoRole:
