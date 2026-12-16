@@ -267,7 +267,11 @@ func (c *Client) KeyDetails(ctx context.Context, vault, name, version string) (K
 	var public any
 	switch strings.TrimSuffix(info.Type, "-HSM") {
 	case "RSA":
-		public = &rsa.PublicKey{N: new(big.Int).SetBytes(k.N), E: int(new(big.Int).SetBytes(k.E).Int64())}
+		exponent := new(big.Int).SetBytes(k.E)
+		if exponent.Sign() == 0 || !exponent.IsInt64() {
+			return KeyInfo{}, errors.New("could not read the public key: its exponent is missing or too large")
+		}
+		public = &rsa.PublicKey{N: new(big.Int).SetBytes(k.N), E: int(exponent.Int64())}
 		info.Type += fmt.Sprintf(" %d", len(k.N)*8)
 	case "EC":
 		info.Type += " " + string(value(k.Crv))
@@ -275,6 +279,8 @@ func (c *Client) KeyDetails(ctx context.Context, vault, name, version string) (K
 		if curve == nil { // secp256k1, which Go cannot encode
 			return info, nil
 		}
+		// Points that are not on the curve are refused below.
+		//lint:ignore SA1019 the newer function wants all leading zeros
 		public = &ecdsa.PublicKey{Curve: curve, X: new(big.Int).SetBytes(k.X), Y: new(big.Int).SetBytes(k.Y)}
 	default:
 		return info, nil

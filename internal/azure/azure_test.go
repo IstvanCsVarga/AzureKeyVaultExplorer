@@ -1,6 +1,7 @@
 package azure
 
 import (
+	"bytes"
 	"context"
 	"crypto/rand"
 	"crypto/rsa"
@@ -439,6 +440,31 @@ func TestKeyTypes(t *testing.T) {
 			}
 		} else if pub, err := x509.ParsePKIXPublicKey(block.Bytes); err != nil || !k.PublicKey.Equal(pub) {
 			t.Errorf("%s: a different key came out: %v", kty, err)
+		}
+	}
+}
+
+// A public key that cannot be written down must not become another one.
+func TestOddPublicKeys(t *testing.T) {
+	encode := base64.RawURLEncoding.EncodeToString
+	for what, key := range map[string]string{
+		"no exponent":             `"kty":"RSA","n":"` + encode(make([]byte, 256)) + `"`,
+		"an exponent of 65 bits":  `"kty":"RSA","n":"` + encode(make([]byte, 256)) + `","e":"` + encode([]byte{1, 0, 0, 0, 0, 0, 0, 0, 3}) + `"`,
+		"a point off the curve":   `"kty":"EC","crv":"P-256","x":"AQ","y":"Ag"`,
+		"a point that is too big": `"kty":"EC","crv":"P-256","x":"` + encode(bytes.Repeat([]byte{1}, 40)) + `","y":"Ag"`,
+		"no point":                `"kty":"EC","crv":"P-256"`,
+	} {
+		az := fakeazure.New(vault("myvault"))
+		az.Intercept = func(w http.ResponseWriter, r *http.Request) bool {
+			if r.Header.Get("Authorization") == "" {
+				return false
+			}
+			_, _ = fmt.Fprintf(w, `{"key":{%s}}`, key)
+			return true
+		}
+		client, _ := connect(az)
+		if got, err := client.KeyDetails(t.Context(), "myvault", "k", ""); err == nil {
+			t.Errorf("%s: got %s", what, got.PublicKey)
 		}
 	}
 }

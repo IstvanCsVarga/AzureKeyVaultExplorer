@@ -374,10 +374,10 @@ func (a *Azure) get(kind string) http.HandlerFunc {
 			answer["value"] = ver.Value
 		case "keys":
 			delete(answer, "kid")
-			x, y := ver.Key.X.FillBytes(make([]byte, 32)), ver.Key.Y.FillBytes(make([]byte, 32))
+			point, _ := ver.Key.Bytes() // a 4, then x and y
 			answer["key"] = map[string]any{
 				"kid": base + "keys/" + o.Name + "/" + ver.ID, "kty": "EC", "crv": "P-256", "key_ops": []string{"sign", "verify"},
-				"x": base64.RawURLEncoding.EncodeToString(x), "y": base64.RawURLEncoding.EncodeToString(y),
+				"x": base64.RawURLEncoding.EncodeToString(point[1:33]), "y": base64.RawURLEncoding.EncodeToString(point[33:]),
 			}
 		case "certificates":
 			answer["kid"] = base + "keys/" + o.Name + "/" + ver.ID
