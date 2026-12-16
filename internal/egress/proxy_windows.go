@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"net/url"
 	"path"
+	"slices"
 	"strings"
 	"time"
 	"unicode"
@@ -121,22 +122,37 @@ func separate(list string) []string {
 }
 
 // first returns the first proxy for encrypted connections in a list such as
-// "a:80" or "http=a:80;https=b:80".
+// "a:80" or "http=a:80;https=b:80;socks=c:80", as browsers read it: socks is for
+// what has no proxy of its own, and "https://b:443" means that the proxy itself
+// wants an encrypted connection.
 func first(list string) (*url.URL, error) {
+	var socks []string
 	for _, entry := range separate(list) {
-		if kind, rest, ok := strings.Cut(entry, "="); ok {
-			if kind != "https" {
-				continue
-			}
-			entry = rest
+		kind, address, ok := strings.Cut(entry, "=")
+		switch {
+		case !ok:
+			return at(entry, "http")
+		case kind == "https":
+			return at(address, "http")
+		case kind == "socks":
+			socks = append(socks, address)
 		}
-		u, err := url.Parse("http://" + strings.TrimPrefix(entry, "http://"))
-		if err != nil || u.Hostname() == "" {
-			return nil, fmt.Errorf("%q is not the address of a proxy", entry)
-		}
-		return &url.URL{Scheme: "http", Host: u.Host}, nil
+	}
+	if socks != nil {
+		return at(socks[0], "socks5")
 	}
 	return nil, nil
+}
+
+func at(address, scheme string) (*url.URL, error) {
+	if !strings.Contains(address, "://") {
+		address = scheme + "://" + address
+	}
+	u, err := url.Parse(address)
+	if err != nil || u.Hostname() == "" || !slices.Contains([]string{"http", "https", "socks5"}, u.Scheme) {
+		return nil, fmt.Errorf("%q is not the address of a proxy that can be used", address)
+	}
+	return &url.URL{Scheme: u.Scheme, Host: u.Host}, nil
 }
 
 // bypassed says whether host is on the list of those that need no proxy, such

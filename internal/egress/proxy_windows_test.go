@@ -13,6 +13,11 @@ func TestProxySettingsOfWindows(t *testing.T) {
 		{"https://a.vault.azure.net/", "", "http://proxy.example:8080", "", "http://proxy.example:8080"},
 		{"https://a.vault.azure.net/", "", "http=plain.example:80;https=proxy.example:8080", "", "http://proxy.example:8080"},
 		{"https://a.vault.azure.net/", "", "http=plain.example:80", "", "<nil>"},
+		{"https://a.vault.azure.net/", "", "https://proxy.example:8443", "", "https://proxy.example:8443"},
+		{"https://a.vault.azure.net/", "", "http=plain.example:80;https=https://proxy.example", "", "https://proxy.example"},
+		{"https://a.vault.azure.net/", "", "socks5://proxy.example:1080", "", "socks5://proxy.example:1080"},
+		{"https://a.vault.azure.net/", "", "http=plain.example:80;socks=socks.example:1080", "", "socks5://socks.example:1080"},
+		{"https://a.vault.azure.net/", "", "socks=socks.example:1080;https=proxy.example:8080", "", "http://proxy.example:8080"},
 		{"https://a.vault.azure.net/", "", "proxy.example:8080", "<local>;*.vault.azure.net", "<nil>"},
 		{"https://a.vault.azure.net/", "", "proxy.example:8080", "https://*.Azure.net:443", "<nil>"},
 		{"https://management.azure.com/", "", "proxy.example:8080", "<local>;*.vault.azure.net;azure.com;http://*;*:80", "http://proxy.example:8080"},
@@ -39,9 +44,9 @@ func TestProxySettingsOfWindows(t *testing.T) {
 			t.Errorf("%s: took %v", what, took)
 		}
 	}
-	for _, odd := range []string{":8080", "http://", "a b=c", "https=", "%zz"} {
-		if got, _ := bySettings(parse(t, "https://a.vault.azure.net/"), "", odd, ""); got != nil && got.Hostname() == "" {
-			t.Errorf("%q became %s", odd, got)
+	for _, odd := range []string{":8080", "http://", "https=", "socks=", "%zz", "ftp://proxy.example", "socks4://proxy.example:1080"} {
+		if got, err := bySettings(parse(t, "https://a.vault.azure.net/"), "", odd, ""); err == nil {
+			t.Errorf("%q became %s", odd, show(got))
 		}
 	}
 	if _, err := askSystem(parse(t, "https://a.vault.azure.net/")); err != nil {
