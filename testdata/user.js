@@ -24,6 +24,20 @@ const find = async (selector, text) => {
 };
 const click = async (selector, text) => (await find(selector, text)).click();
 
+// key presses a real key. What becomes of it is also up to the system and to
+// the web view, which have their own ideas about Tab and some shortcuts.
+const key = async (name) => {
+  await report(`key ${name}`);
+  await wait(100);
+};
+
+// look chooses a theme. Then the web view knows how the system's own parts look.
+const look = async (theme) => {
+  await click("label", theme);
+  await wait(500);
+  return `${document.documentElement.dataset.theme}, dark system: ${matchMedia("(prefers-color-scheme: dark)").matches}`;
+};
+
 const use = async () => {
   await click("nav button", "payments-prod");
   const row = await find("[role=gridcell].name", "smtp-password");
@@ -32,13 +46,18 @@ const use = async () => {
   await click("button", "Show value");
   const value = (await find("pre")).textContent;
   await report(`shown: ${value.slice(0, 5)}`);
-  // Whoever selects everything selects the value, too. Only Go may copy it.
+  // Whoever selects everything selects the value, too. Only Go may copy it. A
+  // mouse selects more and more, not everything at once.
+  getSelection().selectAllChildren(await find("h2"));
+  await wait(200);
   getSelection().selectAllChildren(document.body);
   const copy = new ClipboardEvent("copy", { bubbles: true, cancelable: true });
   getSelection().anchorNode.dispatchEvent(copy);
   await report(`selected: ${getSelection().toString().includes(value)}`);
   await report(`the browser copies it: ${!copy.defaultPrevented}`);
   await wait(1000); // for the test to look at what Linux makes of a selection
+  await report(`still selected: ${getSelection().toString().includes(value)}`);
+  await report("offers");
   await click("button", "Hide value");
   await wait(100);
   await report(`hidden: ${!document.documentElement.outerHTML.includes(value)}`);
@@ -47,5 +66,29 @@ const use = async () => {
   await report(`answers with the value: ${sent.filter((s) => s.includes(value)).length}`);
   await report(`answers with a token: ${sent.filter((s) => s.includes("eyJ")).length}`);
   await report(`fits: ${document.documentElement.scrollWidth <= innerWidth && document.documentElement.scrollHeight <= innerHeight}`);
+
+  // Until the page knows its theme, the window's colour has to show.
+  const root = document.documentElement;
+  delete root.dataset.theme;
+  const first = `${getComputedStyle(root).colorScheme} ${getComputedStyle(document.body).backgroundColor}`;
+  root.dataset.theme = "light";
+  await report(`without a theme: ${first}`);
+
+  await click("button", "Settings");
+  await report(`dark: ${await look("Dark")}`);
+  await report(`light: ${await look("Light")}`);
+  await click("button", "Done");
+
+  const field = await find("input", "Find in payments-prod");
+  field.focus();
+  for (const name of ["a", "b", "BackSpace"]) await key(name);
+  await report(`typed: ${field.value}`);
+  await key("BackSpace");
+  let stops = 0;
+  do await key("Tab");
+  while (document.activeElement !== field && ++stops < 100);
+  await report(`tab goes round: ${stops > 0 && document.activeElement === field}`);
+  await key("mod+w");
+  await report(`left open: ${document.querySelectorAll("[role=tab]").length}`);
 };
 use().catch((e) => report(`broken: ${e}`)).then(() => report("done"));

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { Kind, problem, service, until, type Item, type Problem } from "./api";
 
 export const kinds = [Kind.Secret, Kind.Key, Kind.Certificate];
@@ -11,14 +11,19 @@ export type List = { items: Item[]; problem?: Problem; busy: boolean };
 
 /**
  * useList reads all pages of a vault's secrets, keys or certificates, and again
- * when connection or tries changes. The first time, every page shows up as soon
- * as it arrives. After that, the old list stays until the new one is complete.
+ * when again changes. The first time, every page shows up as soon as it arrives.
+ * After that, the old list stays until the new one is complete.
  */
-function useList(vault: string, kind: Kind, connection: number, tries: number): List {
+function useList(vault: string, kind: Kind, again: string): List {
   const [list, setList] = useState<List>({ items: [], busy: true });
+  const whole = useRef(false); // whether list is a complete one
   useEffect(() => {
     const stop = new AbortController();
-    const show = (l: List) => stop.signal.aborted || setList((old) => (l.busy && old.items.length > l.items.length ? { ...old, busy: true } : l));
+    const show = (l: List) => {
+      if (stop.signal.aborted) return;
+      if (!l.busy) whole.current = !l.problem;
+      setList((old) => (l.busy && (whole.current || old.items.length > l.items.length) ? { items: old.items, busy: true } : l));
+    };
     const read = async () => {
       let items: Item[] = [];
       show({ items, busy: true });
@@ -36,19 +41,23 @@ function useList(vault: string, kind: Kind, connection: number, tries: number): 
     };
     void read();
     return () => stop.abort();
-  }, [vault, kind, connection, tries]);
+  }, [vault, kind, again]);
   return list;
 }
 
-/** useItems reads everything in a vault. Each kind can fail on its own. */
+/**
+ * useItems reads everything in a vault. Each kind can fail on its own. Whatever
+ * else is about the vault is out of date when again changes.
+ */
 export function useItems(vault: string, connection: number) {
   const [tries, setTries] = useState(0);
+  const again = `${connection} ${tries}`;
   const lists: Record<string, List> = {
-    [Kind.Secret]: useList(vault, Kind.Secret, connection, tries),
-    [Kind.Key]: useList(vault, Kind.Key, connection, tries),
-    [Kind.Certificate]: useList(vault, Kind.Certificate, connection, tries),
+    [Kind.Secret]: useList(vault, Kind.Secret, again),
+    [Kind.Key]: useList(vault, Kind.Key, again),
+    [Kind.Certificate]: useList(vault, Kind.Certificate, again),
   };
-  return { lists, refresh: useCallback(() => setTries((n) => n + 1), []) };
+  return { lists, again, refresh: useCallback(() => setTries((n) => n + 1), []) };
 }
 
 /** together leaves out the secret and the key that Azure keeps for each certificate. */

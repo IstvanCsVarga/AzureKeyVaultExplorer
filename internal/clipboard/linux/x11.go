@@ -23,6 +23,7 @@ type selection struct {
 	clipboard, targets C.xcb_atom_t
 	content            map[C.xcb_atom_t]string // by what an app may ask for
 	since              C.xcb_timestamp_t       // when the clipboard became ours
+	gone               chan struct{}           // closed once it is not ours any more
 
 	mu sync.Mutex // held to end the connection, and to use it outside serve
 	c  *C.xcb_connection_t
@@ -30,18 +31,18 @@ type selection struct {
 
 // viaX11 is for X11 sessions and for GNOME on Wayland, which passes on what its
 // X server, Xwayland, has on the clipboard, whichever window has the focus.
-func viaX11(secret string) (withdraw func(), err error) {
+func viaX11(secret string) (held, error) {
 	s := connect()
 	if !s.take(secret) {
 		C.xcb_disconnect(s.c)
-		return nil, errors.New("this desktop does not let Strongroom use the clipboard in the background, so it could not clear a secret again. On GNOME, install Xwayland")
+		return held{}, errors.New("this desktop does not let Strongroom use the clipboard in the background, so it could not clear a secret again. On GNOME, install Xwayland")
 	}
 	go s.serve()
-	return s.giveUp, nil
+	return held{s.giveUp, s.gone}, nil
 }
 
 func connect() *selection {
-	return &selection{c: C.xcb_connect(nil, nil), content: map[C.xcb_atom_t]string{}}
+	return &selection{c: C.xcb_connect(nil, nil), content: map[C.xcb_atom_t]string{}, gone: make(chan struct{})}
 }
 
 // take makes the clipboard ours.
@@ -96,6 +97,7 @@ func (s *selection) owner() C.xcb_window_t {
 
 // serve answers other apps until the clipboard is not ours any more.
 func (s *selection) serve() {
+	defer close(s.gone)
 	for ours := true; ours; {
 		e := C.xcb_wait_for_event(s.c)
 		if e == nil {

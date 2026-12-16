@@ -17,10 +17,10 @@ type Props = {
   active: string;
   open: (name: string) => void;
   search: RefObject<HTMLInputElement | null>;
-  settings: () => void;
+  ask: (dialog: "settings" | "tenants") => void;
 };
 
-export function Sidebar({ vaults, active, open, search, settings }: Props) {
+export function Sidebar({ vaults, active, open, search, ask }: Props) {
   const app = useContext(AppContext);
   const [query, setQuery] = useState("");
   const wanted = query.trim();
@@ -30,7 +30,7 @@ export function Sidebar({ vaults, active, open, search, settings }: Props) {
   const pins = [...(app.settings.pins ?? [])].sort();
   const listed = (name: string) => all.some((v) => v.name.toLowerCase() === name.toLowerCase());
   const matches = all.filter((v) => !found || found.has(v.name));
-  const pinned = found ? pins.filter((p) => !listed(p) && p.includes(wanted.toLowerCase())) : pins;
+  const pinned = found ? pins.filter((p) => !listed(p) && p.toLowerCase().includes(wanted.toLowerCase())) : pins;
   // Azure keeps some subscriptions' names to itself. Those go last, with their ID.
   const subscriptions = [...new Map(matches.map((v) => [v.subscriptionId, v.subscription]))].sort(
     ([a, nameA], [b, nameB]) => Number(a === nameA) - Number(b === nameB) || nameA.localeCompare(nameB) || a.localeCompare(b),
@@ -39,7 +39,7 @@ export function Sidebar({ vaults, active, open, search, settings }: Props) {
     { id: "", name: "Pinned", vaults: pinned },
     ...subscriptions.map(([id, name]) => ({ id, name, vaults: matches.filter((v) => v.subscriptionId === id).map((v) => v.name).sort() })),
   ].filter((g) => g.vaults.length);
-  const byName = possible(wanted) && !listed(wanted) && !pins.includes(wanted.toLowerCase());
+  const byName = possible(wanted) && !listed(wanted) && !pins.some((p) => p.toLowerCase() === wanted.toLowerCase());
   const names = groups.flatMap((g) => g.vaults);
   const first = wanted && (names.find((n) => n.toLowerCase() === wanted.toLowerCase()) ?? names[0] ?? (byName ? wanted : ""));
 
@@ -47,7 +47,7 @@ export function Sidebar({ vaults, active, open, search, settings }: Props) {
     setQuery("");
     open(name);
   };
-  const openFirst = useWhen(settled && !vaults.busy, () => first && go(first));
+  const openFirst = useWhen(settled && !vaults.busy, query, () => first && go(first));
   const keys = (e: KeyboardEvent) => {
     if (e.key === "Enter") openFirst();
     if (e.key === "Escape") {
@@ -98,7 +98,7 @@ export function Sidebar({ vaults, active, open, search, settings }: Props) {
         )}
         {wanted && found && !groups.length && !byName && <p className="hint">No vault matches.</p>}
       </div>
-      <Account settings={settings} />
+      <Account ask={ask} />
     </nav>
   );
 }
@@ -117,17 +117,13 @@ function Pin({ name }: { name: string }) {
   );
 }
 
-function Account({ settings }: { settings: () => void }) {
+function Account({ ask }: Pick<Props, "ask">) {
   const app = useContext(AppContext);
-  const [going, setGoing] = useState("");
-  const here = app.session.tenant;
-  const tenants = app.tenants.value ?? [];
+  const { tenant: id, account } = app.session;
+  const known = app.tenants.value?.find((t) => t.id === id);
+  const tenant = known ? tenantName(known) : app.tenants.busy ? "…" : id;
   const missing = app.tenants.problem && help(app.tenants.problem, "", app);
   const again = missing?.action ?? { label: "Try again", run: app.tenants.reload };
-  const change = (id: string) => {
-    setGoing(id);
-    void service.SwitchTenant(id).then(app.enter, app.fail).then(() => setGoing(""));
-  };
   return (
     <footer>
       {missing && (
@@ -138,21 +134,14 @@ function Account({ settings }: { settings: () => void }) {
         </p>
       )}
       <div>
-        <label className="select">
-          <select aria-label="Tenant" value={going || here} disabled={!!going} onChange={(e) => change(e.target.value)}>
-            {!tenants.some((t) => t.id === here) && <option value={here}>{here}</option>}
-            {tenants.map((t) => (
-              <option key={t.id} value={t.id}>
-                {tenantName(t)}
-              </option>
-            ))}
-          </select>
+        <button className="tenant" aria-haspopup="dialog" title={`Tenant: ${tenant}`} onClick={() => ask("tenants")}>
+          <bdi>{tenant}</bdi>
           <Icon.Chevron />
-        </label>
-        <small title={app.session.account}>{app.session.account}</small>
+        </button>
+        <small title={account}>{account}</small>
       </div>
       {app.settings.demo && <span className="badge">Demo</span>}
-      <button className="quiet" aria-label="Settings" title={`Settings (${shortcut("mod", ",")})`} onClick={settings}>
+      <button className="quiet" aria-label="Settings" title={`Settings (${shortcut("mod", ",")})`} onClick={() => ask("settings")}>
         <Icon.Sliders />
       </button>
     </footer>
@@ -160,7 +149,8 @@ function Account({ settings }: { settings: () => void }) {
 }
 
 const Skeleton = () => (
-  <div className="skeleton" aria-busy="true" aria-label="Loading the vaults">
+  <div className="skeleton">
+    <span className="unseen">Loading the vaults…</span>
     {[64, 48, 72, 56, 40, 60].map((width, i) => (
       <i key={i} style={{ width: `${width}%` }} />
     ))}

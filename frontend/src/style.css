@@ -18,7 +18,6 @@
   --caution: #fdf3e1;
   --shadow: 0 12px 40px rgb(20 40 42 / 22%);
   --mono: ui-monospace, "SF Mono", "Cascadia Mono", "Segoe UI Mono", "DejaVu Sans Mono", monospace;
-  color-scheme: light;
   font: 13px/1.45 -apple-system, "Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif;
   font-variant-numeric: tabular-nums;
   -webkit-font-smoothing: antialiased;
@@ -54,7 +53,11 @@ body,
   height: 100%;
   margin: 0;
 }
-/* Until the theme is known, the window's own colour shows. */
+/* Until the theme is known, the window's own colour shows. If the page said that
+   it is light before that, WebKit would make a dark window white. */
+:root[data-theme="light"] {
+  color-scheme: light;
+}
 :root[data-theme] body {
   background: var(--bg);
 }
@@ -129,6 +132,14 @@ pre,
 }
 [hidden] {
   display: none !important;
+}
+/* Only for screen readers. */
+.unseen {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
 }
 
 /* Controls */
@@ -462,19 +473,20 @@ button.quiet:hover {
   flex: 1;
   min-width: 0;
 }
-.sidebar > footer .select {
+.tenant {
   max-width: 100%;
-}
-.sidebar > footer select {
   height: 22px;
-  padding: 0 24px 0 0;
+  margin-left: -6px;
+  padding: 0 4px 0 6px;
+  gap: 4px;
   border: 0;
   background: none;
   font-weight: 600;
 }
-.sidebar > footer .select .icon {
-  right: 4px;
-  top: 3px;
+.tenant bdi {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 .sidebar > footer small {
   display: block;
@@ -557,7 +569,8 @@ button.quiet:hover {
   min-width: 0;
   max-width: 62ch;
 }
-.trouble h3 {
+.trouble strong {
+  font-weight: 600;
   user-select: text;
   -webkit-user-select: text;
 }
@@ -602,8 +615,10 @@ button.quiet:hover {
   color: var(--muted);
   text-align: center;
 }
+.empty h1,
 .empty h2 {
   color: var(--text);
+  font-size: 15px;
 }
 .empty > .icon {
   width: 32px;
@@ -736,6 +751,12 @@ button.quiet:hover {
 }
 .table:focus-visible [aria-selected="true"] {
   box-shadow: inset 0 0 0 2px var(--accent);
+}
+.nothing,
+.nothing > div {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
 }
 .row {
   display: grid;
@@ -897,8 +918,7 @@ button.quiet:hover {
 }
 .details dt {
   color: var(--muted);
-  overflow: hidden;
-  text-overflow: ellipsis;
+  overflow-wrap: anywhere;
 }
 .value {
   display: flex;
@@ -1015,6 +1035,29 @@ dialog > .buttons {
 dialog > .buttons small {
   margin-right: auto;
 }
+.choices {
+  margin: 12px -12px 0; /* the names line up with the title */
+  padding: 0;
+  list-style: none;
+}
+.choices button {
+  width: 100%;
+  justify-content: space-between;
+  border-color: transparent;
+  background: none;
+  text-align: left;
+}
+.choices button:hover {
+  background: var(--hover);
+}
+.choices bdi {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.choices .icon {
+  color: var(--accent);
+}
 .settings {
   margin-top: 16px;
 }
@@ -1037,10 +1080,6 @@ dialog > .buttons small {
 }
 .settings dd small {
   display: block;
-}
-.settings .segments {
-  display: inline-flex;
-  gap: 0;
 }
 
 /* Before signing in */

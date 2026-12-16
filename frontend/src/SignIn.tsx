@@ -38,12 +38,17 @@ export function SignIn({ ask, close }: { ask: string; close: () => void }) {
     app.enter(value);
     close();
   }, [value]);
+  // Go may have been faster, so it says who is signed in now.
+  const cancel = () => {
+    close();
+    void service.Stay().then(app.enter);
+  };
   const failed = !busy && problem;
   return (
-    <Dialog title={failed ? "You are not signed in" : "Finish signing in in your browser"} close={close}>
+    <Dialog title={failed ? "The sign-in did not work" : "Finish signing in in your browser"} close={cancel}>
       {failed ? <Trouble problem={problem} retry={reload} /> : <p>Microsoft's sign-in page is open there. Strongroom goes on by itself as soon as you are done.</p>}
       <div className="buttons">
-        <button onClick={close}>{failed ? "Close" : "Cancel"}</button>
+        <button onClick={cancel}>{failed ? "Close" : "Cancel"}</button>
       </div>
     </Dialog>
   );

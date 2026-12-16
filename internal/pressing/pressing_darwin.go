@@ -4,8 +4,9 @@ package pressing
 
 /*
 #cgo CFLAGS: -x objective-c -fobjc-arc
-#cgo LDFLAGS: -framework AppKit
+#cgo LDFLAGS: -framework AppKit -framework WebKit
 #import <AppKit/AppKit.h>
+#import <WebKit/WebKit.h>
 #import <objc/runtime.h>
 #include <stdlib.h>
 #include <string.h>
@@ -75,10 +76,76 @@ static char *save(bool yes) {
 	});
 	return found;
 }
+
+static WKWebView *webView(NSView *in) {
+	if ([in isKindOfClass:WKWebView.class]) return (WKWebView *)in;
+	for (NSView *v in in.subviews) {
+		WKWebView *found = webView(v);
+		if (found) return found;
+	}
+	return nil;
+}
+
+static void key(const char *text, int code, bool command) {
+	dispatch_sync(dispatch_get_main_queue(), ^{
+		for (NSWindow *window in NSApp.windows) {
+			if (!webView(window.contentView)) continue;
+			for (NSNumber *type in @[@(NSEventTypeKeyDown), @(NSEventTypeKeyUp)])
+				[NSApp postEvent:[NSEvent keyEventWithType:type.unsignedLongValue location:NSZeroPoint modifierFlags:command ? NSEventModifierFlagCommand : 0
+					timestamp:NSProcessInfo.processInfo.systemUptime windowNumber:window.windowNumber context:nil
+					characters:@(text) charactersIgnoringModifiers:@(text) isARepeat:NO keyCode:code] atStart:NO];
+		}
+	});
+}
+
+// offers asks for the selected text as the Services menu does, but for a
+// pasteboard of its own. Then it lists what Writing Tools would do.
+static char *offers(void) {
+	__block NSMutableString *found = [NSMutableString string];
+	dispatch_sync(dispatch_get_main_queue(), ^{
+		WKWebView *view = nil;
+		for (NSWindow *window in NSApp.windows) view = view ?: webView(window.contentView);
+		NSPasteboard *own = [NSPasteboard pasteboardWithUniqueName];
+		for (NSString *type in @[NSPasteboardTypeString, NSPasteboardTypeHTML, NSPasteboardTypeRTF, @"NSStringPboardType", @"com.apple.webarchive"]) {
+			[[view validRequestorForSendType:type returnType:nil] writeSelectionToPasteboard:own types:@[type]];
+			if ([own dataForType:type].length) [found appendFormat:@"a service gets %@ as %@. ", [own stringForType:type], type];
+		}
+		[own releaseGlobally];
+		if (@available(macOS 15, *))
+			if (view.configuration.writingToolsBehavior != NSWritingToolsBehaviorNone) [found appendString:@"Writing Tools work in fields. "];
+		for (NSMenuItem *menu in NSApp.mainMenu.itemArray)
+			for (NSMenuItem *item in menu.submenu.itemArray) {
+				if (![item.title isEqualToString:@"Writing Tools"]) continue;
+				[item.submenu update];
+				for (NSMenuItem *tool in item.submenu.itemArray)
+					if (tool.enabled && !tool.hidden && !tool.separatorItem) [found appendFormat:@"%@: %@. ", item.title, tool.title];
+			}
+	});
+	return strdup(found.UTF8String);
+}
 */
 import "C"
 
-import "unsafe"
+import (
+	"fmt"
+	"strings"
+	"unsafe"
+)
+
+func key(name string) error {
+	plain, command := strings.CutPrefix(name, "mod+")
+	k, ok := map[string]struct {
+		text string
+		code C.int
+	}{"a": {"a", 0}, "b": {"b", 11}, "w": {"w", 13}, "BackSpace": {"\x7f", 51}, "Tab": {"\t", 48}}[plain]
+	if !ok {
+		return fmt.Errorf("there is no key %q", name)
+	}
+	text := C.CString(k.text)
+	defer C.free(unsafe.Pointer(text))
+	C.key(text, k.code, C.bool(command))
+	return nil
+}
 
 func press(label string) (string, bool) {
 	l := C.CString(label)
@@ -87,6 +154,11 @@ func press(label string) (string, bool) {
 }
 
 func pressReturn() bool { return bool(C.pressReturn()) }
+
+func offers() string {
+	text, _ := take(C.offers())
+	return text
+}
 
 func saveIn(folder string) {
 	f := C.CString(folder)

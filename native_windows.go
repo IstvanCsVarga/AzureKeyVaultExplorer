@@ -9,6 +9,8 @@ import (
 	"time"
 	"unsafe"
 
+	"github.com/wailsapp/wails/v3/pkg/application"
+	"github.com/wailsapp/wails/v3/pkg/w32"
 	"golang.org/x/sys/windows"
 )
 
@@ -103,6 +105,11 @@ func (board) Clear(mark int64) error {
 	return nil
 }
 
+func (board) Has(mark int64) bool {
+	n, _, _ := getClipboardSequenceNumber.Call()
+	return int64(n) == mark
+}
+
 // withClipboard calls do while no other app can use the clipboard, and then
 // once they can. Windows wants a window for this, and everything on one thread.
 func withClipboard(do func(window uintptr) error, then func(window uintptr)) error {
@@ -155,5 +162,13 @@ func put(format uintptr, data []uint16) error {
 	return nil // the memory belongs to Windows now
 }
 
-// refuseNavigation has nothing to do here: browserArguments sees to it.
+// refuseNavigation has nothing to do here: run starts the web view without any
+// way to other pages.
 func refuseNavigation() error { return nil }
+
+// setTheme has the title bar look like the page. A new window is made that way.
+func setTheme(window *application.WebviewWindow, _ string, dark bool) {
+	if window != nil && w32.SupportsThemes() && !w32.IsCurrentlyHighContrastMode() {
+		w32.SetTheme(uintptr(window.NativeWindow()), dark)
+	}
+}

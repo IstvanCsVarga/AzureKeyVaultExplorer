@@ -1,4 +1,4 @@
-import { useContext, useEffect, useId, useImperativeHandle, useLayoutEffect, useRef, useState, type KeyboardEvent, type ReactNode, type Ref } from "react";
+import { useContext, useId, useImperativeHandle, useLayoutEffect, useRef, useState, type KeyboardEvent, type ReactNode, type Ref } from "react";
 import { Kind, type Item } from "./api";
 import { AppContext } from "./context";
 import { away, moment, validity } from "./format";
@@ -17,6 +17,7 @@ export type TableHandle = {
 type Props = {
   vault: string;
   items: Item[];
+  busy: boolean; // more of them may come
   asked: string; // what the user wants to see: a search, a kind, an order
   order: Order;
   sort: (o: Order) => void;
@@ -29,7 +30,7 @@ type Props = {
 const find = (items: Item[], it: string) => (it ? items.findIndex((i) => id(i) === it) : -1);
 
 /** Table draws only the rows that can be seen, so that size does not matter. */
-export function Table({ vault, items, asked, order, sort, selected, select, handle, children }: Props) {
+export function Table({ vault, items, busy, asked, order, sort, selected, select, handle, children }: Props) {
   const app = useContext(AppContext);
   const box = useRef<HTMLDivElement>(null);
   const [view, setView] = useState({ top: 0, height: 800 });
@@ -39,7 +40,8 @@ export function Table({ vault, items, asked, order, sort, selected, select, hand
   if (at >= 0) place.current = at;
   const pointed = useRef(""); // the item under the pointer
 
-  useEffect(() => {
+  // An effect that comes later would still be measuring when the table is gone.
+  useLayoutEffect(() => {
     const measure = () => setView({ top: box.current!.scrollTop, height: box.current!.clientHeight });
     const observer = new ResizeObserver(measure);
     observer.observe(box.current!);
@@ -122,7 +124,7 @@ export function Table({ vault, items, asked, order, sort, selected, select, hand
       className="table"
       role="grid"
       aria-label={`Contents of ${vault}`}
-      aria-rowcount={items.length + 1}
+      aria-rowcount={busy ? -1 : items.length + 1} // -1 means that nobody knows yet
       aria-activedescendant={at >= first && at < last ? `${rowId}${at}` : undefined}
       tabIndex={0}
       onScroll={(e) => setView({ top: e.currentTarget.scrollTop, height: e.currentTarget.clientHeight || view.height })}
@@ -132,9 +134,17 @@ export function Table({ vault, items, asked, order, sort, selected, select, hand
         {head("name", "Name")}
         {head("expires", "Expires")}
         {head("updated", "Updated", true)}
-        <div role="columnheader" className="actions" aria-label="Actions" />
+        <div role="columnheader" className="actions">
+          <span className="unseen">Actions</span>
+        </div>
       </div>
-      {!items.length && children}
+      {!items.length && (
+        <div role="row" className="nothing">
+          <div role="gridcell" aria-colspan={4}>
+            {children}
+          </div>
+        </div>
+      )}
       <div className="rows" role="rowgroup" style={{ height: items.length * height }}>
         {items.slice(first, last).map((item, i) => {
           const row = first + i;
@@ -172,7 +182,7 @@ export function Table({ vault, items, asked, order, sort, selected, select, hand
                     title="Copy value"
                     onClick={(e) => {
                       e.stopPropagation(); // copying does not select
-                      app.copy(vault, item.name, "");
+                      app.copy({ vault, name: item.name });
                     }}
                   >
                     <Icon.Copy />

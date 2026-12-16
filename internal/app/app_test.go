@@ -127,8 +127,15 @@ func (b *board) Clear(mark int64) error {
 	}
 	if mark == b.mark {
 		b.text = ""
+		b.mark++
 	}
 	return nil
+}
+
+func (b *board) Has(mark int64) bool {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return mark == b.mark
 }
 
 type fixture struct {
@@ -139,6 +146,7 @@ type fixture struct {
 	board    *board
 	settings string
 	opened   []string
+	themes   []string
 
 	questions []Question
 	answer    func(Question) bool // yes if nil
@@ -178,7 +186,8 @@ func start(t *testing.T, saved string) *fixture {
 	}
 	f.Service = New(Options{
 		Auth: f.login, HTTP: egress.New(f.azure), Store: st, Clipboard: clipboard.New(f.board), Version: "2.0.0",
-		OpenURL: func(u string) error { f.opened = append(f.opened, u); return nil },
+		OpenURL:   func(u string) error { f.opened = append(f.opened, u); return nil },
+		ShowTheme: func() { f.themes = append(f.themes, st.Get().Theme) },
 		Confirm: func(q Question) bool {
 			f.questions = append(f.questions, q)
 			return f.answer == nil || f.answer(q)
@@ -450,6 +459,28 @@ func TestTheLastWishCounts(t *testing.T) {
 	})
 }
 
+// The window can give up on a change, but that may come too late to stop it.
+// What Stay returns has to be true from then on.
+func TestStay(t *testing.T) {
+	for name, get := range map[string]func(f *fixture) (State, error){
+		"SignIn":       func(f *fixture) (State, error) { return f.SignIn(t.Context(), "") },
+		"UseCLI":       func(f *fixture) (State, error) { return f.UseCLI(t.Context()) },
+		"SwitchTenant": func(f *fixture) (State, error) { return f.SwitchTenant(t.Context(), string(other)) },
+	} {
+		f := signedIn(t)
+		before := f.state(nil)
+		var stayed State
+		f.login.during = func() { stayed = f.Stay() }
+		s, err := get(f)
+		if err != nil || stayed != before || s != before || f.state(nil) != before {
+			t.Errorf("%s went on: %+v, %v; %+v after staying with %+v", name, s, err, f.state(nil), before)
+		}
+		if s, err = get(f); err != nil || s == before || f.Stay() != s {
+			t.Errorf("%s, too late to stop: %+v, %v; told the window %+v", name, s, err, f.Stay())
+		}
+	}
+}
+
 // The window keeps the state with the highest number, because answers can
 // arrive in any order.
 func TestEveryChangeHasItsNumber(t *testing.T) {
@@ -667,14 +698,54 @@ func TestFind(t *testing.T) {
 	}
 }
 
+// Signing in again, say for one vault, must not empty the search results until
+// the window has read everything once more. Anybody else starts from nothing.
+func TestFindAfterSigningInAgain(t *testing.T) {
+	for _, tt := range []struct {
+		name   string
+		change func(*fixture) (State, error)
+		want   int
+	}{
+		{"signed in again", func(f *fixture) (State, error) { return f.SignIn(t.Context(), "") }, 1},
+		{"another tenant", func(f *fixture) (State, error) { return f.SwitchTenant(t.Context(), string(other)) }, 0},
+		{"another user", func(f *fixture) (State, error) { f.login.user = "grace@contoso.com"; return f.SignIn(t.Context(), "") }, 0},
+		{"signed out in between", func(f *fixture) (State, error) { f.SignOut(t.Context()); return f.SignIn(t.Context(), "") }, 0},
+	} {
+		f := signedIn(t)
+		if _, err := f.Vaults(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+		items(t, f, "payments-prod", azure.Key)
+		if s, err := tt.change(f); err != nil || !s.SignedIn {
+			t.Fatalf("%s: %+v, %v", tt.name, s, err)
+		}
+		found, err := f.FindItems("payments-prod", "signing", search.Options{})
+		if err != nil || len(found) != tt.want {
+			t.Errorf("%s: found the items %v, %v", tt.name, found, err)
+		}
+		if vaults := f.FindVaults("prod"); len(vaults) != tt.want {
+			t.Errorf("%s: found the vaults %v", tt.name, vaults)
+		}
+		if _, ok := f.conn.listed("payments-prod"); ok != (tt.want == 1) {
+			t.Errorf("%s: still knows the vault: %t", tt.name, ok)
+		}
+		if f.conn.seen["payments-prod"] != (tt.want == 1) {
+			t.Errorf("%s: still counts as listed: %t", tt.name, f.conn.seen["payments-prod"])
+		}
+	}
+}
+
 func TestCopyNeverShowsTheValue(t *testing.T) {
 	f := signedIn(t)
 	seconds, err := f.Copy(t.Context(), "payments-prod", "api-key-03", "", "")
 	if err != nil || seconds != 30 || f.board.text != "value 03" {
 		t.Errorf("got %d, %v; clipboard %q", seconds, err, f.board.text)
 	}
-	if err := f.ClearClipboard(); err != nil || f.board.text != "" {
-		t.Errorf("the clipboard was not cleared: %v", err)
+	if !f.OnClipboard() {
+		t.Error("says that the secret is gone")
+	}
+	if err := f.ClearClipboard(); err != nil || f.board.text != "" || f.OnClipboard() {
+		t.Errorf("the clipboard was not cleared, or says so: %v", err)
 	}
 	if _, err := f.Copy(t.Context(), "payments-prod", "api-key-03", strings.Repeat("a", 32), ""); err != nil || f.board.text != "old" {
 		t.Errorf("%v; clipboard %q", err, f.board.text)
@@ -795,6 +866,9 @@ func TestSettings(t *testing.T) {
 	}
 	if got := f.Settings(); got.Theme != "dark" || got.ClipboardSeconds != 0 || len(got.Pins) != 1 {
 		t.Errorf("a refused value was kept: %+v", got)
+	}
+	if !slices.Equal(f.themes, []string{"dark"}) {
+		t.Errorf("the window was told of %q, want dark, once it was saved", f.themes)
 	}
 	// Whatever a hand-edited file holds, the user can get rid of it.
 	f = start(t, `{"pins":["not a vault"]}`)

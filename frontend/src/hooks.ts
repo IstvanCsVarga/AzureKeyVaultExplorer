@@ -4,76 +4,121 @@ import { problem, until, type Problem } from "./api";
 
 export type Loaded<T> = { value?: T; problem?: Problem; busy: boolean; reload: () => void };
 
+type Answer<T> = { key: string; again: string; value?: T; problem?: Problem; busy: boolean };
+
 /**
- * useLoad loads something, and again whenever key changes or reload is called.
- * An empty key stands for nothing. It drops answers that nobody waits for any
- * more, and never returns what was loaded for another key.
+ * useLoad loads something, and again whenever key or again changes or reload is
+ * called. An empty key stands for nothing. It drops answers that nobody waits
+ * for any more, and never returns what was loaded for another key. If only again
+ * has changed, it returns the old value until there is a new one.
  */
-export function useLoad<T>(key: string, load: () => CancellablePromise<T>, wait = 0): Loaded<T> {
-  const [state, setState] = useState<{ key: string; value?: T; problem?: Problem; busy: boolean }>({ key, busy: true });
+export function useLoad<T>(key: string, load: () => CancellablePromise<T>, { again = "", wait = 0 } = {}): Loaded<T> {
+  const [answer, setAnswer] = useState<Answer<T>>({ key, again, busy: true });
   const [tries, setTries] = useState(0);
+  const now = answer.key !== key ? { busy: true } : answer.again !== again ? { value: answer.value, busy: true } : answer;
   useEffect(() => {
     if (!key) return;
-    setState((old) => (old.key === key ? { ...old, busy: true } : { key, busy: true }));
+    setAnswer({ ...now, key, again, busy: true });
     const stop = new AbortController();
     const timer = setTimeout(() => {
       until(stop.signal, load()).then(
-        (value) => stop.signal.aborted || setState({ key, value, busy: false }),
-        (e) => stop.signal.aborted || setState({ key, problem: problem(e), busy: false }),
+        (value) => stop.signal.aborted || setAnswer({ key, again, value, busy: false }),
+        (e) => stop.signal.aborted || setAnswer({ key, again, problem: problem(e), busy: false }),
       );
     }, wait);
     return () => {
       clearTimeout(timer);
       stop.abort();
     };
-  }, [key, tries]);
+  }, [key, again, tries]);
   const reload = useCallback(() => setTries((n) => n + 1), []);
-  return { ...(state.key === key ? state : { busy: true }), reload };
+  return { ...now, reload };
 }
 
 /**
  * useSearch returns what matches a query, or null if that is everything. While
- * the user types it keeps the last answer, so that lists don't flicker. Only
- * once it is settled is this the answer to what they have typed.
+ * the user types, and while changes make it search again, it keeps the last
+ * answer, so that lists don't flicker. It is settled if that is the answer to
+ * what is asked now.
  */
 export function useSearch(query: string, find: () => CancellablePromise<string[] | null>, changes: unknown[]) {
-  const [state, setState] = useState<{ found: Set<string> | null; problem?: Problem; settled: boolean }>({ found: null, settled: true });
+  const about = [query, ...changes];
+  const [answer, setAnswer] = useState<{ found: Set<string> | null; problem?: Problem; about: unknown[] }>({ found: null, about });
   const last = useRef("");
   useEffect(() => {
     const typing = query !== last.current;
     last.current = query;
     if (!query.trim()) {
-      setState({ found: null, settled: true });
+      setAnswer({ found: null, about });
       return;
     }
-    setState((old) => ({ ...old, settled: false }));
     const stop = new AbortController();
     const timer = setTimeout(() => {
       until(stop.signal, find()).then(
-        (names) => stop.signal.aborted || setState({ found: new Set(names), settled: true }),
-        (e) => stop.signal.aborted || setState(({ found }) => ({ found, problem: problem(e), settled: true })),
+        (names) => stop.signal.aborted || setAnswer({ found: new Set(names), about }),
+        (e) => stop.signal.aborted || setAnswer(({ found }) => ({ found, problem: problem(e), about })),
       );
     }, typing ? 50 : 0); // what arrives meanwhile must not put it off again and again
     return () => {
       clearTimeout(timer);
       stop.abort();
     };
-  }, [query, ...changes]);
-  return state;
+  }, about);
+  return { ...answer, settled: about.every((it, i) => it === answer.about[i]) };
 }
 
-/** useWhen returns a function that has act run now, or as soon as ready is true. */
-export function useWhen(ready: boolean, act: () => void) {
-  const [asked, setAsked] = useState(false);
+/**
+ * useWhen returns a function that has act run now, or as soon as ready is true.
+ * That is off if the user has changed what it is about by then.
+ */
+export function useWhen(ready: boolean, about: string, act: () => void) {
+  const [asked, setAsked] = useState<{ about: string } | null>(null);
   useEffect(() => {
     if (!asked || !ready) return;
-    setAsked(false);
-    act();
-  }, [asked, ready]);
-  return () => setAsked(true);
+    setAsked(null);
+    if (asked.about === about) act();
+  }, [asked, ready, about]);
+  return () => setAsked({ about });
+}
+
+/**
+ * useNearbyFocus gives the keyboard to something nearby when what has it goes
+ * away. Without a mouse, people would be back at the start of the window.
+ */
+export function useNearbyFocus() {
+  useEffect(() => {
+    let last: Element[] = []; // what the user has used last, and everything around it
+    const there = (e: Element) => e.isConnected && !e.closest("[hidden]");
+    const note = (e: Event) => {
+      const around: Element[] = [];
+      for (let at = e.target as Element | null; at; at = at.parentElement) around.push(at);
+      if (!around.some((e) => e.matches("dialog"))) last = around; // dialogs hand it back themselves
+    };
+    const look = () => {
+      const now = document.activeElement;
+      if ((now && now !== document.body && there(now)) || !last.length || there(last[0])) return;
+      for (const part of last) {
+        const next = [part, ...part.querySelectorAll("*")].find((e) => there(e) && (e as HTMLElement).tabIndex >= 0);
+        if (next) return (next as HTMLElement).focus();
+      }
+    };
+    const changes = new MutationObserver(look);
+    changes.observe(document.body, { subtree: true, childList: true });
+    addEventListener("focusin", note);
+    addEventListener("pointerdown", note);
+    return () => {
+      changes.disconnect();
+      removeEventListener("focusin", note);
+      removeEventListener("pointerdown", note);
+    };
+  }, []);
 }
 
 export const mac = navigator.userAgent.includes("Mac");
+
+/** character is what a key types, or would on a keyboard with Latin letters. */
+const character = (e: KeyboardEvent) =>
+  e.key.length > 1 || e.key <= "~" ? e.key.toLowerCase() : e.code === "Comma" ? "," : e.code.replace("Key", "").toLowerCase();
 
 /** useKeys runs what belongs to a shortcut, such as "mod+k". Dialogs come first. */
 export function useKeys(keys: Record<string, () => void>) {
@@ -86,7 +131,7 @@ export function useKeys(keys: Record<string, () => void>) {
         mac && e.ctrlKey && "ctrl",
         e.altKey && "alt",
         e.shiftKey && "shift",
-        e.key.toLowerCase(),
+        character(e),
       ]
         .filter(Boolean)
         .join("+");

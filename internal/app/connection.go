@@ -46,6 +46,20 @@ func newConnection(s *auth.Session, client *http.Client) *connection {
 	}
 }
 
+// remember takes over what the same person has seen in the same tenant. Searches
+// go on working that way while the window reads everything again.
+func (c *connection) remember(old *connection) {
+	if old.session.Tenant != c.session.Tenant || old.session.Account != c.session.Account {
+		return
+	}
+	old.mu.Lock()
+	defer old.mu.Unlock()
+	c.vaults, c.seen = old.vaults, maps.Clone(old.seen)
+	for vault, texts := range old.texts {
+		c.texts[vault] = maps.Clone(texts)
+	}
+}
+
 func (c *connection) listVaults(ctx context.Context) ([]azure.Vault, error) {
 	c.listing.Lock()
 	defer c.listing.Unlock()

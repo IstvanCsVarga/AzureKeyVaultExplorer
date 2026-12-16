@@ -7,6 +7,8 @@ import (
 	"log"
 	"log/slog"
 	"os"
+	"runtime"
+	"sync"
 
 	"github.com/wailsapp/wails/v3/pkg/application"
 	"github.com/wailsapp/wails/v3/pkg/events"
@@ -43,6 +45,17 @@ func run(o app.Options, page fs.FS, board clipboard.Board) error {
 	o.OpenURL = func(link string) error { return wails.Browser.OpenURL(link) }
 	o.Confirm = func(q app.Question) bool { return confirm(wails, window, q) }
 	o.SavePath = func(title, name string) (string, error) { return savePath(wails, window, title, name) }
+	// showTheme also says whether it is dark. On Linux it has to ask the desktop.
+	var showing sync.Mutex
+	showTheme := func() (dark bool) {
+		showing.Lock() // so that the last one counts
+		defer showing.Unlock()
+		theme := o.Store.Get().Theme
+		dark = isDark(theme, wails.Env.IsDarkMode())
+		application.InvokeSync(func() { setTheme(window, theme, dark) })
+		return dark
+	}
+	o.ShowTheme = func() { showTheme() }
 
 	wails = application.New(application.Options{
 		Name:        "Strongroom",
@@ -64,7 +77,7 @@ func run(o app.Options, page fs.FS, board clipboard.Board) error {
 				}
 			},
 		},
-		OnShutdown: func() { _ = o.Clipboard.Flush() },
+		OnShutdown: func() { _ = o.Clipboard.Close() },
 		Mac:        application.MacOptions{ApplicationShouldTerminateAfterLastWindowClosed: true},
 		Windows: application.WindowsOptions{
 			// The page and its calls never leave the app, so the web view needs
@@ -72,24 +85,29 @@ func run(o app.Options, page fs.FS, board clipboard.Board) error {
 			AdditionalBrowserArgs: []string{`--host-resolver-rules="MAP * ~NOTFOUND"`},
 		},
 	})
-	wails.Menu.SetApplicationMenu(menu(wails))
+	if runtime.GOOS == "darwin" {
+		wails.Menu.SetApplicationMenu(menu(wails))
+	}
 
 	// Wails would show windows made now in no particular order with the rest.
 	wails.Event.OnApplicationEvent(events.Common.ApplicationStarted, func(*application.ApplicationEvent) {
 		if err := application.InvokeSyncWithError(refuseNavigation); err != nil {
 			log.Fatal(err)
 		}
-		window = wails.Window.NewWithOptions(windowOptions(o.Store.Get().Theme, wails.Env.IsDarkMode()))
+		window = wails.Window.NewWithOptions(windowOptions(showTheme()))
 	})
+	wails.Event.OnApplicationEvent(events.Common.ThemeChanged, func(*application.ApplicationEvent) { showTheme() })
 	return wails.Run()
 }
 
-// windowOptions takes the user's theme and whether the system is dark.
-func windowOptions(theme string, dark bool) application.WebviewWindowOptions {
+// isDark takes the user's theme and whether the system is dark.
+func isDark(theme string, system bool) bool { return theme == "dark" || theme == "system" && system }
+
+func windowOptions(dark bool) application.WebviewWindowOptions {
 	// Seen until the page has drawn itself, so the same as --bg in its style.
-	background := application.NewRGB(0xff, 0xff, 0xff)
-	if theme == "dark" || theme == "system" && dark {
-		background = application.NewRGB(0x15, 0x19, 0x1a)
+	background, titleBar := application.NewRGB(0xff, 0xff, 0xff), application.Light
+	if dark {
+		background, titleBar = application.NewRGB(0x15, 0x19, 0x1a), application.Dark
 	}
 	denied := map[application.PermissionType]application.Permission{}
 	for p := application.PermissionMicrophone; p <= application.PermissionClipboardRead; p++ {
@@ -103,6 +121,7 @@ func windowOptions(theme string, dark bool) application.WebviewWindowOptions {
 		MinHeight: 520,
 		// The page says where the window can be dragged.
 		Mac:              application.MacWindow{TitleBar: application.MacTitleBarHiddenInset},
+		Windows:          application.WindowsWindow{Theme: titleBar},
 		BackgroundColour: background,
 		Permissions:      denied,
 		// macOS has its own shortcuts for this in the menu.
@@ -116,7 +135,9 @@ func windowOptions(theme string, dark bool) application.WebviewWindowOptions {
 }
 
 // menu is what macOS shows at the top of the screen. The usual one of Wails
-// has entries that reload the page and that leave it for a website.
+// has entries that reload the page and that leave it for a website. On Linux it
+// would be in the window, and its shortcuts would keep keys from the page: the
+// one to delete, and Ctrl+W, which would close the window instead of a tab.
 func menu(wails *application.App) *application.Menu {
 	m := wails.NewMenu()
 	m.AddRole(application.AppMenu)

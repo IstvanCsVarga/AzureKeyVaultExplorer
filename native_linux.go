@@ -60,13 +60,24 @@ static gboolean decide(WebKitWebView *view, WebKitPolicyDecision *decision, WebK
 	return TRUE;
 }
 
-static void refuseOtherPages(void) {
-	WebKitWebViewClass *class = g_type_class_ref(WEBKIT_TYPE_WEB_VIEW); // kept, so the change stays
-	class->decide_policy = decide;
+// focus has Tab start over in the page after its last control. WebKit has a text
+// field of its own in the view, to make sense of keys, and Tab would end up in
+// there, with no way out.
+static gboolean focus(GtkWidget *view, GtkDirectionType direction) {
+	return !gtk_widget_is_focus(view) && gtk_widget_grab_focus(view);
 }
 
-static void withdraw(GdkClipboard *primary, gpointer unused) {
-	if (gdk_clipboard_is_local(primary)) gdk_clipboard_set_content(primary, NULL);
+static void changeViews(void) {
+	WebKitWebViewClass *class = g_type_class_ref(WEBKIT_TYPE_WEB_VIEW); // kept, so the changes stay
+	class->decide_policy = decide;
+	GTK_WIDGET_CLASS(class)->focus = focus;
+}
+
+// withdraw puts nothing in the place of what WebKit offers. Without any content
+// WebKit would take away the selection itself, and nobody could copy a name.
+static void withdraw(GdkClipboard *primary, gpointer nothing) {
+	if (gdk_clipboard_is_local(primary) && gdk_clipboard_get_content(primary) != nothing)
+		gdk_clipboard_set_content(primary, nothing);
 }
 
 // keepSelections stops WebKit from handing out whatever is selected. A click
@@ -74,12 +85,21 @@ static void withdraw(GdkClipboard *primary, gpointer unused) {
 // here: without the mark for clipboard managers, and long after it is hidden.
 // GTK tells us before it answers another app, so nobody gets to see it.
 static void keepSelections(void) {
-	g_signal_connect(gdk_display_get_primary_clipboard(gdk_display_get_default()), "changed", G_CALLBACK(withdraw), NULL);
+	g_signal_connect(gdk_display_get_primary_clipboard(gdk_display_get_default()), "changed", G_CALLBACK(withdraw),
+		gdk_content_provider_new_union(NULL, 0));
+}
+
+static void setTheme(gboolean dark) {
+	g_object_set(gtk_settings_get_default(), "gtk-application-prefer-dark-theme", dark, NULL);
 }
 */
 import "C"
 
-import "github.com/IstvanCsVarga/strongroom/internal/clipboard/linux"
+import (
+	"github.com/wailsapp/wails/v3/pkg/application"
+
+	"github.com/IstvanCsVarga/strongroom/internal/clipboard/linux"
+)
 
 type board = *linux.Board
 
@@ -88,7 +108,17 @@ func newBoard() board { return new(linux.Board) }
 // refuseNavigation keeps the window on the app's own pages. Wails would follow
 // any link. It has to run on GTK's thread before the window is made.
 func refuseNavigation() error {
-	C.refuseOtherPages()
+	C.changeViews()
 	C.keepSelections()
 	return nil
+}
+
+// setTheme does for the title bar, the dialogs and the page what GTK leaves to
+// each app: only libadwaita asks the desktop whether it is dark.
+func setTheme(_ *application.WebviewWindow, _ string, dark bool) {
+	var d C.gboolean
+	if dark {
+		d = C.TRUE
+	}
+	C.setTheme(d)
 }

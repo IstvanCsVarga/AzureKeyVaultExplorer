@@ -1,4 +1,4 @@
-import { useContext, useEffect, useRef, useState, type ReactNode } from "react";
+import { useContext, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { Kind, problem, service, until, type Item, type Problem } from "./api";
 import { AppContext } from "./context";
 import { away, moment, validity } from "./format";
@@ -10,14 +10,24 @@ import { Trouble } from "./Trouble";
 const visible = 30_000; // how long a secret is shown
 const pause = 150; // before loading, for people who hold an arrow key down
 
+type Props = {
+  vault: string;
+  item: Item;
+  again: string; // what was loaded is out of date when this changes
+  close: () => void;
+};
+
 /** Details is the panel about one item. Its value is hidden, and gone with it. */
-export function Details({ vault, item, close }: { vault: string; item: Item; close: () => void }) {
+export function Details({ vault, item, again, close }: Props) {
   const app = useContext(AppContext);
-  const { connection } = app.session;
-  const versions = useLoad(`${connection}`, () => service.Versions(vault, item.kind, item.name), pause);
-  const [version, setVersion] = useState(""); // empty means the current one
+  const versions = useLoad("versions", () => service.Versions(vault, item.kind, item.name), { again, wait: pause });
+  const [chosen, choose] = useState<Item | null>(null); // a version, or null for the current one
   const all = versions.value ?? [];
-  const shown = all.find((v) => v.version === version) ?? all[0] ?? item;
+  // The vault's list and that of the versions come at different times. Whichever
+  // has heard of the latest change knows the current version.
+  const current = all[0] && !(Date.parse(item.updated!) > Date.parse(all[0].updated!)) ? all[0] : item;
+  const shown = chosen ? (all.find((v) => v.version === chosen.version) ?? chosen) : current;
+  const version = chosen?.version ?? "";
   const limit = validity(shown);
 
   return (
@@ -37,7 +47,9 @@ export function Details({ vault, item, close }: { vault: string; item: Item; clo
           {[!shown.enabled && "Disabled", limit?.level && limit.text].filter(Boolean).join(". ")}
         </p>
       )}
-      {item.kind === Kind.Secret && <Value key={`${connection} ${version}`} vault={vault} name={item.name} version={version} />}
+      {item.kind === Kind.Secret && (
+        <Value key={`${app.session.connection} ${version || current.created}`} vault={vault} name={item.name} version={version} older={!!chosen && version !== all[0]?.version} />
+      )}
       {versions.problem && <Trouble problem={versions.problem} vault={vault} retry={versions.reload} />}
       <dl>
         <Fact name="Content type">{shown.contentType}</Fact>
@@ -52,21 +64,21 @@ export function Details({ vault, item, close }: { vault: string; item: Item; clo
           <h3>Tags</h3>
           <dl>
             {Object.entries(shown.tags!).map(([name, value]) => (
-              <Fact key={name} name={name}>
-                {value ?? ""}
+              <Fact key={name} name={name} always>
+                {value}
               </Fact>
             ))}
           </dl>
         </>
       )}
-      {item.kind === Kind.Key && <KeyPart vault={vault} name={item.name} version={version} />}
-      {item.kind === Kind.Certificate && <CertificatePart vault={vault} name={item.name} version={version} />}
+      {item.kind === Kind.Key && <KeyPart vault={vault} name={item.name} version={version} again={again} />}
+      {item.kind === Kind.Certificate && <CertificatePart vault={vault} name={item.name} version={version} again={again} />}
       {all.length > 0 && (
         <>
           <h3 id="versions">Versions</h3>
           <div className="versions" role="group" aria-labelledby="versions">
             {all.map((v, i) => (
-              <button key={v.version} aria-pressed={i === 0 ? !version : version === v.version} onClick={() => setVersion(i === 0 ? "" : v.version)} title={v.version}>
+              <button key={v.version} aria-pressed={chosen ? version === v.version : i === 0} onClick={() => choose(v)} title={v.version}>
                 <span>{moment(v.created)}</span>
                 <small>{[i === 0 ? "Current" : away(v.created), !v.enabled && "disabled"].filter(Boolean).join(", ")}</small>
               </button>
@@ -78,9 +90,9 @@ export function Details({ vault, item, close }: { vault: string; item: Item; clo
   );
 }
 
-/** Fact is a line of a list, left out if there is nothing to say. */
-function Fact({ name, code, children }: { name: string; code?: boolean; children: ReactNode }) {
-  if (!children) return null;
+/** Fact is a line of a list, left out if there is nothing to say, or always there. */
+function Fact({ name, code, always, children }: { name: string; code?: boolean; always?: boolean; children: ReactNode }) {
+  if (!children && !always) return null;
   return (
     <div>
       <dt>
@@ -104,7 +116,7 @@ function selectedIn(e: Element): string {
 }
 
 /** Value shows a secret when asked, for a short time. */
-function Value({ vault, name, version }: { vault: string; name: string; version: string }) {
+function Value({ vault, name, version, older }: { vault: string; name: string; version: string; older: boolean }) {
   const app = useContext(AppContext);
   const [value, setValue] = useState<string | null>(null);
   const [trouble, setTrouble] = useState<Problem | null>(null);
@@ -139,14 +151,15 @@ function Value({ vault, name, version }: { vault: string; name: string; version:
   }, [value]);
 
   // The browser would put it on the clipboard unmarked and for good. It asks
-  // where the selection starts, so that can be anywhere in the window.
-  useEffect(() => {
+  // where the selection starts, so that can be anywhere in the window. And this
+  // has to be there as soon as the value is, so it cannot be a later effect.
+  useLayoutEffect(() => {
     if (value === null) return;
     const copy = (e: Event) => {
       const part = selectedIn(text.current!);
       if (!part && document.activeElement !== text.current) return; // it is about something else
       e.preventDefault();
-      app.copy(vault, name, version, part === value ? "" : part);
+      app.copy({ vault, name, version, older, part: part === value ? "" : part });
     };
     document.addEventListener("copy", copy);
     document.addEventListener("cut", copy);
@@ -154,8 +167,8 @@ function Value({ vault, name, version }: { vault: string; name: string; version:
       document.removeEventListener("copy", copy);
       document.removeEventListener("cut", copy);
     };
-  }, [value]);
-  const copy = () => app.copy(vault, name, version);
+  }, [value, older]);
+  const copy = () => app.copy({ vault, name, version, older });
   useKeys({ "mod+shift+c": copy });
 
   return (
@@ -191,9 +204,10 @@ function Value({ vault, name, version }: { vault: string; name: string; version:
   );
 }
 
-function KeyPart({ vault, name, version }: { vault: string; name: string; version: string }) {
-  const { connection } = useContext(AppContext).session;
-  const key = useLoad(`${connection} ${version}`, () => service.KeyDetails(vault, name, version), pause);
+type PartProps = { vault: string; name: string; version: string; again: string };
+
+function KeyPart({ vault, name, version, again }: PartProps) {
+  const key = useLoad(version || "current", () => service.KeyDetails(vault, name, version), { again, wait: pause });
   return (
     <>
       {key.problem && <Trouble problem={key.problem} vault={vault} retry={key.reload} />}
@@ -211,9 +225,8 @@ function KeyPart({ vault, name, version }: { vault: string; name: string; versio
   );
 }
 
-function CertificatePart({ vault, name, version }: { vault: string; name: string; version: string }) {
-  const { connection } = useContext(AppContext).session;
-  const { value, problem, reload } = useLoad(`${connection} ${version}`, () => service.CertificateDetails(vault, name, version), pause);
+function CertificatePart({ vault, name, version, again }: PartProps) {
+  const { value, problem, reload } = useLoad(version || "current", () => service.CertificateDetails(vault, name, version), { again, wait: pause });
   return (
     <>
       {problem && <Trouble problem={problem} vault={vault} retry={reload} />}

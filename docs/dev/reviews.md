@@ -77,3 +77,52 @@ While fixing this, the service turned out to remember only the last sign-in Azur
 - *A certificate named "issuers" reads the vault's list of issuers.* The same vault, token and kind of request, and the answer cannot be read as a certificate, so nothing happens.
 - *The SDK crashes if a vault's sign-in challenge names no tenant.* Key Vault always names one. Wails turns the crash into an error for that one call.
 - *Certificates that are still being issued are not listed.* Deliberate: there is nothing in them to read yet.
+
+## Step 5: the window (2b1a03d..879b1b3)
+
+Two reviewers, working separately. The first found 13 problems, the second 29, among them all of the first one's. All were rerun before anything was changed, and none was dropped.
+
+**Intent.** A value is in the window only after "Show value", and gone afterwards. What is copied is what the user meant, and the bar tells the truth about it. The browser never copies, drags, prints or fills in a secret. Text from Azure is neither markup nor mistaken for the app's own words. A failure never looks like "empty". Nothing acts on what the user does not see. Another account or tenant starts over. The keyboard and screen readers reach everything. Large vaults stay quick.
+
+**Fixed**
+
+| Finding | Severity | Fix |
+|---|---|---|
+| Selecting more than the value, or dragging from outside of it, let the browser copy it, unmarked and for good | high | "copying a shown secret by hand goes through the app", "nothing can be dragged out of the window or looked up ..." |
+| Signing out was undone by a change of tenant, or by an answer of `az`, that came later. A copy under way still reached the clipboard | high | `TestTheLastWishCounts`, `TestSigningOutEndsACopy` |
+| The shortcut copied the current version while an older one was open | high | "an older version is shown and copied when it is selected" |
+| Pages that arrived moved the rows, so a click on "Copy" took another secret | medium | "items that arrive leave the row under the pointer there", and the tests around it |
+| macOS: Services and Writing Tools got a secret that was shown and selected | medium | `keepText` in `native_darwin.go`: `TestTheAppInItsWindow` |
+| Linux: any app could paste a selected secret with the middle mouse button, also after it was hidden | medium | `keepSelections` in `native_linux.go`: `TestTheAppInItsWindow` |
+| After a copy that failed, the bar kept quiet about the secret that was still on the clipboard | medium | "a copy that fails leaves the earlier one, and the bar says so" |
+| If the clipboard could not be cleared in time, the bar went away as if it had been | medium | "a secret that should be gone by now and is not" |
+| The panel showed one version with the facts of another | medium | "an older version keeps its own facts ..." |
+| One key on the closed list of tenants changed the tenant and closed every tab | medium | Now a dialog with a button: "the tenant only changes once another one is chosen" |
+| Linux: Ctrl+W ended the app, and Backspace deleted nothing | medium | The window has no menu there: `TestTheAppInItsWindow` presses real keys |
+| Two clicks on a value copied a part of it that the bar called the secret. Three clicks failed | medium | "copying a part is called that" |
+| Closing something left the keyboard nowhere, lists could only be sorted with a mouse, shortcuts depended on the keyboard's layout, and on Linux Tab got stuck in a hidden part of WebKit | medium | "closing something hands the keyboard on", "sorting by a column, and back", "shortcuts work with every keyboard layout", `TestTheAppInItsWindow` |
+| A "Clear now" that had to try again took away what had been copied in the meantime | low | `TestFlushLeavesALaterCopyAlone` |
+| Enter in "Find a vault", pressed while the list was loading, opened what was typed after it | low | "Enter does not act on what is typed after it" |
+| A list that was still loading looked complete | low | "a list that is still loading does not look complete" |
+| Failures and their buttons outlived a sign-in or a change of tenant. One of these buttons led into another tenant | low | "a problem does not outlive the session it is from", "a failure of the former tenant goes with it" |
+| A sign-in cancelled in its last milliseconds went through, and the window said that nobody was signed in | low | `TestStay`, "a sign-in that is cancelled too late" |
+| An extra sign-in that failed said "You are not signed in" | low | "a tenant that wants a sign-in first offers one, and the old one stays" |
+| Refreshing a list that had grown, or signing in for another vault, lost the user's place | low | "refreshing a list that has grown keeps the user's place", "signing in again keeps everything in place ...", `TestFindAfterSigningInAgain` |
+| Nothing said that the tenants could not be loaded | low | "tenants that cannot be listed are not passed off as none" |
+| A subscription called "Pinned" took the place of the pinned vaults, and tenants with the same name looked alike | low | "a subscription's name never replaces another group", "tenants are told apart by their domain" |
+| Tags without a value were left out, and long names of tags were cut | low | "every tag is listed with its whole name" |
+| Contrast below 4.5 to 1, and a structure that screen readers cannot follow | low | axe-core has no complaints left in 17 states, light and dark |
+| In a small window, a long name pushed "is on the clipboard" out of the bar | low | `ClipboardBar.tsx`, looked at in 820 × 520 |
+| Linux: a white flash at the start with "dark" chosen on a light desktop | low | `showTheme` in `main.go`, "until the user's theme is known, the window's own colour shows" |
+| On Windows, copying a whole selected value would have dropped its last line break | low | `selectedIn` in `Details.tsx`: "copying a shown secret by hand goes through the app" |
+| A dismissed notice came back, a pin with capitals was not found, the bar went on after something else had been copied, and two versions made in the same second showed the same value | low | "a pin holds in any case", "the bar goes away once something else is on the clipboard", `TestHolds`, "each version gives its own value" |
+
+**Found while fixing this**
+
+- The first fix for the middle mouse button went too far: nobody could copy selected text on Linux any more. The test had only selected once.
+- Choosing the current tenant while a change to another one was under way did not stop that change.
+- On a busy computer the browser could copy a value in the moment it appeared, before the page was looking after it.
+- Pressing Enter in "Find a vault" while the vaults were loading offered to open one by its name, although it was on the list.
+- The app stayed light when a Linux desktop turned dark.
+
+**What held.** No data race. A value is gone from the page after hiding it or changing tabs. The page calls nothing but its own address. 10,000 secrets stay quick. Nothing runs over the edge at 820 × 520.

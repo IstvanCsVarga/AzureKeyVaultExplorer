@@ -9,10 +9,17 @@ import { typed } from "./Sidebar";
 import { Table, type TableHandle } from "./Table";
 import { capital, help, Trouble } from "./Trouble";
 
+type Props = {
+  name: string;
+  vault?: Vault | null; // null if Azure does not list it
+  active: boolean;
+  visits: number; // changes when the user opens a vault
+};
+
 /** VaultView is an open vault. While another tab is active it stays, but hidden. */
-export function VaultView({ name, vault, active }: { name: string; vault?: Vault; active: boolean }) {
+export function VaultView({ name, vault, active, visits }: Props) {
   const app = useContext(AppContext);
-  const { lists, refresh } = useItems(name, app.session.connection);
+  const { lists, again, refresh } = useItems(name, app.session.connection);
   const [kind, setKind] = useState(Kind.$zero);
   const [query, setQuery] = useState("");
   const [regex, setRegex] = useState(false);
@@ -20,6 +27,7 @@ export function VaultView({ name, vault, active }: { name: string; vault?: Vault
   const [order, setOrder] = useState<Order>({ by: "name", down: false });
   const [selected, select] = useState("");
   const search = useRef<HTMLInputElement>(null);
+  const reload = useRef<HTMLButtonElement>(null);
   const table = useRef<TableHandle>(null);
 
   const everything = useMemo(() => together(lists), [lists[Kind.Secret], lists[Kind.Key], lists[Kind.Certificate]]);
@@ -37,22 +45,23 @@ export function VaultView({ name, vault, active }: { name: string; vault?: Vault
   // Nothing to show, for one reason: say that instead of an empty table.
   const refused = broken.length === wanted.length && reasons.size === 1 && !wanted.some((k) => lists[k].items.length) && lists[broken[0]].problem;
 
+  const nothing = !!refused && !kind; // also nothing to search in
   useEffect(() => {
-    if (active) search.current?.focus();
-  }, [active]);
-  // The details had the keyboard, and now they are closed.
-  const closed = !item;
-  useEffect(() => {
-    if (active && closed && document.activeElement === document.body) table.current?.focus();
-  }, [closed]);
+    if (active) (nothing ? reload : search).current?.focus();
+  }, [active, visits]);
   // What was selected is not what the user is looking for now.
   const type = (text: string) => {
     setQuery(text);
     select("");
   };
+  // These are about the search, so the user can go on typing afterwards.
   const toggle = (set: (on: (was: boolean) => boolean) => void) => () => {
     set((was) => !was);
-    search.current?.focus(); // to go on typing
+    search.current?.focus();
+  };
+  const clear = () => {
+    setQuery("");
+    search.current?.focus();
   };
   useKeys(
     active
@@ -64,7 +73,8 @@ export function VaultView({ name, vault, active }: { name: string; vault?: Vault
         }
       : {},
   );
-  const toTable = useWhen(settled && (!busy || shown.length > 0), () => table.current?.enter());
+  const asked = JSON.stringify([query, regex, caseSensitive, kind, order]);
+  const toTable = useWhen(settled && (!busy || shown.length > 0), asked, () => table.current?.enter());
   const keys = (e: KeyboardEvent) => {
     if (e.key === "ArrowDown" || e.key === "Enter") {
       e.preventDefault();
@@ -78,12 +88,11 @@ export function VaultView({ name, vault, active }: { name: string; vault?: Vault
         <div>
           <h1>{name}</h1>
           <p>
-            {vault
-              ? [vault.subscription, vault.resourceGroup, vault.location].filter(Boolean).map((text, i) => <bdi key={i}>{text}</bdi>)
-              : "Opened by name. Azure does not list it for you in this tenant."}
+            {vault && [vault.subscription, vault.resourceGroup, vault.location].filter(Boolean).map((text, i) => <bdi key={i}>{text}</bdi>)}
+            {vault === null && "Opened by name. Azure does not list it for you in this tenant."}
           </p>
         </div>
-        <button className="quiet" aria-label="Refresh" title={`Refresh (${shortcut("mod", "R")})`} data-busy={busy} onClick={refresh}>
+        <button ref={reload} className="quiet" aria-label="Refresh" title={`Refresh (${shortcut("mod", "R")})`} data-busy={busy} onClick={refresh}>
           <Icon.Refresh />
         </button>
         {vault && (
@@ -92,13 +101,14 @@ export function VaultView({ name, vault, active }: { name: string; vault?: Vault
           </button>
         )}
       </header>
-      <div className="bar" hidden={!!refused && !kind}>
+      <div className="bar" hidden={nothing}>
         <div className="segments" role="group" aria-label="Kind">
           {[Kind.$zero, ...kinds].map((k) => {
             const count = everything.filter((i) => !k || i.kind === k).length;
+            const more = (k ? [k] : kinds).some((k) => lists[k].busy);
             return (
               <button key={k} aria-pressed={kind === k} onClick={() => setKind(k)}>
-                {plural[k]} {!(k && lists[k].problem) && <small>{count.toLocaleString("en")}</small>}
+                {plural[k]} {!(k && lists[k].problem) && <small>{`${count || !more ? count.toLocaleString("en") : ""}${more ? "…" : ""}`}</small>}
                 {k && lists[k].problem && <Icon.Warning />}
               </button>
             );
@@ -115,30 +125,33 @@ export function VaultView({ name, vault, active }: { name: string; vault?: Vault
           </button>
         </label>
       </div>
-      {problem && <p className="partly">{capital(problem.message)}</p>}
-      {!refused &&
-        [...reasons].map((reason) => {
-          const these = broken.filter((k) => lists[k].problem!.reason === reason);
-          const some = these.some((k) => lists[k].items.length);
-          return (
-            <p key={reason} className="partly">
-              <Icon.Warning />
-              <span>
-                {capital(these.map((k) => plural[k].toLowerCase()).join(" and "))} are {some ? "incomplete" : "missing"}. {help(lists[these[0]].problem!, name, app).title}.
-              </span>
-              <button onClick={some ? refresh : () => setKind(these[0])}>{some ? "Try again" : "Details"}</button>
-            </p>
-          );
-        })}
+      <div role="status" aria-atomic="false">
+        {problem ? <p className="partly">{capital(problem.message)}</p> : found && settled && <p className="unseen">{shown.length || "Nothing"} found</p>}
+        {!refused &&
+          [...reasons].map((reason) => {
+            const these = broken.filter((k) => lists[k].problem!.reason === reason);
+            const some = these.some((k) => lists[k].items.length);
+            return (
+              <p key={reason} className="partly">
+                <Icon.Warning />
+                <span>
+                  {capital(these.map((k) => plural[k].toLowerCase()).join(" and "))} are {some ? "incomplete" : "missing"}. {help(lists[these[0]].problem!, name, app).title}.
+                </span>
+                <button onClick={some ? refresh : () => setKind(these[0])}>{some ? "Try again" : "Details"}</button>
+              </p>
+            );
+          })}
+      </div>
       {refused ? (
         <div className="refused">
           <Trouble problem={refused} vault={name} retry={refresh} />
         </div>
       ) : (
         <div className="contents">
-          <Table vault={name} items={shown} asked={JSON.stringify([query, regex, caseSensitive, kind, order])} order={order} sort={setOrder} selected={selected} select={select} handle={table}>
+          <Table vault={name} items={shown} busy={busy} asked={asked} order={order} sort={setOrder} selected={selected} select={select} handle={table}>
             {busy ? (
-              <div className="skeleton" aria-busy="true" aria-label={`Loading ${name}`}>
+              <div className="skeleton">
+                <span className="unseen">Loading {name}…</span>
                 {[38, 52, 30, 44, 60, 36, 48].map((width, i) => (
                   <i key={i} style={{ width: `${width}%` }} />
                 ))}
@@ -147,7 +160,7 @@ export function VaultView({ name, vault, active }: { name: string; vault?: Vault
               <div className="empty">
                 <h2>No match</h2>
                 <p>{kind ? `None of the ${plural[kind].toLowerCase()} match what you typed.` : "Nothing in this vault matches what you typed."}</p>
-                <button onClick={() => setQuery("")}>Clear search</button>
+                <button onClick={clear}>Clear search</button>
               </div>
             ) : (
               !broken.length && (
@@ -157,7 +170,7 @@ export function VaultView({ name, vault, active }: { name: string; vault?: Vault
               )
             )}
           </Table>
-          {active && item && <Details key={selected} vault={name} item={item} close={() => select("")} />}
+          {active && item && <Details key={selected} vault={name} item={item} again={again} close={() => select("")} />}
         </div>
       )}
     </section>

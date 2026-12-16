@@ -47,6 +47,7 @@ const company: Service = {
   SignIn: async () => next(ada),
   UseCLI: async () => next(ada),
   SignOut: async () => next(nobody),
+  Stay: async () => ({ ...ada, connection }),
   SwitchTenant: async (id) => next({ ...ada, tenant: id }),
   Tenants: async () => [
     { id: contoso, name: "Contoso", domain: "contoso.com" },
@@ -71,6 +72,7 @@ const company: Service = {
   },
   Reveal: async (_, name, version) => value(name) + (version ? ` at ${version.slice(0, 4)}` : ""),
   Copy: async () => 30,
+  OnClipboard: async () => true,
   ClearClipboard: async () => {},
   KeyDetails: async () => ({ type: "RSA", operations: ["sign", "verify"], publicKey: "-----BEGIN PUBLIC KEY-----\n" }),
   CertificateDetails: async () => ({

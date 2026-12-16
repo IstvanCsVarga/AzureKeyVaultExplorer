@@ -37,33 +37,36 @@ type wayland struct {
 
 // viaWayland is for compositors that let an app use the clipboard without
 // having the focus: KDE's, Sway, Hyprland and others, but not GNOME's.
-func viaWayland(secret string) (withdraw func(), err error) {
+func viaWayland(secret string) (held, error) {
 	name := os.Getenv("WAYLAND_DISPLAY")
 	if name == "" {
-		return nil, errors.New("this is not a Wayland session")
+		return held{}, errors.New("this is not a Wayland session")
 	}
 	if !filepath.IsAbs(name) {
 		name = filepath.Join(os.Getenv("XDG_RUNTIME_DIR"), name)
 	}
 	conn, err := net.DialUnix("unix", nil, &net.UnixAddr{Name: name, Net: "unix"})
 	if err != nil {
-		return nil, err
+		return held{}, err
 	}
 	w := &wayland{UnixConn: conn}
 	_ = w.SetDeadline(time.Now().Add(2 * time.Second))
 	if err := w.take(); err != nil {
 		w.Close()
-		return nil, err
+		return held{}, err
 	}
-	result := make(chan error, 2)
-	go w.serve(secret, result)
+	result, gone := make(chan error, 2), make(chan struct{})
+	go func() {
+		defer close(gone)
+		w.serve(secret, result)
+	}()
 	if err := <-result; err != nil {
-		return nil, err
+		return held{}, err
 	}
 	_ = w.SetDeadline(time.Time{})
 	// The compositor empties the clipboard when its owner goes away. That
 	// cannot hit what somebody else has copied since.
-	return func() { w.Close() }, nil
+	return held{func() { w.Close() }, gone}, nil
 }
 
 // take asks the compositor for the clipboard.

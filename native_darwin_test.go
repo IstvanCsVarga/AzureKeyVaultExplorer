@@ -50,9 +50,12 @@ func TestSecretsAreMarkedOnTheClipboard(t *testing.T) {
 				t.Errorf("%q lacks %s: %v", secret, marker, got.Types)
 			}
 		}
+		if !b.Has(mark) {
+			t.Errorf("says that %q is gone", secret)
+		}
 		b.Clear(mark)
-		if got := look(t, b.name); len(got.Types) != 0 {
-			t.Errorf("still there after clearing: %v", got.Types)
+		if got := look(t, b.name); len(got.Types) != 0 || b.Has(mark) {
+			t.Errorf("still there after clearing: %v, %t", got.Types, b.Has(mark))
 		}
 	}
 }
@@ -68,8 +71,8 @@ func TestClearLeavesLaterCopiesAlone(t *testing.T) {
 		t.Fatal(err)
 	}
 	b.Clear(first)
-	if got := look(t, b.name); got.Text == nil || *got.Text != "second" {
-		t.Errorf("the second copy is gone: %v", got.Text)
+	if got := look(t, b.name); got.Text == nil || *got.Text != "second" || b.Has(first) || !b.Has(second) {
+		t.Errorf("the second copy is gone: %v, or says so: %t, %t", got.Text, b.Has(first), b.Has(second))
 	}
 	b.Clear(second)
 }

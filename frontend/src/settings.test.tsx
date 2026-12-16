@@ -1,8 +1,8 @@
-import { screen, waitFor, within } from "@testing-library/react";
+import { act, screen, waitFor, within } from "@testing-library/react";
 import { expect, test } from "vitest";
 import { Reason, type Problem } from "./api";
 import { ada, fabrikam, go, next, trouble } from "./test/go";
-import { open, start } from "./test/setup";
+import { later, open, start } from "./test/setup";
 
 const settings = { theme: "system", clipboardSeconds: 30, pins: [], version: "2.0.0", demo: false, notice: "" };
 const theme = () => document.documentElement.dataset.theme;
@@ -15,6 +15,18 @@ test("the theme follows the system or the setting", async () => {
   await user.click(screen.getByRole("radio", { name: "Dark" }));
   expect(go.SetTheme).toHaveBeenCalledExactlyOnceWith("dark");
   await waitFor(() => expect(theme()).toBe("dark"));
+});
+
+// Somebody who wants it dark does not want it bright for a moment first.
+test("until the user's theme is known, the window's own colour shows", async () => {
+  delete document.documentElement.dataset.theme;
+  let answer!: () => void;
+  go.Settings.mockImplementation(() => new Promise((resolve) => (answer = () => resolve({ ...settings, theme: "dark" }))));
+  start();
+  await later(100);
+  expect(theme()).toBeUndefined();
+  await act(async () => answer());
+  expect(theme()).toBe("dark");
 });
 
 test("an open dialog keeps shortcuts from what is behind it", async () => {
@@ -61,6 +73,15 @@ test("notices and the demo are pointed out", async () => {
   expect(screen.getByText("Demo")).toBeTruthy();
   await user.click(screen.getByRole("button", { name: "Dismiss" }));
   expect(screen.queryByText("Your settings were damaged")).toBeNull();
+  await user.click(await screen.findByRole("button", { name: "Pin sandbox" })); // which reads the settings again
+  await later(100);
+  expect(screen.queryByText("Your settings were damaged")).toBeNull();
+});
+
+test("a start that fails says so", async () => {
+  go.Start.mockRejectedValue(trouble(Reason.Other, { message: "something broke" }));
+  start();
+  expect(await screen.findByText("Something broke")).toBeTruthy();
 });
 
 test("a session with a problem works, and the problem is shown", async () => {
@@ -96,7 +117,7 @@ test("every reason gets its own explanation and a way out", async () => {
     const alert = await screen.findByRole("alert");
     expect(alert.textContent, reason).toMatch(text);
     expect(buttons(alert), reason).toEqual(ways);
-    seen.add(alert.querySelector("h3")!.textContent!);
+    seen.add(alert.querySelector("strong")!.textContent!);
     document.body.innerHTML = "";
   }
   expect(seen.size).toBe(13);

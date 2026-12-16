@@ -12,6 +12,7 @@ import (
 	"os"
 	"os/exec"
 	"path"
+	"runtime"
 	"strings"
 	"sync"
 	"testing"
@@ -28,10 +29,13 @@ var (
 	hostile []byte
 	//go:embed testdata/user.js
 	user []byte
+	//go:embed testdata/theme.js
+	theme []byte
 )
 
 // Started with these variables, the test is the app: with a hostile page that
-// tries to reach the target, or with its own page and somebody who uses it.
+// tries to reach the target, with its own page and somebody who uses it, or
+// with one that says how the system looks.
 const (
 	testPage   = "STRONGROOM_TEST_PAGE"
 	testTarget = "STRONGROOM_TEST_TARGET"
@@ -48,6 +52,11 @@ func TestMain(m *testing.M) {
 		}
 	case "own":
 		page = ownPage()
+	case "theme":
+		page = fstest.MapFS{
+			"index.html": {Data: []byte(`<!doctype html><body><script type="module" src="/theme.js"></script>`)},
+			"theme.js":   {Data: theme},
+		}
 	default:
 		os.Exit(m.Run())
 	}
@@ -85,13 +94,22 @@ func show(page fstest.MapFS, target string) error {
 }
 
 // reports prints what the page has to say. It says it by asking for files. The
-// same way it has a button of the app's dialogs pressed, and waits for that.
+// same way it has a key or a button of the app's dialogs pressed, and waits for
+// that, or asks what the rest of the system gets to see.
 type reports struct{ fstest.MapFS }
 
 func (r reports) Open(name string) (fs.File, error) {
 	if text, ok := strings.CutPrefix(name, "report/"); ok && path.Ext(text) != ".html" {
 		if button, ok := strings.CutPrefix(text, "press "); ok {
 			text = "asked before " + button + ": " + press(button)
+		}
+		if text == "offers" {
+			text += ": " + pressing.Offers()
+		}
+		if key, ok := strings.CutPrefix(text, "key "); ok {
+			if err := pressing.Key(key); err != nil {
+				text += ": " + err.Error()
+			}
 		}
 		fmt.Println(strings.ReplaceAll(text, "\n", " "))
 	}
@@ -225,10 +243,22 @@ func TestTheAppInItsWindow(t *testing.T) {
 		}
 	})
 	defer quit()
-	for name, want := range map[string]string{
-		"broken": "", "row": "32", "shown": "demo-", "selected": "true", "the browser copies it": "false", "hidden": "true", "fits": "true",
+	want := map[string]string{
+		"broken": "", "row": "32", "shown": "demo-", "selected": "true", "still selected": "true", "offers": "", "the browser copies it": "false", "hidden": "true", "fits": "true",
 		"answers with the value": "1", "answers with a token": "0",
-	} {
+		"without a theme": "normal rgba(0, 0, 0, 0)", "dark": "dark, dark system: true", "light": "light, dark system: false",
+		"typed": "a", "tab goes round": "true", "left open": "0",
+	}
+	if runtime.GOOS == "windows" { // there the web view always follows the system
+		delete(want, "dark")
+		delete(want, "light")
+	}
+	if os.Getenv("WAYLAND_DISPLAY") != "" { // nothing can press keys there
+		delete(want, "typed")
+		delete(want, "tab goes round")
+		delete(want, "left open")
+	}
+	for name, want := range want {
 		if said[name] != want {
 			t.Errorf("%s: %q, want %q", name, said[name], want)
 		}

@@ -3,6 +3,8 @@
 package pressing
 
 import (
+	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -28,6 +30,25 @@ var (
 		return 1
 	})
 )
+
+func key(name string) error {
+	if _, process := w32.GetWindowThreadProcessId(w32.GetForegroundWindow()); process != os.Getpid() {
+		return errors.New("the keyboard belongs to another program")
+	}
+	plain, control := strings.CutPrefix(name, "mod+")
+	code, ok := map[string]byte{"a": 'A', "b": 'B', "w": 'W', "BackSpace": w32.VK_BACK, "Tab": w32.VK_TAB}[plain]
+	if !ok {
+		return fmt.Errorf("there is no key %q", name)
+	}
+	const up = 2 // KEYEVENTF_KEYUP
+	if control {
+		w32.KeybdEvent(w32.VK_CONTROL, 0, 0, 0)
+		defer w32.KeybdEvent(w32.VK_CONTROL, 0, up, 0)
+	}
+	w32.KeybdEvent(code, 0, 0, 0)
+	w32.KeybdEvent(code, 0, up, 0)
+	return nil
+}
 
 // dialog returns the app's open dialog and its title. Questions end like one.
 // The rest of their text is not for other programs to see.
@@ -63,6 +84,9 @@ func pressReturn() bool {
 }
 
 func saveIn(to string) { folder = to }
+
+// offers knows of nothing here. The test asks the clipboards instead.
+func offers() string { return "" }
 
 func save(yes bool) (string, bool) {
 	h, title := dialog(false)

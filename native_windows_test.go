@@ -79,10 +79,13 @@ func TestSecretsAreMarkedOnTheClipboard(t *testing.T) {
 				t.Errorf("%q: %s is %d", secret, name, n)
 			}
 		}
+		if !newBoard().Has(mark) {
+			t.Errorf("says that %q is gone", secret)
+		}
 		if err := newBoard().Clear(mark); err != nil {
 			t.Error(err)
 		}
-		if text, _, formats := look(t); formats != 0 {
+		if text, _, formats := look(t); formats != 0 || newBoard().Has(mark) {
 			t.Errorf("%d formats are still there after clearing, with the text %q", formats, text)
 		}
 	}
@@ -104,8 +107,8 @@ func TestClearLeavesLaterCopiesAlone(t *testing.T) {
 	if err := newBoard().Clear(first); err != nil {
 		t.Error(err)
 	}
-	if text, _, _ := look(t); text != "second" {
-		t.Errorf("the clipboard holds %q", text)
+	if text, _, _ := look(t); text != "second" || newBoard().Has(first) || !newBoard().Has(second) {
+		t.Errorf("the clipboard holds %q, or says so: %t, %t", text, newBoard().Has(first), newBoard().Has(second))
 	}
 	if err := newBoard().Clear(second); err != nil {
 		t.Error(err)

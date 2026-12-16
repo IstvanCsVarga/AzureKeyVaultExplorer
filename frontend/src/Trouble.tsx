@@ -36,7 +36,7 @@ export function help(p: Problem, vault: string, app: App): Help {
         title: `This vault belongs to ${tenant ? tenantName(tenant) : "another tenant"}`,
         text: p.signIn
           ? "That tenant wants you to sign in once. You stay in the tenant that you are in now."
-          : "Switch to that tenant in the menu at the bottom left, then open the vault again.",
+          : "Change to that tenant at the bottom left, then open the vault again.",
         action: p.signIn ? signIn("Sign in there") : undefined,
       };
     }
@@ -81,7 +81,7 @@ export function Trouble({ problem, vault = "", retry }: { problem: Problem; vaul
     <div className="trouble" role="alert">
       <Icon.Warning />
       <div>
-        <h3>{title}</h3>
+        <strong>{title}</strong>
         <p>{text}</p>
         {(action || retry) && (
           <div className="buttons">

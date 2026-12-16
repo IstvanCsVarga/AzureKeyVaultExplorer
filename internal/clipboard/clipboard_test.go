@@ -41,6 +41,12 @@ func (f *fakeBoard) Clear(mark int64) error {
 	return nil
 }
 
+func (f *fakeBoard) Has(mark int64) bool {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.mark == mark
+}
+
 func (f *fakeBoard) busy(busy bool) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -183,6 +189,78 @@ func TestQuittingWaitsForABusyClipboard(t *testing.T) {
 			t.Error(err)
 		}
 		b.holds(t, "", "secret left behind on quit")
+	})
+}
+
+// Clearing can take a few tries, and the user goes on meanwhile.
+func TestFlushLeavesALaterCopyAlone(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		b := &fakeBoard{}
+		c := New(b)
+		_ = c.Copy("first", time.Minute)
+		b.busy(true)
+		time.AfterFunc(100*time.Millisecond, func() {
+			b.busy(false)
+			_ = c.Copy("second", time.Minute)
+		})
+		if err := c.Flush(); err != nil {
+			t.Error(err)
+		}
+		b.holds(t, "second", "cleared a secret that was copied later")
+		time.Sleep(61 * time.Second)
+		synctest.Wait()
+		b.holds(t, "", "the later one was never cleared")
+	})
+}
+
+// A secret can still be on its way when the user quits.
+func TestNothingIsCopiedOnceClosed(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		b := &fakeBoard{}
+		c := New(b)
+		_ = c.Copy("first", time.Minute)
+		if err := c.Close(); err != nil {
+			t.Error(err)
+		}
+		if err := c.Copy("second", time.Minute); err == nil {
+			t.Error("copied after the last clearing")
+		}
+		b.holds(t, "", "secret left behind on quit")
+		b.userCopies("user text")
+		_ = c.Close()
+		b.holds(t, "user text", "closing wiped unrelated text")
+	})
+}
+
+func TestHolds(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		b := &fakeBoard{}
+		c := New(b)
+		check := func(want bool, when string) {
+			t.Helper()
+			synctest.Wait()
+			if c.Holds() != want {
+				t.Errorf("%s: says %t", when, !want)
+			}
+		}
+		check(false, "at the start")
+		_ = c.Copy("first", 10*time.Second)
+		check(true, "copied")
+		b.userCopies("something else")
+		check(false, "replaced")
+		_ = c.Copy("second", 10*time.Second)
+		b.busy(true)
+		time.Sleep(time.Minute)
+		check(true, "the time is up, but clearing fails")
+		b.busy(false)
+		time.Sleep(time.Second)
+		check(false, "cleared")
+		_ = c.Copy("third", 0)
+		time.Sleep(time.Hour)
+		check(true, "never cleared")
+		_ = c.Copy("fourth", time.Minute)
+		_ = c.Flush()
+		check(false, "cleared right away")
 	})
 }
 

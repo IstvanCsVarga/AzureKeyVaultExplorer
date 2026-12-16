@@ -2,6 +2,18 @@ import { createContext } from "react";
 import type { Settings, State, Tenant } from "./api";
 import type { Loaded } from "./hooks";
 
+/** Secret is what to copy. */
+export type Secret = {
+  vault: string;
+  name: string;
+  /** version is empty for the current one. */
+  version?: string;
+  /** older says that version is not the current one. */
+  older?: boolean;
+  /** part is empty for all of it. */
+  part?: string;
+};
+
 /** App is what every part of the window can use. */
 export type App = {
   settings: Settings;
@@ -15,8 +27,7 @@ export type App = {
   askingCLI: boolean;
   /** enter shows the session that Go has changed to, unless there is a newer one. */
   enter: (s: State) => void;
-  /** copy puts a secret, or a part of it, on the clipboard. */
-  copy: (vault: string, name: string, version: string, part?: string) => void;
+  copy: (s: Secret) => void;
   /** fail shows a problem that belongs to no place in particular. */
   fail: (e: unknown) => void;
   /** save waits for a setting to be saved and shows it. It throws a Problem. */

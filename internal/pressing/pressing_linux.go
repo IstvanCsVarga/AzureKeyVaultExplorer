@@ -67,6 +67,10 @@ static char *save(const char *folder, bool yes) {
 import "C"
 
 import (
+	"fmt"
+	"os"
+	"os/exec"
+	"strings"
 	"unsafe"
 
 	"github.com/wailsapp/wails/v3/pkg/application"
@@ -74,12 +78,27 @@ import (
 
 var folder string
 
+// key needs X11 and xdotool. Wayland keeps programs from pressing keys.
+func key(name string) error {
+	out, err := exec.Command("xdotool", "getactivewindow", "getwindowpid").Output()
+	if err != nil {
+		return err
+	}
+	if process := strings.TrimSpace(string(out)); process != fmt.Sprint(os.Getpid()) {
+		return fmt.Errorf("the keyboard belongs to process %s", process)
+	}
+	return exec.Command("xdotool", "key", strings.Replace(name, "mod", "ctrl", 1)).Run()
+}
+
 func pressReturn() (found bool) {
 	application.InvokeSync(func() { found = bool(C.pressReturn()) })
 	return found
 }
 
 func saveIn(to string) { folder = to }
+
+// offers knows of nothing here. The test asks the clipboards instead.
+func offers() string { return "" }
 
 func press(label string) (string, bool) {
 	return take(func() *C.char {

@@ -14,7 +14,7 @@ Each step ends with an adversarial review. Its verified findings are fixed befor
 - [x] 2. Search, settings, clipboard
 - [x] 3. Sign-in and tenants. Tested against a fake login server; a real account is still to be tried
 - [x] 4. Vault discovery, items, errors. Tested against a fake Azure
-- [ ] 5. UI on demo data, including opening a vault by name
+- [x] 5. UI on demo data, including opening a vault by name. Tested in the real window on macOS and Linux; Windows follows in CI
 - [ ] 6. Secret writes, exports, access fixes
 - [ ] 7. Packaging, CI, docs, icon
 - [ ] 8. Real-vault check with the owner, then release

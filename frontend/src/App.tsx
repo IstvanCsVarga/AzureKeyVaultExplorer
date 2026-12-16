@@ -2,14 +2,18 @@ import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react
 import { problem, service, until, type Problem, type Settings, type State } from "./api";
 import { ClipboardBar, useClipboard } from "./ClipboardBar";
 import { AppContext, type App as AppState } from "./context";
-import { useLoad } from "./hooks";
+import { useLoad, useNearbyFocus } from "./hooks";
 import { SignIn, Welcome } from "./SignIn";
 import { Notice, Trouble } from "./Trouble";
 import { Workspace } from "./Workspace";
 
-/** useTheme follows the system unless the user has chosen. */
-function useTheme(setting = "system") {
+/**
+ * useTheme follows the system unless the user has chosen. It does nothing until
+ * that is known: the window already has the right colour.
+ */
+function useTheme(setting?: string) {
   useLayoutEffect(() => {
+    if (!setting) return;
     const dark = matchMedia("(prefers-color-scheme: dark)");
     const apply = () => (document.documentElement.dataset.theme = setting === "system" ? (dark.matches ? "dark" : "light") : setting);
     apply();
@@ -19,13 +23,14 @@ function useTheme(setting = "system") {
 }
 
 /**
- * Dropped files and links would otherwise open in place of the app. And what is
+ * Dropped files and links would otherwise open in place of the app. What is
  * dragged away, such as a selection with a secret in it, would end up elsewhere.
+ * And macOS looks up what is pressed firmly, also on the web.
  */
-function useNoDrags() {
+function useNoGestures() {
   useEffect(() => {
     const refuse = (e: Event) => e.preventDefault();
-    const events = ["dragstart", "dragover", "drop"];
+    const events = ["dragstart", "dragover", "drop", "webkitmouseforcewillbegin"];
     events.forEach((e) => window.addEventListener(e, refuse));
     return () => events.forEach((e) => window.removeEventListener(e, refuse));
   }, []);
@@ -37,10 +42,12 @@ export default function App() {
   const [asking, setAsking] = useState<string | null>(null); // what the browser is open for
   const [askingCLI, setAskingCLI] = useState(false);
   const [trouble, setTrouble] = useState<Problem | null>(null);
+  const [read, setRead] = useState(false); // the notice
   const { copy, ...clipboard } = useClipboard();
   const newest = useRef(-1);
   useTheme(settings?.theme);
-  useNoDrags();
+  useNoGestures();
+  useNearbyFocus();
 
   const fail = useCallback((e: unknown) => setTrouble(problem(e)), []);
   const enter = useCallback((s: State) => {
@@ -62,7 +69,7 @@ export default function App() {
     return () => stop.abort();
   }, []);
 
-  const tenants = useLoad(session?.signedIn ? `${session.connection}` : "", service.Tenants);
+  const tenants = useLoad(session?.signedIn ? session.account : "", service.Tenants, { again: `${session?.connection}` });
 
   if (!settings || !session) return trouble ? <Trouble problem={trouble} /> : <Starting />;
 
@@ -90,7 +97,7 @@ export default function App() {
   };
   const notices = (
     <>
-      {settings.notice && <Notice text={settings.notice} close={() => setSettings({ ...settings, notice: "" })} />}
+      {settings.notice && !read && <Notice text={settings.notice} close={() => setRead(true)} />}
       {trouble && <Notice problem={trouble} close={() => setTrouble(null)} />}
     </>
   );

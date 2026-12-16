@@ -1,7 +1,7 @@
 //go:build !server
 
-// Package pressing answers the app's own dialogs like a user would. Only tests
-// may import it.
+// Package pressing answers the app's own dialogs and presses keys like a user
+// would. Only tests may import it.
 package pressing
 
 import (
@@ -30,6 +30,15 @@ func SaveIn(folder string) { saveIn(folder) }
 func Save(yes bool) (string, error) {
 	return wait("dialog for saving", func() (string, bool) { return save(yes) })
 }
+
+// Key presses a key of the keyboard, but only if the app's window would get it:
+// "a", "b", "w", "BackSpace" or "Tab", also with "mod+", which is the key that
+// shortcuts start with.
+func Key(name string) error { return key(name) }
+
+// Offers returns what other programs of the system are given, or may work with,
+// because it is selected in the window.
+func Offers() string { return offers() }
 
 func wait(what string, try func() (string, bool)) (string, error) {
 	for range 200 {

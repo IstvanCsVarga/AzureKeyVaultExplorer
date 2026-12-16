@@ -103,8 +103,14 @@ func TestSecretsAreMarkedOnTheClipboard(t *testing.T) {
 		if got := paste("x-kde-passwordManagerHint"); got != "secret" {
 			t.Errorf("the mark for clipboard managers says %.20q", got)
 		}
+		if !b.Has(mark) {
+			t.Error("says that the secret is gone")
+		}
 		if err := b.Clear(mark); err != nil {
 			t.Error(err)
+		}
+		if b.Has(mark) {
+			t.Error("says that the secret is still there")
 		}
 		soon(t, "", "the secret was cleared")
 	}
@@ -129,7 +135,14 @@ func TestClearLeavesLaterCopiesAlone(t *testing.T) {
 	}
 	time.Sleep(200 * time.Millisecond)
 	soon(t, "second", "only the copy before it was cleared")
+	if b.Has(first) || !b.Has(second) {
+		t.Errorf("says that the first is there: %t, the second: %t", b.Has(first), b.Has(second))
+	}
 	copyElsewhere(t, "somebody else")
+	time.Sleep(200 * time.Millisecond)
+	if b.Has(second) {
+		t.Error("says that the second is still there")
+	}
 	if err := b.Clear(second); err != nil {
 		t.Error(err)
 	}
@@ -252,6 +265,9 @@ func TestTheXServerGoesAway(t *testing.T) {
 	_ = server.Process.Kill()
 	_ = server.Wait()
 	time.Sleep(200 * time.Millisecond)
+	if b.Has(mark) {
+		t.Error("says that the secret is still there")
+	}
 	if err := b.Clear(mark); err != nil {
 		t.Error(err)
 	}

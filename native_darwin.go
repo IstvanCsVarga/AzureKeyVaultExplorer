@@ -35,6 +35,12 @@ static void clearSecret(const char *name, long long mark) {
 	}
 }
 
+static bool hasSecret(const char *name, long long mark) {
+	@autoreleasepool {
+		return pasteboard(name).changeCount == mark;
+	}
+}
+
 // Not public, so macOS may drop these. Then the window test fails, not the app.
 @interface WKPreferences (Strongroom)
 + (NSArray *)_features;
@@ -71,12 +77,49 @@ static bool refuseOtherPages(void) {
 	return class_addMethod(NSClassFromString(@"WebviewWindowDelegate"),
 		@selector(webView:decidePolicyForNavigationAction:decisionHandler:), (IMP)decide, "v@:@@@?");
 }
+
+// keepText stops macOS from handing what is selected or typed to other programs,
+// and some of those to other computers: the Services menu, Writing Tools and
+// Look Up. It could be a secret, and the page is not asked about it.
+static void keepText(void) {
+	// A web view keeps the settings that it is made with, and Wails has no option
+	// for this one. But it always sets this.
+	Class settings = WKWebViewConfiguration.class;
+	SEL serve = @selector(setURLSchemeHandler:forURLScheme:);
+	void (*served)(id, SEL, id, id) = (void *)class_getMethodImplementation(settings, serve);
+	class_replaceMethod(settings, serve, imp_implementationWithBlock(^(WKWebViewConfiguration *c, id handler, id scheme) {
+		if (@available(macOS 15, *)) c.writingToolsBehavior = NSWritingToolsBehaviorNone;
+		served(c, serve, handler, scheme);
+	}), "v@:@@");
+
+	// The view offers them all the same, for selected text.
+	Class views = WKWebView.class;
+	SEL tools = @selector(showWritingTools:), offer = @selector(validateUserInterfaceItem:);
+	BOOL (*offered)(id, SEL, id) = (void *)class_getMethodImplementation(views, offer);
+	class_replaceMethod(views, offer, imp_implementationWithBlock(^BOOL(id view, id<NSValidatedUserInterfaceItem> item) {
+		return item.action != tools && offered(view, offer, item);
+	}), "B@:@");
+	SEL send = @selector(validRequestorForSendType:returnType:);
+	id (*sender)(id, SEL, id, id) = (void *)class_getMethodImplementation(views, send);
+	class_replaceMethod(views, send, imp_implementationWithBlock(^id(id view, NSString *sent, NSString *returned) {
+		return sent.length ? nil : sender(view, send, sent, returned);
+	}), "@@:@@");
+	id nothing = ^(id view, id from) {};
+	class_replaceMethod(views, tools, imp_implementationWithBlock(nothing), "v@:@");
+	class_replaceMethod(views, @selector(quickLookWithEvent:), imp_implementationWithBlock(nothing), "v@:@");
+}
+
+static void setTheme(bool chosen, bool dark) {
+	NSApp.appearance = chosen ? [NSAppearance appearanceNamed:dark ? NSAppearanceNameDarkAqua : NSAppearanceNameAqua] : nil;
+}
 */
 import "C"
 
 import (
 	"errors"
 	"unsafe"
+
+	"github.com/wailsapp/wails/v3/pkg/application"
 )
 
 // board is the clipboard. Tests use one with a name of its own.
@@ -108,6 +151,12 @@ func (b board) Clear(mark int64) error {
 	return nil
 }
 
+func (b board) Has(mark int64) bool {
+	name := b.c()
+	defer C.free(unsafe.Pointer(name))
+	return bool(C.hasSecret(name, C.longlong(mark)))
+}
+
 // refuseNavigation keeps the window on the app's own pages. Wails would follow
 // any link, so this answers a question that its web view delegate leaves open.
 // It has to run before the window is made.
@@ -115,5 +164,12 @@ func refuseNavigation() error {
 	if !C.refuseOtherPages() {
 		return errors.New("could not keep the window from leaving the app")
 	}
+	C.keepText()
 	return nil
+}
+
+// setTheme has the dialogs look like the page. If the user has not chosen,
+// macOS does that by itself.
+func setTheme(_ *application.WebviewWindow, theme string, dark bool) {
+	C.setTheme(theme != "system", C.bool(dark))
 }

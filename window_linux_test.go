@@ -5,8 +5,11 @@ package main
 import (
 	"os"
 	"os/exec"
+	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/godbus/dbus/v5"
 )
 
 // testBoard is the one and only clipboard, so the test does not run where
@@ -31,4 +34,62 @@ func clipboardText(*testing.T, string) string {
 func selectedText() string {
 	out, _ := exec.Command("xclip", "-selection", "primary", "-out").Output()
 	return string(out)
+}
+
+// desktop is a stand-in for the service that tells apps how a desktop looks.
+type desktop struct {
+	bus  *dbus.Conn
+	look atomic.Uint32
+}
+
+const dark, light = 1, 2
+
+func (d *desktop) Read(namespace, key string) (dbus.Variant, *dbus.Error) {
+	if namespace != "org.freedesktop.appearance" || key != "color-scheme" {
+		return dbus.Variant{}, dbus.NewError("org.freedesktop.portal.Error.NotFound", nil)
+	}
+	return dbus.MakeVariant(dbus.MakeVariant(d.look.Load())), nil
+}
+
+func (d *desktop) set(t *testing.T, look uint32) {
+	d.look.Store(look)
+	if err := d.bus.Emit("/org/freedesktop/portal/desktop", "org.freedesktop.portal.Settings.SettingChanged",
+		"org.freedesktop.appearance", "color-scheme", dbus.MakeVariant(look)); err != nil {
+		t.Error(err)
+	}
+}
+
+// Neither GTK nor WebKit asks the desktop whether it is dark.
+func TestTheWindowFollowsTheDesktop(t *testing.T) {
+	skip := t.Skipf
+	if os.Getenv("CI") != "" {
+		skip = t.Fatalf
+	}
+	bus, err := dbus.ConnectSessionBus()
+	if err != nil {
+		skip("no session bus: %v", err)
+	}
+	defer bus.Close()
+	d := &desktop{bus: bus}
+	d.look.Store(dark)
+	if err := bus.Export(d, "/org/freedesktop/portal/desktop", "org.freedesktop.portal.Settings"); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := bus.RequestName("org.freedesktop.portal.Desktop", dbus.NameFlagDoNotQueue); err != nil || got != dbus.RequestNameReplyPrimaryOwner {
+		skip("this desktop has a service of its own: %v, %v", got, err)
+	}
+	said, quit := watch(t, "theme", "", func(name string) {
+		switch name {
+		case "look 1":
+			d.set(t, light)
+		case "look 2":
+			d.set(t, dark)
+		}
+	})
+	defer quit()
+	for name, want := range map[string]string{"look 1": "dark", "look 2": "light", "look 3": "dark"} {
+		if said[name] != want {
+			t.Errorf("%s: %q, want %q", name, said[name], want)
+		}
+	}
 }

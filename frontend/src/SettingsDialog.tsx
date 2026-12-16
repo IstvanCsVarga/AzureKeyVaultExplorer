@@ -23,19 +23,21 @@ export function SettingsDialog({ close }: { close: () => void }) {
       {problem && <Trouble problem={problem} />}
       <dl className="settings">
         <dt id="theme">Appearance</dt>
-        <dd role="radiogroup" aria-labelledby="theme" className="segments">
-          {["system", "light", "dark"].map((t) => (
-            <label key={t}>
-              <input type="radio" name="theme" checked={theme === t} onChange={() => save(service.SetTheme(t))} />
-              <span>{t === "system" ? "As the system" : t === "light" ? "Light" : "Dark"}</span>
-            </label>
-          ))}
+        <dd>
+          <div role="radiogroup" aria-labelledby="theme" className="segments">
+            {["system", "light", "dark"].map((t) => (
+              <label key={t}>
+                <input type="radio" name="theme" checked={theme === t} onChange={() => save(service.SetTheme(t))} />
+                <span>{t === "system" ? "As the system" : t === "light" ? "Light" : "Dark"}</span>
+              </label>
+            ))}
+          </div>
         </dd>
         <dt>
           <label htmlFor="clear">Clear a copied secret after</label>
         </dt>
         <dd>
-          <label className="select">
+          <span className="select">
             <select id="clear" value={clipboardSeconds} onChange={(e) => save(service.SetClipboardSeconds(Number(e.target.value)))}>
               {[...times, ...(times.includes(clipboardSeconds) ? [] : [clipboardSeconds])].map((s) => (
                 <option key={s} value={s}>
@@ -44,7 +46,7 @@ export function SettingsDialog({ close }: { close: () => void }) {
               ))}
             </select>
             <Icon.Chevron />
-          </label>
+          </span>
         </dd>
         <dt>Signed in as</dt>
         <dd>

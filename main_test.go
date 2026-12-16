@@ -28,7 +28,7 @@ func TestTheWindowStartsInItsOwnColour(t *testing.T) {
 		{"system", false, white}, {"system", true, black},
 		{"light", true, white}, {"dark", false, black},
 	} {
-		if got := windowOptions(tt.theme, tt.dark).BackgroundColour; got != tt.want {
+		if got := windowOptions(isDark(tt.theme, tt.dark)).BackgroundColour; got != tt.want {
 			t.Errorf("%s, system dark %v: got %v, want %v", tt.theme, tt.dark, got, tt.want)
 		}
 	}

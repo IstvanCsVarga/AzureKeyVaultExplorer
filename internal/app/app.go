@@ -43,6 +43,7 @@ type Options struct {
 	Store     *store.Store
 	Clipboard *clipboard.Clipboard
 	OpenURL   func(string) error // shows a web page in the user's browser
+	ShowTheme func()             // has what the system draws follow the theme in Store
 	// Confirm waits for the user's answer. Without it, the answer is always no.
 	Confirm func(Question) bool
 	// SavePath lets the user choose where to save a file with the given name.
@@ -175,7 +176,11 @@ func (s *Service) grant(wish int, session *auth.Session, account json.RawMessage
 	if wish != s.wishes {
 		return nil, nil
 	}
-	s.change(newConnection(session, s.o.HTTP))
+	c := newConnection(session, s.o.HTTP)
+	if s.conn != nil {
+		c.remember(s.conn)
+	}
+	s.change(c)
 	return s.conn, s.o.Store.Update(func(v *store.Settings) {
 		v.SignIn, v.TenantID, v.Account = string(session.Method), string(session.Tenant), account
 	})
@@ -198,6 +203,13 @@ func (s *Service) change(c *connection) {
 	s.conn = c
 	s.changes++
 	clear(s.asked)
+}
+
+// Stay gives up on any change that is still on its way, and returns what that
+// leaves.
+func (s *Service) Stay() State {
+	s.wish()
+	return s.state(nil)
 }
 
 // Start picks up the last session without asking the user anything.
@@ -340,7 +352,11 @@ func (s *Service) SetTheme(theme string) error {
 	if !slices.Contains(store.Themes, theme) {
 		return s.fail(nil, fmt.Errorf("there is no theme %q", theme))
 	}
-	return s.fail(nil, s.o.Store.Update(func(v *store.Settings) { v.Theme = theme }))
+	if err := s.o.Store.Update(func(v *store.Settings) { v.Theme = theme }); err != nil {
+		return s.fail(nil, err)
+	}
+	s.o.ShowTheme()
+	return nil
 }
 
 // SetClipboardSeconds sets how long a copied secret stays. 0 means forever.
@@ -461,6 +477,9 @@ func (s *Service) toClipboard(c *connection, this int64, text string) (int, erro
 	seconds := s.o.Store.Get().ClipboardSeconds
 	return seconds, s.o.Clipboard.Copy(text, time.Duration(seconds)*time.Second)
 }
+
+// OnClipboard tells whether what was copied last is still there.
+func (s *Service) OnClipboard() bool { return s.o.Clipboard.Holds() }
 
 // ClearClipboard removes a copied secret right away.
 func (s *Service) ClearClipboard() error { return s.fail(nil, s.o.Clipboard.Flush()) }
