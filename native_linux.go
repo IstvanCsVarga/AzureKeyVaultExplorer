@@ -132,7 +132,9 @@ func newBoard() board { return new(linux.Board) }
 func init() {
 	// Many distributions keep the memory of a program that has crashed. Here it
 	// can hold secrets, so they get none, of the web view's processes either.
-	_ = syscall.Setrlimit(syscall.RLIMIT_CORE, &syscall.Rlimit{})
+	// With 0 the kernel would not write it to a file, but still hand it to a
+	// program that does, such as Ubuntu's. It does neither with 1.
+	_ = syscall.Setrlimit(syscall.RLIMIT_CORE, &syscall.Rlimit{Cur: 1, Max: 1})
 	// What the title bar of a question says.
 	C.g_set_application_name(C.CString("Strongroom"))
 }
