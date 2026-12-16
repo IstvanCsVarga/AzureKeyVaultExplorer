@@ -218,8 +218,8 @@ jobs:
           $signature | Format-List Status, SignerCertificate
           if ($signature.Status -ne 'Valid' -or $signature.SignerCertificate.Subject -notmatch 'O=Microsoft Corporation,') { exit 1 }
         shell: pwsh
-      - name: Build the page
-        run: wails3 task page
+      - name: Build
+        run: wails3 build
       - name: Test
         run: go test ./...
       - name: Test the window
