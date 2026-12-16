@@ -1275,6 +1275,28 @@ form > .buttons p {
   margin-top: 8px;
 }
 
+/* High contrast on Windows takes away all colours and shadows, also those that
+   show what is chosen. */
+@media (forced-colors: active) {
+  [aria-selected="true"],
+  [aria-pressed="true"],
+  [aria-current="true"],
+  .segments input:checked + span {
+    forced-color-adjust: none;
+    background: SelectedItem !important;
+    color: SelectedItemText !important;
+  }
+  [aria-selected="true"] *,
+  [aria-pressed="true"] *,
+  [aria-current="true"] * {
+    background: none !important;
+    color: inherit !important;
+  }
+  .table:focus-visible:has([aria-selected="true"]) {
+    outline: 2px solid Highlight;
+  }
+}
+
 @media (prefers-reduced-motion: reduce) {
   *,
   *::before,
