@@ -93,6 +93,7 @@ type Problem struct {
 	Reason  azure.Reason `json:"reason"`
 	Message string       `json:"message"` // in Azure's words
 	Address string       `json:"address"` // for Firewall: the user's address as the vault sees it
+	Public  bool         `json:"public"`  // for Firewall: whether it can have a rule for Address
 	Tenant  string       `json:"tenant"`  // for WrongTenant: the one the vault is in
 	SignIn  string       `json:"signIn"`  // to solve it by signing in, pass this to Service.SignIn
 }
@@ -137,7 +138,7 @@ func (s *Service) explain(c *connection, err error, tenant auth.TenantID) *Probl
 		return &Problem{Reason: azure.OtherUser, Message: other.Error()}
 	}
 	p := azure.Explain(err)
-	return &Problem{Reason: p.Reason, Message: p.Message, Address: p.Address}
+	return &Problem{Reason: p.Reason, Message: p.Message, Address: p.Address, Public: p.Public}
 }
 
 func (s *Service) current() (*connection, error) {

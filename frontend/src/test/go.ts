@@ -20,7 +20,7 @@ let connection = 0;
 export const next = (s: State): State => ({ ...s, connection: ++connection });
 
 export const vault = (name: string, subscription: string): Vault => ({
-  id: name, name, subscription, subscriptionId: subscription, resourceGroup: `rg-${name}`, location: "westeurope", rbac: true,
+  id: name, name, subscription, subscriptionId: subscription, resourceGroup: `rg-${name}`, location: "westeurope",
 });
 
 const day = 24 * 60 * 60 * 1000;
@@ -33,7 +33,7 @@ export const item = (kind: Kind, name: string, more: Partial<Item> = {}): Item =
 
 /** trouble is how Go's errors arrive: as the cause of an Error. */
 export const trouble = (reason: Reason, more: Partial<Problem> = {}) => {
-  const p: Problem = { reason, message: `azure says ${reason}`, address: "", tenant: "", signIn: "", ...more };
+  const p: Problem = { reason, message: `azure says ${reason}`, address: "", public: false, tenant: "", signIn: "", ...more };
   return new Error(p.message, { cause: p });
 };
 
@@ -79,8 +79,8 @@ const company: Service = {
     subject: "CN=pay.contoso.example", issuer: "CN=Contoso CA", names: ["pay.contoso.example"], serial: "0a1b", thumbprint: "c0ffee",
     notBefore: days(-30), notAfter: days(25), contentType: "application/x-pkcs12", exportable: true, pem: "-----BEGIN CERTIFICATE-----\n",
   }),
-  SaveSecret: async (_, name, _value, p) => item(Kind.Secret, name, { ...p, version: "3".repeat(32), created: days(0), updated: days(0) }),
-  SaveProperties: async (_, name, version, _from, to) => item(Kind.Secret, name, { ...to, version, updated: days(0) }),
+  SaveSecret: async (_, name, _value, _from, p) => item(Kind.Secret, name, { ...p, version: "3".repeat(32), created: days(0), updated: days(0) }),
+  SaveProperties: async (vault, name, version, _from, to) => ({ ...contents[vault].find((i) => i.kind === Kind.Secret && i.name === name)!, ...to, version, updated: days(0) }),
   ExportKey: async (_, name) => ({ file: `${name}.pem`, seconds: 0 }),
   ExportCertificate: async (_, name, _version, withKey) => ({ file: name + (withKey ? ".pfx" : ".crt"), seconds: withKey ? 30 : 0 }),
   CopyPassword: async () => 30,

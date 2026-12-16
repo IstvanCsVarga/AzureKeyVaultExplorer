@@ -11,8 +11,9 @@ export type List = { items: Item[]; problem?: Problem; busy: boolean };
 
 /**
  * useList reads all pages of a vault's secrets, keys or certificates, and again
- * when again changes. The first time, every page shows up as soon as it arrives.
- * After that, the old list stays until the new one is complete.
+ * when again changes. Until there is a complete list, every page shows up as
+ * soon as it arrives. After that, the old list stays until the new one is
+ * complete. Nothing goes away before.
  */
 function useList(vault: string, kind: Kind, again: string) {
   const [list, setList] = useState<List>({ items: [], busy: true });
@@ -22,7 +23,11 @@ function useList(vault: string, kind: Kind, again: string) {
     const show = (l: List) => {
       if (stop.signal.aborted) return;
       if (!l.busy) whole.current = !l.problem;
-      setList((old) => (l.busy && (whole.current || old.items.length > l.items.length) ? { items: old.items, busy: true } : l));
+      const arrived = new Set(l.items.map((i) => i.name));
+      setList((old) => {
+        if (!l.busy) return l;
+        return { items: whole.current ? old.items : [...l.items, ...old.items.filter((i) => !arrived.has(i.name))], busy: true };
+      });
     };
     const read = async () => {
       let items: Item[] = [];

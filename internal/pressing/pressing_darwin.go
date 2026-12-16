@@ -12,7 +12,7 @@ package pressing
 #include <string.h>
 
 // press returns the text of the question, or NULL if there is none with such a button.
-static char *press(const char *label) {
+static char *press(const char *label, int how) {
 	__block char *found = NULL;
 	dispatch_sync(dispatch_get_main_queue(), ^{
 		for (NSWindow *window in NSApp.windows) {
@@ -27,9 +27,10 @@ static char *press(const char *label) {
 				if ([v isKindOfClass:NSTextField.class]) [text appendFormat:@"%@\n", ((NSTextField *)v).stringValue];
 				[views addObjectsFromArray:v.subviews];
 			}
-			if (!button) continue;
+			if (!button || (how == 1 && !button.enabled)) continue;
 			found = strdup(text.UTF8String);
-			[button performClick:nil];
+			if (how == 1) [button performClick:nil];
+			if (how == 2) [button sendAction:button.action to:button.target];
 			return;
 		}
 	});
@@ -98,6 +99,20 @@ static void key(const char *text, int code, bool command) {
 	});
 }
 
+// paste has the window read from a pasteboard of its own, as it does for the
+// Services menu. From there on it is the same as any paste.
+static bool paste(const char *text) {
+	__block bool done = false;
+	dispatch_sync(dispatch_get_main_queue(), ^{
+		NSPasteboard *own = [NSPasteboard pasteboardWithUniqueName];
+		[own setString:@(text) forType:NSPasteboardTypeString];
+		for (NSWindow *window in NSApp.windows) // which only knows this name for plain text
+			done = done || [[webView(window.contentView) validRequestorForSendType:nil returnType:@"NSStringPboardType"] readSelectionFromPasteboard:own];
+		dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 5 * NSEC_PER_SEC), dispatch_get_main_queue(), ^{ [own releaseGlobally]; });
+	});
+	return done;
+}
+
 // offers asks for the selected text as the Services menu does, but for a
 // pasteboard of its own. Then it lists what Writing Tools would do.
 static char *offers(void) {
@@ -147,10 +162,16 @@ func key(name string) error {
 	return nil
 }
 
-func press(label string) (string, bool) {
+func paste(text string) bool {
+	t := C.CString(text)
+	defer C.free(unsafe.Pointer(t))
+	return bool(C.paste(t))
+}
+
+func press(label string, how int) (string, bool) {
 	l := C.CString(label)
 	defer C.free(unsafe.Pointer(l))
-	return take(C.press(l))
+	return take(C.press(l, C.int(how)))
 }
 
 func pressReturn() bool { return bool(C.pressReturn()) }

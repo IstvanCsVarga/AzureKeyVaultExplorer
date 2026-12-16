@@ -64,7 +64,6 @@ type Vault struct {
 	SubscriptionID string `json:"subscriptionId"`
 	ResourceGroup  string `json:"resourceGroup"`
 	Location       string `json:"location"`
-	RBAC           bool   `json:"rbac"` // false means the vault uses access policies
 }
 
 // Taken from Microsoft's samples for Resource Graph. Only the SDK's fake and
@@ -72,7 +71,7 @@ type Vault struct {
 const vaultQuery = `resources
 | where type =~ 'microsoft.keyvault/vaults'
 | join kind=leftouter (resourcecontainers | where type =~ 'microsoft.resources/subscriptions' | project subscriptionId, subscription = name) on subscriptionId
-| project id, name, location, resourceGroup, subscriptionId, subscription, rbac = properties.enableRbacAuthorization
+| project id, name, location, resourceGroup, subscriptionId, subscription
 | order by id asc`
 
 // Vaults lists every vault in the tenant that the user can see, by name. Azure
@@ -94,19 +93,14 @@ func (c *Client) Vaults(ctx context.Context) ([]Vault, error) {
 		if err != nil {
 			return nil, err
 		}
-		var rows []struct {
-			Vault
-			RBAC any `json:"rbac"`
-		}
+		var rows []Vault
 		if err := json.Unmarshal(raw, &rows); err != nil {
 			return nil, fmt.Errorf("could not read the list of vaults: %w", err)
 		}
-		for _, r := range rows {
-			if _, err := vaultURL(r.Name); err != nil {
+		for _, v := range rows {
+			if _, err := vaultURL(v.Name); err != nil {
 				continue
 			}
-			v := r.Vault
-			v.RBAC = r.RBAC == true
 			v.Subscription = cmp.Or(v.Subscription, v.SubscriptionID)
 			vaults = append(vaults, v)
 		}

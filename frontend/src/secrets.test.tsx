@@ -497,7 +497,7 @@ test("text from a vault is never markup", async () => {
   const evil = `<img src=x onerror="document.title='owned'"><b>bold</b>`;
   contents["payments-prod"] = [item(Kind.Secret, "db-password", { contentType: evil, tags: { [evil]: evil } })];
   go.Reveal.mockResolvedValue(evil);
-  go.Vaults.mockResolvedValue([{ id: "1", name: "payments-prod", subscription: evil, subscriptionId: "1", resourceGroup: evil, location: evil, rbac: true }]);
+  go.Vaults.mockResolvedValue([{ id: "1", name: "payments-prod", subscription: evil, subscriptionId: "1", resourceGroup: evil, location: evil }]);
   const user = await open("payments-prod", "db-password");
   await user.click(await screen.findByRole("button", { name: "Show value" }));
   await waitFor(() => expect(screen.getAllByText(evil).length).toBeGreaterThanOrEqual(4));

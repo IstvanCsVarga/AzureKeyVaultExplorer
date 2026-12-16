@@ -270,7 +270,7 @@ func (a *Azure) graph(w http.ResponseWriter, r *http.Request) {
 		}
 		row := map[string]any{
 			"id": v.ID(), "name": v.Name, "location": v.Location, "resourceGroup": strings.ToLower(v.ResourceGroup),
-			"subscriptionId": v.SubscriptionID, "subscription": nil, "rbac": v.RBAC,
+			"subscriptionId": v.SubscriptionID, "subscription": nil,
 		}
 		if v.Subscription != "" {
 			row["subscription"] = v.Subscription

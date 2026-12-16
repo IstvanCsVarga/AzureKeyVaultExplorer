@@ -36,7 +36,7 @@ func key(name string) error {
 		return errors.New("the keyboard belongs to another program")
 	}
 	plain, control := strings.CutPrefix(name, "mod+")
-	code, ok := map[string]byte{"a": 'A', "b": 'B', "w": 'W', "BackSpace": w32.VK_BACK, "Tab": w32.VK_TAB}[plain]
+	code, ok := map[string]byte{"a": 'A', "b": 'B', "v": 'V', "w": 'W', "BackSpace": w32.VK_BACK, "Tab": w32.VK_TAB}[plain]
 	if !ok {
 		return fmt.Errorf("there is no key %q", name)
 	}
@@ -48,6 +48,10 @@ func key(name string) error {
 	w32.KeybdEvent(code, 0, 0, 0)
 	w32.KeybdEvent(code, 0, up, 0)
 	return nil
+}
+
+func paste(text string) bool {
+	return w32.SetClipboardText(text) == nil && key("mod+v") == nil
 }
 
 // dialog returns the app's open dialog and its title. Questions end like one.
@@ -65,9 +69,17 @@ func dialog(question bool) (w32.HWND, string) {
 	return seen, title
 }
 
-func press(label string) (string, bool) {
+func press(label string, how int) (string, bool) {
 	h, title := dialog(true)
-	if h == 0 {
+	if h == 0 || how == nothing {
+		return title, h != 0
+	}
+	works := how == force
+	w32.EnumChildWindows(h, func(child w32.HWND, _ w32.LPARAM) w32.LRESULT {
+		works = works || w32.GetWindowText(child) == label && w32.IsWindowEnabled(child)
+		return 1
+	})
+	if !works {
 		return "", false
 	}
 	button := uintptr(firstButton)

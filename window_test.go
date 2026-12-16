@@ -14,6 +14,7 @@ import (
 	"path"
 	"path/filepath"
 	"runtime"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -46,10 +47,10 @@ func TestMain(m *testing.M) {
 		os.Exit(m.Run())
 	}
 	page := fstest.MapFS{"index.html": {Data: []byte(`<!doctype html><head><meta name="target" content="` + target + `"></head><body>`)}}
-	if name == "user" || name == "changes" {
+	if name == "user" || name == "changes" || name == "paste" {
 		page = ownPage()
 	}
-	for _, file := range []string{"person.js", name + ".js"} {
+	for _, file := range []string{"person.js", "service.js", name + ".js"} {
 		b, _ := scripts.ReadFile("testdata/" + file)
 		page[file] = &fstest.MapFile{Data: b}
 	}
@@ -106,6 +107,12 @@ func (r reports) Open(name string) (fs.File, error) {
 		if text == "offers" {
 			text += ": " + pressing.Offers()
 		}
+		if quoted, ok := strings.CutPrefix(text, "paste "); ok {
+			text = "paste"
+			if copied, err := strconv.Unquote(quoted); err != nil || pressing.Paste(copied) != nil {
+				text += ": failed"
+			}
+		}
 		if key, ok := strings.CutPrefix(text, "key "); ok {
 			if err := pressing.Key(key); err != nil {
 				text += ": " + err.Error()
@@ -116,15 +123,19 @@ func (r reports) Open(name string) (fs.File, error) {
 	return r.MapFS.Open(name)
 }
 
-// press returns what the dialog has said.
+// press returns what the dialog has said. Its button for yes must not work at
+// once.
 func press(button string) string {
+	if button == "Return" {
+		return fmt.Sprint(pressing.Return())
+	}
 	var text string
+	var after time.Duration
 	var err error
-	switch button {
-	case "Return":
-		err = pressing.Return()
-	default:
-		text, err = pressing.Button(button)
+	if label, ok := strings.CutSuffix(button, " at once"); ok {
+		text, err = pressing.AtOnce(label)
+	} else if text, after, err = pressing.Button(button); button != "Cancel" && after < 800*time.Millisecond {
+		text = fmt.Sprintf("the button worked after %v: %s", after, text)
 	}
 	if err != nil {
 		return err.Error()
@@ -277,7 +288,7 @@ func TestChangesInTheWindow(t *testing.T) {
 	target := fmt.Sprintf("changes-%d", os.Getpid())
 	said, quit := watch(t, "changes", target, func(string) {})
 	for name, want := range map[string]string{
-		"broken": "", "goes to what is missing": "true", "pasted": "true", "hidden": "disc", "after no": "true",
+		"broken": "", "goes to what is missing": "true", "pasted": "true", "hidden": "password", "after no": "true",
 		"created": "smtp-login", "left in the page": "false", "shown": "true",
 	} {
 		if said[name] != want {
@@ -336,6 +347,9 @@ func TestNothingLeavesTheWindow(t *testing.T) {
 	}
 	if said["changed"] != "null" {
 		t.Errorf("a change that nobody has agreed to said %q, want nothing", said["changed"])
+	}
+	if !strings.HasPrefix(said["asked before Save at once"], "Save a new version") || said["too early"] != "null" {
+		t.Errorf("a yes before anybody can have read the question %q: %q, want to be asked again", said["asked before Save at once"], said["too early"])
 	}
 	if !strings.HasPrefix(said["asked before Create"], "Create new-one?") || !strings.Contains(said["refused"], `"no-role"`) {
 		t.Errorf("a change that the user has agreed to: asked %q, then said %q, want to hear what Azure says", said["asked before Create"], said["refused"])

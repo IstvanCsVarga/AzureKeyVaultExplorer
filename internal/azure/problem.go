@@ -28,6 +28,7 @@ const (
 	WrongTenant Reason = "wrong-tenant" // the vault belongs to another tenant
 	Unreachable Reason = "unreachable"  // offline, deleted, or only known to a private network
 	Intercepted Reason = "intercepted"  // something on the network answers instead of Azure
+	Unsure      Reason = "unsure"       // Azure did not say whether it has made a change, or all of it
 	NotFound    Reason = "not-found"
 	Exists      Reason = "exists"      // the name is taken
 	NotAllowed  Reason = "not-allowed" // the user may not change who can use the vault
@@ -43,6 +44,7 @@ type Problem struct {
 	Reason  Reason `json:"reason"`
 	Message string `json:"message"` // in Azure's words
 	Address string `json:"address"` // the user's address as the vault's firewall saw it
+	Public  bool   `json:"public"`  // whether the firewall can have a rule for Address
 }
 
 // finding is a problem that Strongroom notices by itself.
@@ -117,6 +119,7 @@ func explainResponse(refused *azcore.ResponseError) *Problem {
 	if m := clientAddress.FindStringSubmatch(p.Message); m != nil {
 		if a, err := netip.ParseAddr(m[1]); err == nil {
 			p.Address = a.String()
+			p.Public = CheckAddress(p.Address) == nil
 		}
 	}
 	switch inner := body.Error.Inner.Code; {

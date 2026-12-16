@@ -6,10 +6,13 @@ import { Details } from "./Details";
 import { enter, shortcut, useKeys, useSearch, useWhen } from "./hooks";
 import * as Icon from "./icons";
 import { id, kinds, plural, sorted, together, useItems, type Order } from "./items";
-import { SecretDialog } from "./SecretDialog";
+import { SecretDialog, type Writing } from "./SecretDialog";
 import { typed } from "./Sidebar";
 import { Table, type TableHandle } from "./Table";
 import { capital, help, Trouble } from "./Trouble";
+
+/** listed names kinds at the start of a sentence. */
+const listed = (these: Kind[]) => capital(these.map((k) => plural[k].toLowerCase()).join(" and "));
 
 const pause = 10_000; // between two looks at whether a vault lets the user in by now
 const patience = 600_000; // which is what Azure says that new roles can take
@@ -31,8 +34,10 @@ export function VaultView({ name, vault, active, visits }: Props) {
   const [caseSensitive, setCaseSensitive] = useState(false);
   const [order, setOrder] = useState<Order>({ by: "name", down: false });
   const [selected, select] = useState("");
-  const [creating, setCreating] = useState(false);
+  const [writing, write] = useState<Writing | null>(null);
   const [saved, setSaved] = useState<Item>();
+  const [made, setMade] = useState(""); // the last version that the user has added
+  const [kept, keep] = useState<string[]>([]); // what they have changed since the last search, which may not find it any more
   const search = useRef<HTMLInputElement>(null);
   const reload = useRef<HTMLButtonElement>(null);
   const table = useRef<TableHandle>(null);
@@ -40,26 +45,38 @@ export function VaultView({ name, vault, active, visits }: Props) {
   const everything = useMemo(() => together(lists), [lists[Kind.Secret], lists[Kind.Key], lists[Kind.Certificate]]);
   const { found, problem, settled } = useSearch(query, () => service.FindItems(name, query, { regex, caseSensitive }), [regex, caseSensitive, everything]);
   const shown = useMemo(
-    () => sorted(everything.filter((i) => (!kind || i.kind === kind) && (!found || found.has(id(i)))), order),
-    [everything, kind, found, order],
+    () => sorted(everything.filter((i) => (!kind || i.kind === kind) && (!found || found.has(id(i)) || kept.includes(id(i)))), order),
+    [everything, kind, found, order, kept],
   );
   const item = shown.find((i) => id(i) === selected);
 
+  // What the user has just changed about the vault takes Azure a while. The
+  // vault can open in parts, because each role starts to work by itself.
+  const [allowed, setAllowed] = useState<{ reason: Reason; until: number } | null>(null);
+  const late = (k: Kind) => {
+    const { problem, busy, items } = lists[k];
+    return !!allowed && Date.now() < allowed.until && (problem ? problem.reason === allowed.reason : busy && !items.length);
+  };
+  const waiting = kinds.some(late);
+  const reading = kinds.some((k) => lists[k].busy);
+  const [opened, setOpened] = useState(false);
+  useEffect(() => {
+    if (!allowed || reading) return;
+    setOpened(!waiting && !kinds.some((k) => lists[k].problem));
+    if (!waiting) return;
+    const timer = setTimeout(refresh, pause);
+    return () => clearTimeout(timer);
+  }, [allowed, waiting, reading]);
+
   const wanted = kind ? [kind] : kinds;
   const busy = wanted.some((k) => lists[k].busy);
-  const broken = wanted.filter((k) => lists[k].problem);
+  const missing = wanted.filter(late);
+  const shut = missing.length === wanted.length;
+  const broken = wanted.filter((k) => lists[k].problem && !late(k));
   const reasons = new Set(broken.map((k) => lists[k].problem!.reason));
   // Nothing to show, for one reason: say that instead of an empty table.
   const refused = broken.length === wanted.length && reasons.size === 1 && !wanted.some((k) => lists[k].items.length) && lists[broken[0]].problem;
 
-  // What the user has just changed about the vault takes Azure a while.
-  const [allowed, setAllowed] = useState<{ reason: Reason; until: number } | null>(null);
-  const waiting = allowed && Date.now() < allowed.until && (refused ? refused.reason === allowed.reason : busy && !wanted.some((k) => lists[k].items.length)) ? allowed.reason : null;
-  useEffect(() => {
-    if (!waiting || busy) return;
-    const timer = setTimeout(refresh, pause);
-    return () => clearTimeout(timer);
-  }, [waiting, busy]);
   const [allowing, setAllowing] = useState(false);
   const allow = (label: string, reason: Reason, change: (vault: string) => CancellablePromise<boolean>) => ({
     label: allowing ? "Asking Azure…" : label,
@@ -78,16 +95,16 @@ export function VaultView({ name, vault, active, visits }: Props) {
       });
     },
   });
-  // Only a vault that Azure lists can be changed, and firewalls only know IPv4.
+  // Only a vault that Azure lists can be changed.
   const fix = !vault
     ? undefined
     : refused && refused.reason === Reason.NoRole
       ? allow("Give yourself access", Reason.NoRole, service.GrantAccess)
-      : refused && refused.reason === Reason.Firewall && /^[\d.]+$/.test(refused.address)
+      : refused && refused.reason === Reason.Firewall && refused.public
         ? allow("Let this address through", Reason.Firewall, service.AllowAddress)
         : undefined;
 
-  const nothing = (waiting || !!refused) && !kind; // also nothing to search in
+  const nothing = (shut || !!refused) && !kind; // also nothing to search in
   useEffect(() => {
     if (active) (nothing ? reload : search).current?.focus();
   }, [active, visits]);
@@ -95,25 +112,27 @@ export function VaultView({ name, vault, active, visits }: Props) {
   const type = (text: string) => {
     setQuery(text);
     select("");
+    keep([]);
   };
   // These are about the search, so the user can go on typing afterwards.
   const toggle = (set: (on: (was: boolean) => boolean) => void) => () => {
     set((was) => !was);
+    keep([]);
     search.current?.focus();
   };
   const clear = () => {
     setQuery("");
     search.current?.focus();
   };
-  const create = () => nothing || setCreating(true);
-  const save = (secret?: Item, older?: boolean) => {
+  const create = () => nothing || write({});
+  const save = (secret?: Item) => {
+    const { item, edit, older } = writing!;
     setSaved(secret);
     changed(older ? undefined : secret);
-  };
-  const created = (secret?: Item) => {
-    save(secret);
-    if (!secret) return;
-    // Nothing that the user was looking for before may hide it.
+    if (item) keep([...kept, id(item)]);
+    if (secret && item && !edit) setMade(secret.version);
+    if (!secret || item) return;
+    // Nothing that the user was looking for before may hide a new secret.
     setQuery("");
     if (kind !== Kind.Secret) setKind(Kind.$zero);
     select(id(secret));
@@ -167,11 +186,12 @@ export function VaultView({ name, vault, active, visits }: Props) {
         <div className="segments" role="group" aria-label="Kind">
           {[Kind.$zero, ...kinds].map((k) => {
             const count = everything.filter((i) => !k || i.kind === k).length;
-            const more = (k ? [k] : kinds).some((k) => lists[k].busy);
+            const more = (k ? [k] : kinds).some((k) => lists[k].busy || late(k));
+            const failed = k && lists[k].problem && !late(k);
             return (
               <button key={k} aria-pressed={kind === k} onClick={() => setKind(k)}>
-                {plural[k]} {!(k && lists[k].problem) && <small>{`${count || !more ? count.toLocaleString("en") : ""}${more ? "…" : ""}`}</small>}
-                {k && lists[k].problem && <Icon.Warning />}
+                {plural[k]} {!failed && <small>{`${count || !more ? count.toLocaleString("en") : ""}${more ? "…" : ""}`}</small>}
+                {failed && <Icon.Warning />}
               </button>
             );
           })}
@@ -188,15 +208,21 @@ export function VaultView({ name, vault, active, visits }: Props) {
         </label>
       </div>
       <div role="status" aria-atomic="false">
-        {waiting && <p className="unseen">Waiting for Azure to let you in</p>}
+        {shut && <p className="unseen">Waiting for Azure to let you in</p>}
+        {opened && <p className="unseen">{name} is open now</p>}
         {saved && (
           <p key={saved.updated} className="unseen">
             {saved.name} was saved
           </p>
         )}
         {problem ? <p className="partly">{capital(problem.message)}</p> : found && settled && <p className="unseen">{shown.length || "Nothing"} found</p>}
+        {missing.length > 0 && !shut && (
+          <p className="partly">
+            <Icon.Warning />
+            <span>{listed(missing)} are still missing. They come by themselves, as soon as Azure lets you see them.</span>
+          </p>
+        )}
         {!refused &&
-          !waiting &&
           [...reasons].map((reason) => {
             const these = broken.filter((k) => lists[k].problem!.reason === reason);
             const some = these.some((k) => lists[k].items.length);
@@ -204,18 +230,18 @@ export function VaultView({ name, vault, active, visits }: Props) {
               <p key={reason} className="partly">
                 <Icon.Warning />
                 <span>
-                  {capital(these.map((k) => plural[k].toLowerCase()).join(" and "))} are {some ? "incomplete" : "missing"}. {help(lists[these[0]].problem!, name, app).title}.
+                  {listed(these)} are {some ? "incomplete" : "missing"}. {help(lists[these[0]].problem!, name, app).title}.
                 </span>
                 <button onClick={some ? refresh : () => setKind(these[0])}>{some ? "Try again" : "Details"}</button>
               </p>
             );
           })}
       </div>
-      {waiting ? (
+      {shut ? (
         <div className="refused">
           <h2>Waiting for Azure to let you in</h2>
           <p>
-            {waiting === Reason.Firewall
+            {allowed!.reason === Reason.Firewall
               ? "The firewall has its new rule. It can take a few minutes until it works."
               : "You have the roles now. It can take up to ten minutes until they work."}{" "}
             The vault opens here by itself.
@@ -242,17 +268,19 @@ export function VaultView({ name, vault, active, visits }: Props) {
                 <button onClick={clear}>Clear search</button>
               </div>
             ) : (
-              !broken.length && (
+              !broken.length &&
+              !missing.length && (
                 <div className="empty">
                   <h2>{kind ? `No ${plural[kind].toLowerCase()} in this vault` : "This vault is empty"}</h2>
                 </div>
               )
             )}
           </Table>
-          {active && item && <Details key={selected} vault={name} item={item} again={again} changed={save} close={() => select("")} />}
+          {active && item && <Details key={selected} vault={name} item={item} again={again} made={made} write={write} close={() => select("")} />}
         </div>
       )}
-      {active && creating && <SecretDialog vault={name} saved={created} close={() => setCreating(false)} />}
+      {/* Not a part of the details, which can go away while the user types. */}
+      {active && writing && <SecretDialog vault={name} {...writing} saved={save} close={() => write(null)} />}
     </section>
   );
 }

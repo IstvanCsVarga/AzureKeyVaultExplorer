@@ -5,9 +5,11 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"slices"
 	"time"
 
 	"github.com/Azure/azure-sdk-for-go/sdk/azcore"
+	"github.com/Azure/azure-sdk-for-go/sdk/azcore/policy"
 	"github.com/Azure/azure-sdk-for-go/sdk/security/keyvault/azsecrets"
 )
 
@@ -40,11 +42,34 @@ func (c *Client) CreateSecret(ctx context.Context, vault, name, value string, p 
 			return Item{}, &finding{Exists, fmt.Sprintf("%s already has a secret named %s", vault, name)}
 		}
 	}
-	return c.SetSecret(ctx, vault, name, value, p)
+	return c.set(ctx, vault, name, value, p, tags(nil, nil, p.Tags))
 }
 
-// SetSecret adds a version, which becomes the current one.
-func (c *Client) SetSecret(ctx context.Context, vault, name, value string, p Properties) (Item, error) {
+// AddVersion adds a version, which becomes the current one. It gets what to
+// says, except where that is what the user saw in the version before, which is
+// from: a content type or a tag that they have not touched is taken over as it
+// is now, because others may have changed it meanwhile.
+func (c *Client) AddVersion(ctx context.Context, vault, name, value string, from, to Properties) (Item, error) {
+	now, err := c.Versions(ctx, vault, Secret, name)
+	if err != nil {
+		return Item{}, err
+	}
+	if len(now) == 0 {
+		return Item{}, gone(vault, name)
+	}
+	p := to
+	if from.ContentType == to.ContentType {
+		p.ContentType = now[0].ContentType
+	}
+	return c.set(ctx, vault, name, value, p, tags(now[0].Tags, from.Tags, to.Tags))
+}
+
+func gone(vault, name string) error {
+	return &finding{NotFound, name + " is not in " + vault + " any more"}
+}
+
+// set adds a version, and the secret if there is none with that name.
+func (c *Client) set(ctx context.Context, vault, name, value string, p Properties, tags map[string]*string) (Item, error) {
 	v, err := c.open(vault)
 	if err != nil {
 		return Item{}, err
@@ -52,12 +77,12 @@ func (c *Client) SetSecret(ctx context.Context, vault, name, value string, p Pro
 	if err := CheckItem(name, ""); err != nil {
 		return Item{}, err
 	}
-	made, err := v.secrets.SetSecret(ctx, name, azsecrets.SetSecretParameters{
-		Value: &value, ContentType: &p.ContentType, Tags: tags(p.Tags),
+	made, err := v.secrets.SetSecret(once(ctx), name, azsecrets.SetSecretParameters{
+		Value: &value, ContentType: &p.ContentType, Tags: tags,
 		SecretAttributes: &azsecrets.SecretAttributes{Enabled: &p.Enabled, Expires: p.Expires, NotBefore: p.NotBefore},
 	}, nil)
 	if err != nil {
-		return Item{}, hideAnswer(err)
+		return Item{}, unsure(err)
 	}
 	return changed(made.Secret), nil
 }
@@ -87,11 +112,19 @@ func (c *Client) UpdateSecret(ctx context.Context, vault, name, version string, 
 		send.ContentType = &to.ContentType
 	}
 	if !maps.Equal(from.Tags, to.Tags) {
-		send.Tags = tags(to.Tags)
+		now, err := c.Versions(ctx, vault, Secret, name)
+		if err != nil {
+			return Item{}, err
+		}
+		i := slices.IndexFunc(now, func(i Item) bool { return i.Version == version })
+		if i < 0 {
+			return Item{}, gone(vault, name)
+		}
+		send.Tags = tags(now[i].Tags, from.Tags, to.Tags)
 	}
-	got, err := v.secrets.UpdateSecretProperties(ctx, name, version, send, nil)
+	got, err := v.secrets.UpdateSecretProperties(once(ctx), name, version, send, nil)
 	if err != nil {
-		return Item{}, err // neither the question nor the answer has the value
+		return Item{}, unsure(err)
 	}
 	i := changed(got.Secret)
 	if azcore.IsNullValue(a.Expires) && i.Expires != nil || azcore.IsNullValue(a.NotBefore) && i.NotBefore != nil {
@@ -112,13 +145,41 @@ func changedDate(from, to *time.Time) *time.Time {
 	return to
 }
 
-// tags is never nil, because Azure replaces all tags or none.
-func tags(from map[string]string) map[string]*string {
-	to := map[string]*string{}
-	for k, v := range from {
-		to[k] = &v
+// tags changes what differs between from and to in the tags that are there now.
+// It is never nil, because Azure replaces all tags or none.
+func tags(now, from, to map[string]string) map[string]*string {
+	all := map[string]*string{}
+	for name, value := range now {
+		_, saw := from[name]
+		if _, wanted := to[name]; wanted || !saw {
+			all[name] = &value
+		}
 	}
-	return to
+	for name, value := range to {
+		if was, saw := from[name]; !saw || was != value {
+			all[name] = &value
+		}
+	}
+	return all
+}
+
+// once keeps the SDK from sending a change again if Azure is busy or does not
+// answer. That could save a secret twice, or undo what others have changed
+// while it waited.
+func once(ctx context.Context) context.Context {
+	return policy.WithRetryOptions(ctx, policy.RetryOptions{MaxRetries: -1})
+}
+
+// unsure is for the error of a request that was to change something. Unless
+// Azure has said no, it may have made the change. Azure's answer can hold a
+// secret then, so the error does not quote it.
+func unsure(err error) error {
+	p := Explain(err)
+	var answer *azcore.ResponseError
+	if p != nil && (p.Reason == Unreachable || errors.As(err, &answer) && answer.StatusCode/100 != 4) {
+		return &finding{Unsure, p.Message}
+	}
+	return err
 }
 
 // changed leaves out the value, which Azure sends back with a new version.

@@ -5,7 +5,7 @@ import { AppContext } from "./context";
 import { away, ends, moment, validity } from "./format";
 import { shortcut, useKeys, useLoad, visible } from "./hooks";
 import * as Icon from "./icons";
-import { SecretDialog } from "./SecretDialog";
+import type { Writing } from "./SecretDialog";
 import { typed } from "./Sidebar";
 import { Trouble } from "./Trouble";
 
@@ -15,31 +15,30 @@ type Props = {
   vault: string;
   item: Item;
   again: string; // what was loaded is out of date when this changes
-  /** changed is told what Azure has saved, if that is known, and whether that is an older version. */
-  changed: (secret?: Item, older?: boolean) => void;
+  made: string; // the last version that the user has added to something
+  write: (w: Writing) => void;
   close: () => void;
 };
 
 /** Details is the panel about one item. Its value is hidden, and gone with it. */
-export function Details({ vault, item, again, changed, close }: Props) {
+export function Details({ vault, item, again, made, write, close }: Props) {
   const app = useContext(AppContext);
   const versions = useLoad("versions", () => service.Versions(vault, item.kind, item.name), { again, wait: pause });
   const [chosen, choose] = useState<Item | null>(null); // a version, or null for the current one
+  useEffect(() => choose(null), [made]);
   const all = versions.value ?? [];
   // The vault's list and that of the versions come at different times. Whichever
-  // has heard of the latest change knows the current version.
-  const current = all[0] && !(Date.parse(item.updated!) > Date.parse(all[0].updated!)) ? all[0] : item;
+  // has heard of the latest change knows the current version, and that may be one
+  // which the other does not have yet.
+  const newer = (what: "created" | "updated") => Date.parse(item[what]!) > Date.parse(all[0]?.[what]!);
+  const behind = newer("created");
+  const current = all[0] && !behind && !newer("updated") ? all[0] : item;
   const shown = chosen ? (all.find((v) => v.version === chosen.version) ?? chosen) : current;
   const version = chosen?.version ?? "";
-  const older = !!chosen && version !== all[0]?.version;
+  const older = !!chosen && (all[0] ? behind || version !== all[0].version : Date.parse(chosen.created!) < Date.parse(item.created!));
   const limit = validity(shown);
   // Azure itself looks after the secrets that belong to certificates.
   const own = item.kind === Kind.Secret && !item.managed;
-  const [dialog, setDialog] = useState<"edit" | "version" | null>(null);
-  const saved = (secret?: Item) => {
-    if (secret && dialog === "version") choose(null);
-    changed(secret, dialog === "edit" && older);
-  };
 
   return (
     <section className="details" aria-label={item.name}>
@@ -65,7 +64,10 @@ export function Details({ vault, item, again, changed, close }: Props) {
       {own && (
         <div className="titled">
           <h3>Properties</h3>
-          {shown.version && <button onClick={() => setDialog("edit")}>Edit</button>}
+          {/* Azure wants to know which version, and that is not known at once. */}
+          <button aria-disabled={!shown.version} onClick={() => shown.version && write({ item: shown, edit: true, older })}>
+            Edit
+          </button>
         </div>
       )}
       <dl>
@@ -94,21 +96,23 @@ export function Details({ vault, item, again, changed, close }: Props) {
         <>
           <div className="titled">
             <h3 id="versions">Versions</h3>
-            {own && <button onClick={() => setDialog("version")}>New version</button>}
+            {own && <button onClick={() => write({ item: current })}>New version</button>}
           </div>
           {all.length > 0 && (
             <div className="versions" role="group" aria-labelledby="versions">
-              {all.map((v, i) => (
-                <button key={v.version} aria-pressed={chosen ? version === v.version : i === 0} onClick={() => choose(v)} title={v.version}>
-                  <span>{moment(v.created)}</span>
-                  <small>{[i === 0 ? "Current" : away(v.created), !v.enabled && "disabled"].filter(Boolean).join(", ")}</small>
-                </button>
-              ))}
+              {all.map((v, i) => {
+                const newest = i === 0 && !behind;
+                return (
+                  <button key={v.version} aria-pressed={chosen ? version === v.version : newest} onClick={() => choose(v)} title={v.version}>
+                    <span>{moment(v.created)}</span>
+                    <small>{[newest ? "Current" : away(v.created), !v.enabled && "disabled"].filter(Boolean).join(", ")}</small>
+                  </button>
+                );
+              })}
             </div>
           )}
         </>
       )}
-      {dialog && <SecretDialog vault={vault} item={dialog === "edit" ? shown : current} edit={dialog === "edit"} older={dialog === "edit" && older} saved={saved} close={() => setDialog(null)} />}
     </section>
   );
 }
@@ -326,7 +330,7 @@ function Files({ vault, files }: { vault: string; files: { label: string; save: 
       <div role="status">
         {done && (
           <p>
-            Saved as <bdi>{done.file}</bdi>. {done.password && "Its password has been copied. Put that somewhere safe now, because Strongroom does not keep it."}
+            Saved as <bdi>{done.file}</bdi>.{done.password && " Its password has been copied. Put that somewhere safe before you close these details: without it, nobody can open the file."}
           </p>
         )}
       </div>

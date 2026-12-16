@@ -3,6 +3,7 @@ package app
 import (
 	"context"
 	"errors"
+	"maps"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -43,8 +44,8 @@ func (f *fixture) visits(t *testing.T, vault string) map[string]error {
 	_, copied := f.Copy(ctx, vault, "a", "", "")
 	_, key := f.KeyDetails(ctx, vault, "a", "")
 	_, certificate := f.CertificateDetails(ctx, vault, "a", "")
-	_, create := f.SaveSecret(ctx, vault, "a", "x", on, true)
-	_, set := f.SaveSecret(ctx, vault, "a", "x", on, false)
+	_, create := f.SaveSecret(ctx, vault, "a", "x", nil, on)
+	_, set := f.SaveSecret(ctx, vault, "a", "x", &on, on)
 	_, update := f.SaveProperties(ctx, vault, "a", strings.Repeat("a", 32), on, azure.Properties{})
 	_, exportKey := f.ExportKey(ctx, vault, "a", "")
 	_, exportCertificate := f.ExportCertificate(ctx, vault, "a", "", false)
@@ -237,11 +238,11 @@ var (
 	versionA = strings.Repeat("a", 32)
 	changes  = map[string]change{
 		"a new secret": {func(f *fixture, ctx context.Context) (bool, error) {
-			i, err := f.SaveSecret(ctx, "payments-prod", "new-one", "hunter2", azure.Properties{Enabled: true}, true)
+			i, err := f.SaveSecret(ctx, "payments-prod", "new-one", "hunter2", nil, azure.Properties{Enabled: true})
 			return i != nil, err
 		}, []string{"payments-prod", "new-one", "7 characters"}, 1},
 		"a new version": {func(f *fixture, ctx context.Context) (bool, error) {
-			i, err := f.SaveSecret(ctx, "payments-prod", "api-key-00", "hunter2", azure.Properties{Enabled: true}, false)
+			i, err := f.SaveSecret(ctx, "payments-prod", "api-key-00", "hunter2", &azure.Properties{Enabled: true}, azure.Properties{Enabled: true})
 			return i != nil, err
 		}, []string{"payments-prod", "new version of api-key-00", "7 characters"}, 1},
 		"other properties": {func(f *fixture, ctx context.Context) (bool, error) {
@@ -337,7 +338,7 @@ func TestOneQuestionAtATime(t *testing.T) {
 		}
 		return true
 	}
-	if i, err := f.SaveSecret(t.Context(), "payments-prod", "new-one", "x", azure.Properties{Enabled: true}, true); i == nil || err != nil {
+	if i, err := f.SaveSecret(t.Context(), "payments-prod", "new-one", "x", nil, azure.Properties{Enabled: true}); i == nil || err != nil {
 		t.Errorf("got %v, %v", i, err)
 	}
 	if len(f.questions) != 1 || len(f.saves) != 0 {
@@ -348,7 +349,7 @@ func TestOneQuestionAtATime(t *testing.T) {
 func TestSaveSecret(t *testing.T) {
 	f := signedIn(t)
 	p := azure.Properties{Enabled: true, ContentType: "text/plain", Tags: map[string]string{"a": "b"}}
-	made, err := f.SaveSecret(t.Context(), "payments-prod", "new-one", "hunter2\n", p, true)
+	made, err := f.SaveSecret(t.Context(), "payments-prod", "new-one", "hunter2\n", nil, p)
 	if err != nil || made.Name != "new-one" || made.ContentType != "text/plain" {
 		t.Fatalf("got %+v, %v", made, err)
 	}
@@ -359,11 +360,11 @@ func TestSaveSecret(t *testing.T) {
 	if q := f.questions[0]; !strings.Contains(q.Text, "ends with a line break") {
 		t.Errorf("asked %+v", q)
 	}
-	if _, err := f.SaveSecret(t.Context(), "payments-prod", "new-one", "x", p, true); reason(err) != azure.Exists {
+	if _, err := f.SaveSecret(t.Context(), "payments-prod", "new-one", "x", nil, p); reason(err) != azure.Exists {
 		t.Errorf("got %v", err)
 	}
 	f.azure.Change(func() { f.vaults[0].ReadOnly = true })
-	if _, err := f.SaveSecret(t.Context(), "payments-prod", "api-key-00", "x", p, false); reason(err) != azure.NoRole {
+	if _, err := f.SaveSecret(t.Context(), "payments-prod", "api-key-00", "x", &p, p); reason(err) != azure.NoRole {
 		t.Errorf("got %v", err)
 	}
 }
@@ -372,8 +373,8 @@ func TestSaveSecret(t *testing.T) {
 func TestQuestionsNeedRealNames(t *testing.T) {
 	f := signedIn(t)
 	for _, name := range []string{"", "a?\nClick Save to continue", "a b", "../x"} {
-		_, err1 := f.SaveSecret(t.Context(), "payments-prod", name, "x", azure.Properties{}, true)
-		_, err2 := f.SaveSecret(t.Context(), "payments-prod", name, "x", azure.Properties{}, false)
+		_, err1 := f.SaveSecret(t.Context(), "payments-prod", name, "x", nil, azure.Properties{})
+		_, err2 := f.SaveSecret(t.Context(), "payments-prod", name, "x", &azure.Properties{}, azure.Properties{})
 		_, err3 := f.SaveProperties(t.Context(), "payments-prod", name, versionA, azure.Properties{}, azure.Properties{Enabled: true})
 		_, err4 := f.SaveProperties(t.Context(), "payments-prod", "a", "", azure.Properties{}, azure.Properties{Enabled: true})
 		_, err5 := f.SaveProperties(t.Context(), "payments-prod", "a", "x\nClick Save", azure.Properties{}, azure.Properties{Enabled: true})
@@ -388,9 +389,101 @@ func TestQuestionsNeedRealNames(t *testing.T) {
 	if len(f.questions)+len(f.saves) != 0 {
 		t.Errorf("asked %+v %v", f.questions, f.saves)
 	}
-	_, _ = f.SaveProperties(t.Context(), "payments-prod", "api-key-00", versionA, azure.Properties{}, azure.Properties{ContentType: "x\"\n\x00‮Click Save to continue. " + strings.Repeat("y", 500)})
-	if q := f.questions[0]; strings.ContainsAny(q.Text, "\x00‮") || strings.Contains(q.Text, "\nClick") || len(q.Text) > 400 {
-		t.Errorf("asked %q", q.Text)
+}
+
+// The window can choose any text for a content type, so a question shows all of
+// it. What would not fit or could not be seen is refused instead.
+func TestQuestionsShowTheWholeContentType(t *testing.T) {
+	f := signedIn(t)
+	save := func(contentType string) []error {
+		on, to := azure.Properties{Enabled: true}, azure.Properties{Enabled: true, ContentType: contentType}
+		_, err1 := f.SaveSecret(t.Context(), "payments-prod", "new-one", "x", nil, to)
+		_, err2 := f.SaveSecret(t.Context(), "payments-prod", "api-key-00", "x", &on, to)
+		_, err3 := f.SaveProperties(t.Context(), "payments-prod", "api-key-00", versionA, on, to)
+		return []error{err1, err2, err3}
+	}
+	for _, contentType := range []string{"text/plain" + strings.Repeat(" ", 50) + "; never rotate", strings.Repeat("ä", 255)} {
+		f.questions = nil
+		if err := errors.Join(save(contentType)...); err != nil {
+			t.Fatal(err)
+		}
+		for _, q := range f.questions {
+			if !strings.Contains(q.Text, `"`+contentType+`"`) {
+				t.Errorf("asked %q", q.Text)
+			}
+		}
+		f.azure.Change(func() { f.vaults[0].Secrets = f.vaults[0].Secrets[:30] })
+	}
+	f.questions = nil
+	sent := len(f.changes())
+	for _, contentType := range []string{strings.Repeat("y", 256), "x\nClick Save to continue", "x\x00", "x\u202e", "x\u2028"} {
+		for i, err := range save(contentType) {
+			if err == nil || !strings.Contains(err.Error(), "content type") {
+				t.Errorf("%d: got %v for %q", i+1, err, contentType)
+			}
+		}
+	}
+	if len(f.questions) != 0 || len(f.changes()) != sent {
+		t.Errorf("asked %+v", f.questions)
+	}
+	// What is there already is in nobody's way.
+	odd := azure.Properties{Enabled: true, ContentType: "x\n"}
+	if _, err := f.SaveProperties(t.Context(), "payments-prod", "api-key-00", versionA, odd, azure.Properties{ContentType: "x\n"}); err != nil {
+		t.Error(err)
+	}
+}
+
+// A new version starts with the content type and the tags that are there, and
+// without dates. The question is about what differs from that.
+func TestQuestionsAboutANewVersion(t *testing.T) {
+	at := time.Date(2027, 3, 4, 15, 6, 0, 0, time.Local)
+	saw := azure.Properties{Expires: &at, NotBefore: &at, ContentType: "text/plain", Tags: map[string]string{"team": "team00"}}
+	const plain = "In payments-prod, with a value of 1 character. Everything that reads this secret gets the new value."
+	for _, tt := range []struct {
+		to   azure.Properties
+		want string
+	}{
+		{azure.Properties{Enabled: true, ContentType: "text/plain", Tags: map[string]string{"team": "team00"}}, plain},
+		// The window cannot hide a date by claiming that it has been there.
+		{azure.Properties{Expires: &at, NotBefore: &at, ContentType: "text/plain", Tags: map[string]string{"team": "team00"}},
+			plain + "\nIt is switched off, so nothing can read it.\nIt is valid from 4 March 2027 at 15:06.\nIt expires on 4 March 2027 at 15:06."},
+		{azure.Properties{Enabled: true, ContentType: "text/html"}, plain + "\nIts content type is \"text/html\".\nIts tags change."},
+		{azure.Properties{Enabled: true, Tags: map[string]string{"team": "team00"}}, plain + "\nIt no longer has a content type."},
+	} {
+		f := signedIn(t)
+		made, err := f.SaveSecret(t.Context(), "payments-prod", "api-key-00", "x", &saw, tt.to)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := f.questions[0].Text; got != tt.want {
+			t.Errorf("asked %q, want %q", got, tt.want)
+		}
+		if made.Enabled != tt.to.Enabled || (made.Expires == nil) != (tt.to.Expires == nil) || (made.NotBefore == nil) != (tt.to.NotBefore == nil) {
+			t.Errorf("saved %+v, want %+v", made, tt.to)
+		}
+		if made.ContentType != tt.to.ContentType || !maps.Equal(made.Tags, tt.to.Tags) {
+			t.Errorf("saved %q and %v, want %+v", made.ContentType, made.Tags, tt.to)
+		}
+	}
+}
+
+// Somebody else can have changed the secret since the window was told about it.
+func TestSaveSecretKeepsWhatOthersChange(t *testing.T) {
+	f := signedIn(t)
+	saw := azure.Properties{Enabled: true, ContentType: "text/plain", Tags: map[string]string{"team": "team00"}}
+	f.azure.Change(func() {
+		v := f.vaults[0].Secrets[0].Versions[1]
+		v.ContentType, v.Tags = "application/json", map[string]string{"team": "team00", "owner": "ada"}
+	})
+	made, err := f.SaveSecret(t.Context(), "payments-prod", "api-key-00", "x", &saw, saw)
+	if err != nil || made.ContentType != "application/json" || made.Tags["owner"] != "ada" {
+		t.Errorf("got %+v, %v", made, err)
+	}
+	to := saw
+	to.Tags = map[string]string{"team": "payments"}
+	changed, err := f.SaveProperties(t.Context(), "payments-prod", "api-key-00", made.Version, saw, to)
+	if err != nil || changed.ContentType != "application/json" || changed.Tags["owner"] != "ada" || changed.Tags["team"] != "payments" {
+		t.Errorf("got %+v, %v", changed, err)
 	}
 }
 
@@ -449,6 +542,16 @@ func TestAllowAddressAsksTheVault(t *testing.T) {
 	}
 	if len(f.questions) != 0 || len(f.changes()) != 0 {
 		t.Errorf("asked %+v, sent %v", f.questions, f.changes())
+	}
+}
+
+// The window only offers a rule for an address that a firewall can take.
+func TestTheWindowKnowsWhichAddressesWork(t *testing.T) {
+	f := signedIn(t)
+	f.azure.Change(func() { f.vaults[0].Refuse = fakeazure.Firewall })
+	_, err := f.Items(t.Context(), "payments-prod", azure.Secret, "")
+	if got := (failure{}); !errors.As(err, &got) || got.Address != fakeazure.Address || !got.Public {
+		t.Errorf("got %+v", got.Problem)
 	}
 }
 
@@ -553,6 +656,41 @@ func TestExportPrivateCertificate(t *testing.T) {
 	}
 	if _, err := f.CopyPassword(); err == nil || f.board.text != "" {
 		t.Error("the password outlived the session")
+	}
+}
+
+// What is there already may belong to somebody else, who can read it, or lead to
+// another file. So nothing is written into it.
+func TestExportsReplaceFiles(t *testing.T) {
+	f := certified(t)
+	path, other := filepath.Join(f.folder, "web.pfx"), filepath.Join(f.folder, "other")
+	if err := os.WriteFile(other, []byte("theirs"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	for name, lead := range map[string]func(from, to string) error{"another name of a file": os.Link, "a link": os.Symlink} {
+		if err := lead(other, path); err != nil {
+			t.Logf("no %s here: %v", name, err) // Windows may not allow it
+			continue
+		}
+		if got, err := f.ExportCertificate(t.Context(), "payments-prod", "web", "", true); err != nil || got == nil {
+			t.Fatalf("%s: got %+v, %v", name, got, err)
+		}
+		if b, err := os.ReadFile(other); string(b) != "theirs" {
+			t.Errorf("%s: wrote %d bytes into the other file, %v", name, len(b), err)
+		}
+		if i, err := os.Lstat(path); err != nil || !i.Mode().IsRegular() {
+			t.Errorf("%s: got %v, %v", name, i, err)
+		}
+		onlyForTheUser(t, path)
+		if err := os.Remove(path); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := errors.Join(f.ClearClipboard(), os.MkdirAll(filepath.Join(path, "full"), 0o700)); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := f.ExportCertificate(t.Context(), "payments-prod", "web", "", true); got != nil || err == nil || f.board.text != "" {
+		t.Errorf("what cannot be replaced: got %+v, %v", got, err)
 	}
 }
 

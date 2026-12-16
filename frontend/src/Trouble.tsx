@@ -19,7 +19,7 @@ export function help(p: Problem, vault: string, app: App, saving = false): Help 
         };
       return {
         title: "You don't have access to this",
-        text: "The vault uses Azure roles, and none of yours allows this. Ask someone who manages it for the role Key Vault Secrets User, or Key Vault Reader if you only need the names.",
+        text: "The vault uses Azure roles, and none of yours allows this. Ask someone who manages it for the role Key Vault Secrets User, or Key Vault Reader if you only need the names. A new role can take ten minutes to work.",
       };
     case Reason.NoPolicy:
       if (saving)
@@ -51,12 +51,14 @@ export function help(p: Problem, vault: string, app: App, saving = false): Help 
         action: p.signIn ? signIn("Sign in there") : undefined,
       };
     }
+    case Reason.Unsure:
+      return {
+        title: "It is not clear whether that worked",
+        text: saving
+          ? "The secret may have been saved. Cancel to see what the vault has now, or try again."
+          : "Azure may have made the change, or a part of it. You can safely try again.",
+      };
     case Reason.Unreachable:
-      if (saving)
-        return {
-          title: "Azure did not answer",
-          text: "The secret may have been saved all the same. Cancel to see what the vault has now, or try again.",
-        };
       return {
         title: vault ? `No answer from ${vault}` : "No answer from Azure",
         text: vault
@@ -124,11 +126,15 @@ export function Trouble({ problem, vault = "", saving, fix, retry }: TroubleProp
         {(action || retry) && (
           <div className="buttons">
             {action && (
-              <button className="primary" onClick={action.run}>
+              <button type="button" className="primary" onClick={action.run}>
                 {action.label}
               </button>
             )}
-            {retry && <button onClick={retry}>Try again</button>}
+            {retry && (
+              <button type="button" onClick={retry}>
+                Try again
+              </button>
+            )}
           </div>
         )}
         {problem.message && !text.includes(capital(problem.message)) && (

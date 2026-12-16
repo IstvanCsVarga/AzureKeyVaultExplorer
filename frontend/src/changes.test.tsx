@@ -28,6 +28,14 @@ const create = async (user: ReturnType<typeof start>, value = "hunter2") => {
   await user.paste(value);
 };
 
+/** editable returns the button for editing once the version is known. */
+const editable = async () => {
+  const button = await screen.findByRole("button", { name: "Edit" });
+  await waitFor(() => expect(button.getAttribute("aria-disabled")).toBe("false"));
+  return button;
+};
+const edit = async (user: ReturnType<typeof start>) => user.click(await editable());
+
 test("a new secret is saved as it was typed, and opened", async () => {
   const user = await open("payments-prod");
   await waitFor(() => expect(rows()).toHaveLength(5));
@@ -48,8 +56,8 @@ test("a new secret is saved as it was typed, and opened", async () => {
   go.Items.mockImplementation(never);
   await user.click(box().getByRole("button", { name: "Create" }));
   expect(go.SaveSecret).toHaveBeenCalledExactlyOnceWith(
-    "payments-prod", "smtp-login", " line 1\nline 2",
-    { ...plain, expires: new Date("2027-01-31T09:30").toISOString(), contentType: "text/plain", tags: { owner: "payments" } }, true,
+    "payments-prod", "smtp-login", " line 1\nline 2", null,
+    { ...plain, expires: new Date("2027-01-31T09:30").toISOString(), contentType: "text/plain", tags: { owner: "payments" } },
   );
   await closed();
   expect(screen.getByText("smtp-login was saved").closest("[role=status]")).toBeTruthy();
@@ -116,69 +124,132 @@ test("a new secret is in view, however long the list is", async () => {
   }
 });
 
-// Systems keep what is typed there from other programs, and keyboards do not
-// learn it. But it has no line breaks, which keys and certificates need.
-test("a secret is typed into a password field, as long as it is one line", async () => {
+// Azure gives out a few at a time, in its own order.
+test("a new secret stays there while the rest of a large vault is on its way", async () => {
+  contents["payments-prod"] = ["m1", "m2", "m3"].map((name) => item(Kind.Secret, name));
+  const waiting: (() => void)[] = [];
+  go.Items.mockImplementation(async (name, kind, next) => {
+    if (kind !== Kind.Secret) return { items: [], next: "" };
+    await new Promise<void>((resolve) => waiting.push(resolve));
+    const at = Number(next);
+    return { items: contents[name].slice(at, at + 1), next: at + 1 < contents[name].length ? String(at + 1) : "" };
+  });
+  const arrive = () => act(async () => waiting.pop()!());
+  const user = await open("payments-prod");
+  await waitFor(() => expect(waiting).toHaveLength(1));
+  await arrive();
+  await arrive();
+  expect(rows()).toEqual(["m1", "m2"]);
+  await create(user);
+  contents["payments-prod"] = ["m2", "m3", "smtp-login"].map((name) => item(Kind.Secret, name)); // m1 was deleted
+  await user.click(box().getByRole("button", { name: "Create" }));
+  await closed();
+  for (const want of [["m1", "m2", "smtp-login"], ["m1", "m2", "smtp-login"], ["m1", "m2", "m3", "smtp-login"], ["m2", "m3", "smtp-login"]]) {
+    expect(rows()).toEqual(want);
+    expect(screen.getByRole("region", { name: "smtp-login" })).toBeTruthy();
+    if (want[0] === "m1") await arrive();
+  }
+});
+
+const value = () => box().getByLabelText("Value") as HTMLInputElement;
+const flip = (user: ReturnType<typeof start>) => user.click(box().getByRole("button", { name: "Show the value" }));
+
+// Systems keep what is in there from other programs, also from those that read
+// the screen to people, and keyboards do not learn it. But it cannot hold line
+// breaks, which keys and certificates need.
+test("a hidden secret is in a password field, also if it has line breaks", async () => {
   const user = await open("payments-prod");
   await create(user, "hunter2");
-  const value = () => box().getByLabelText("Value") as HTMLInputElement;
   expect(value().type).toBe("password");
-  await user.click(box().getByRole("button", { name: "Show the value" }));
+  await flip(user);
   expect(value().type).toBe("text");
-  await user.click(box().getByRole("button", { name: "Show the value" }));
+  await flip(user);
   await user.type(value(), "{Enter}"); // which is no part of a password
   expect(go.SaveSecret.mock.lastCall![2]).toBe("hunter2");
 
   await create(user, "hunter2");
   value().setSelectionRange(1, 6);
   await user.paste("1\r\n2\n");
-  expect(text("Value")).toBe("h1\n2\n2");
-  expect(value().type).toBe("textarea");
+  expect(value().type).toBe("password");
+  expect(value().value).toHaveLength(6); // a dot for every character
+  expect(box().getByText("6 characters in 3 lines.")).toBeTruthy(); // the dots don't tell
   expect(document.activeElement).toBe(value());
   expect(value().selectionStart).toBe(5); // after what was pasted
-  await user.keyboard("{Backspace}");
-  expect(text("Value")).toBe("h1\n22");
+  await user.keyboard("{Backspace}"); // a line break
+  await flip(user);
+  expect(value().type).toBe("textarea");
+  expect(value().value).toBe("h1\n22");
+  value().focus();
+  value().setSelectionRange(4, 4);
   await user.keyboard("{Backspace}{Backspace}"); // no line break is left
   expect(document.activeElement).toBe(value());
-  expect(text("Value")).toBe("h12");
+  expect(value().value).toBe("h12");
   await user.paste("{\n}");
+  await flip(user);
+  expect(value().type).toBe("password");
   await user.click(box().getByRole("button", { name: "Create" }));
   expect(go.SaveSecret.mock.lastCall![2]).toBe("h1{\n}2");
 
-  // The browser must not paste it once more, into the larger field.
+  // The browser must not insert it once more.
   await create(user, "");
-  const clipboardData = (text: string) => ({ clipboardData: { getData: () => text } });
-  expect(fireEvent.paste(value(), clipboardData("one line"))).toBe(true);
-  expect(fireEvent.paste(value(), clipboardData("two\nlines"))).toBe(false);
+  expect(insert("one line")).toBe(true);
+  expect(insert(null, "insertLineBreak")).toBe(true);
+  expect(insert("two\nlines")).toBe(false);
+  await flip(user);
+  expect(value().value).toBe("two\nlines");
+  value().setSelectionRange(0, 3);
+  expect(insert("1\r\n2")).toBe(true); // a larger field can do that by itself
+  expect(value().value).toBe("two\nlines");
 });
 
-test.each(["hunter2", "hunter\n2"])("a typed secret is hidden, and the browser never copies it", async (typed) => {
+/** insert returns whether the browser may do that itself. */
+const insert = (data: string | null, inputType = "insertFromPaste") => fireEvent(value(), new InputEvent("beforeinput", { data, inputType, bubbles: true, cancelable: true }));
+
+// On Linux the middle button inserts what is selected somewhere. The browser
+// tells about that as if it was pasted, and gives what is on the clipboard.
+test.each(["insertFromPaste", "insertFromDrop"])("what gets into the field is what the browser is about to insert: %s", async (how) => {
+  const user = await open("payments-prod");
+  await create(user, "");
+  expect(fireEvent.paste(value(), { clipboardData: { getData: () => "Dear Bob,\nthis is private" } })).toBe(true);
+  expect(value().value).toBe("");
+  expect(insert("-----BEGIN KEY-----\r\nabc\rdef\n", how)).toBe(false);
+  await user.click(box().getByRole("button", { name: "Create" }));
+  expect(go.SaveSecret.mock.lastCall![2]).toBe("-----BEGIN KEY-----\nabc\ndef\n");
+});
+
+test.each(["hunter2", "hunter\n2"])("a typed secret is hidden, and the browser never copies it: %j", async (typed) => {
   const user = await open("payments-prod");
   await create(user, typed);
-  const value = box().getByLabelText("Value") as HTMLInputElement;
-  const show = box().getByRole("button", { name: "Show the value" });
-  const hidden = () => (value.type === "password" || value.dataset.hidden === "true") && show.getAttribute("aria-pressed") === "false";
+  const hidden = () => value().type === "password" && box().getByRole("button", { name: "Show the value" }).getAttribute("aria-pressed") === "false";
+  const refuses = () => {
+    expect(fireEvent.copy(value())).toBe(false);
+    expect(fireEvent.cut(value())).toBe(false);
+    expect(fireEvent.contextMenu(value())).toBe(false); // macOS would offer to search the web for it
+  };
   expect(hidden()).toBe(true);
-  await user.click(show);
+  refuses();
+  await flip(user);
   expect(hidden()).toBe(false);
-  expect(fireEvent.copy(value)).toBe(false);
-  expect(fireEvent.cut(value)).toBe(false);
-  expect(fireEvent.contextMenu(value)).toBe(false); // macOS would offer to search the web for it
+  refuses();
   expect(go.Copy).not.toHaveBeenCalled();
 
   // It stays as long as somebody types.
   await later(29_000);
-  await user.type(value, "!");
+  await user.type(value(), "!");
+  value().setSelectionRange(2, 4);
   await later(29_000);
   expect(hidden()).toBe(false);
   await later(1_100);
   expect(hidden()).toBe(true);
-  await user.click(show);
+  // Nobody loses their place.
+  expect(document.activeElement).toBe(value());
+  expect([value().selectionStart, value().selectionEnd]).toEqual([2, 4]);
+  await flip(user);
+  expect(value().value).toBe(`${typed}!`);
+  expect(document.activeElement).not.toBe(value()); // they may be about to press that button again
   vi.spyOn(document, "hidden", "get").mockReturnValue(true);
   act(() => void document.dispatchEvent(new Event("visibilitychange")));
   expect(hidden()).toBe(true);
-  expect(text("Value")).toBe(`${typed}!`);
-  expect(value.isConnected).toBe(true); // it is still the same field, and nobody loses their place in it
   vi.restoreAllMocks();
 });
 
@@ -196,7 +267,9 @@ test("what cannot be saved is not sent to Azure", async () => {
   await user.clear(box().getByLabelText("Name"));
   await user.type(box().getByLabelText("Name"), "smtp-login");
   await user.click(box().getByLabelText("Value"));
-  await user.paste("é".repeat(12_800)); // two bytes each
+  await user.paste("\n" + "é".repeat(12_800)); // two bytes each
+  expect(await tries()).toEqual(["Value"]);
+  await flip(user); // which is another field
   expect(await tries()).toEqual(["Value"]);
   await user.type(box().getByLabelText("Value"), "{Backspace}");
   await user.click(box().getByRole("checkbox", { name: "Expires" }));
@@ -212,13 +285,13 @@ test("what cannot be saved is not sent to Azure", async () => {
   expect(go.SaveSecret).not.toHaveBeenCalled();
   await user.type(box().getByLabelText("Name of tag 2"), "2");
   await user.click(box().getByRole("button", { name: "Create" }));
-  expect(go.SaveSecret.mock.calls[0][3].tags).toEqual({ owner: "payments", owner2: "" });
+  expect(go.SaveSecret.mock.calls[0][4].tags).toEqual({ owner: "payments", owner2: "" });
 });
 
 test("spaces and line breaks at the ends of a new value are pointed out, and go if the user says so", async () => {
   const user = await open("payments-prod");
   await create(user, "\thunter2\n");
-  const hint = box().getByText(/begins with a space and ends with a line break/);
+  const hint = box().getByText(/^9 characters. The value begins with a space and ends with a line break/);
   expect(box().getByLabelText("Value").getAttribute("aria-describedby")).toBe(hint.id);
   await user.click(box().getByRole("button", { name: "Remove" }));
   expect(text("Value")).toBe("hunter2");
@@ -245,7 +318,9 @@ test("a refused change says what it takes", async () => {
     [Reason.NoPolicy, /permission Set/],
     [Reason.Exists, /another name/],
     // Nobody knows how far it got.
-    [Reason.Unreachable, /may have been saved/],
+    [Reason.Unsure, /may have been saved/],
+    // That was before anything could be saved.
+    [Reason.Unreachable, /^No answer from payments-prod/],
   ] as const) {
     go.SaveSecret.mockRejectedValueOnce(trouble(reason));
     await user.click(box().getByRole("button", { name: "Create" }));
@@ -255,6 +330,31 @@ test("a refused change says what it takes", async () => {
   go.SaveSecret.mockImplementation(never);
   await user.click(box().getByRole("button", { name: "Create" }));
   expect(box().queryByRole("alert")).toBeNull(); // that was about the last try
+});
+
+// The dialog can be longer than the window. Who has pressed the button at its
+// end would not notice a message at its start.
+test("a refused change says so next to the button, and in view", async () => {
+  const seen: Element[] = [];
+  const scroll = vi.spyOn(Element.prototype, "scrollIntoView").mockImplementation(function (this: Element) {
+    seen.push(this);
+  });
+  const user = await open("payments-prod");
+  await create(user);
+  for (let i = 0; i < 2; i++) {
+    seen.length = 0;
+    go.SaveSecret.mockRejectedValueOnce(trouble(Reason.NoRole));
+    await user.click(box().getByRole("button", { name: "Create" }));
+    const alert = await box().findByRole("alert");
+    expect(seen).toHaveLength(1);
+    expect(seen[0].contains(alert)).toBe(true);
+    expect(scroll).toHaveBeenLastCalledWith({ block: "nearest" });
+    const after = (a: Element, b: Element) => !!(a.compareDocumentPosition(b) & Node.DOCUMENT_POSITION_FOLLOWING);
+    expect([after(box().getByRole("button", { name: "Add a tag" }), alert), after(alert, box().getByRole("button", { name: "Cancel" }))]).toEqual([true, true]);
+    await user.type(box().getByLabelText("Content type"), "x");
+    expect(seen).toHaveLength(1); // nobody is pulled away from what they are doing
+  }
+  scroll.mockRestore();
 });
 
 test("giving up while it is being saved", async () => {
@@ -273,16 +373,37 @@ test("giving up while it is being saved", async () => {
   expect(screen.queryByRole("alert")).toBeNull();
 });
 
+test("nothing can be changed while it is being saved", async () => {
+  let answer!: (secret: null) => void;
+  go.SaveSecret.mockImplementation(() => new Promise((resolve) => (answer = resolve)));
+  const user = await open("payments-prod");
+  await create(user);
+  await user.keyboard("{Enter}");
+  expect(document.activeElement).toBe(box().getByRole("button", { name: "Create" })); // the keyboard does not get lost
+  for (const label of ["Name", "Value", "Content type"]) await user.type(box().getByLabelText(label), "-and-the-rest");
+  await user.click(box().getByRole("checkbox", { name: "Enabled" }));
+  await user.click(box().getByRole("button", { name: "Add a tag" }));
+  expect([text("Name"), text("Value"), text("Content type")]).toEqual(["smtp-login", "hunter2", ""]);
+  expect(box().getByRole<HTMLInputElement>("checkbox", { name: "Enabled" }).checked).toBe(true);
+  expect(box().queryByPlaceholderText("Name")).toBeNull();
+  await act(async () => answer(null)); // the user has said no
+  await user.type(value(), "!");
+  expect(text("Value")).toBe("hunter2!");
+});
+
 // Nobody knows what has become of it, so the window has to look.
 test("a save without an answer has the vault read again", async () => {
-  go.SaveSecret.mockRejectedValue(trouble(Reason.Unreachable));
+  go.SaveSecret.mockRejectedValue(trouble(Reason.Unsure));
   const user = await open("payments-prod");
+  const search = screen.getByRole<HTMLInputElement>("searchbox", { name: "Find in payments-prod" });
+  await user.type(search, "sign");
   await create(user);
   await user.click(box().getByRole("button", { name: "Create" }));
   await box().findByRole("alert");
   const read = go.Items.mock.calls.length;
   await user.click(box().getByRole("button", { name: "Cancel" }));
   await waitFor(() => expect(go.Items.mock.calls.length).toBeGreaterThan(read));
+  expect(search.value).toBe("sign");
 });
 
 test("having to sign in again does not lose what was typed", async () => {
@@ -293,9 +414,29 @@ test("having to sign in again does not lose what was typed", async () => {
   await user.click(await box().findByRole("button", { name: "Sign in" }));
   expect(go.SignIn).toHaveBeenCalledOnce();
   await waitFor(() => expect(box().queryByRole("alert")).toBeNull()); // that is solved
+  expect(go.SaveSecret).toHaveBeenCalledOnce(); // and nothing more was asked for
   expect(text("Value")).toBe("hunter2");
   await user.click(box().getByRole("button", { name: "Create" }));
   await closed();
+});
+
+// Signing in again has the vault read again, and that can go wrong as well.
+test.each([
+  ["cannot be read", () => go.Items.mockRejectedValue(trouble(Reason.Throttled))],
+  ["does not have the secret any more", () => void contents["payments-prod"].splice(0, 1)],
+])("what was typed is not lost if the vault %s by then", async (_, change) => {
+  go.SaveSecret.mockRejectedValueOnce(trouble(Reason.SignIn, { signIn: "again" }));
+  const user = await open("payments-prod", "db-password");
+  await user.click(await screen.findByRole("button", { name: "New version" }));
+  await user.type(value(), "hunter3");
+  await user.click(box().getByRole("button", { name: "Save" }));
+  change();
+  await user.click(await box().findByRole("button", { name: "Sign in" }));
+  await waitFor(() => expect(screen.queryByRole("region", { name: "db-password" })).toBeNull());
+  expect(value().value).toBe("hunter3");
+  await user.click(box().getByRole("button", { name: "Save" }));
+  await closed();
+  expect(go.SaveSecret.mock.lastCall!.slice(0, 3)).toEqual(["payments-prod", "db-password", "hunter3"]);
 });
 
 test("new secrets have a shortcut, where there is something to add to", async () => {
@@ -329,7 +470,9 @@ test("a new version takes over what describes the secret, but not its dates", as
   await user.type(box().getByLabelText("Value"), "hunter3");
   go.Items.mockImplementation(never);
   await user.click(box().getByRole("button", { name: "Save" }));
-  expect(go.SaveSecret).toHaveBeenCalledExactlyOnceWith("payments-prod", "db-password", "hunter3", { ...plain, contentType: "text/plain", tags: { owner: "payments" } }, false);
+  // Others may change the rest meanwhile, so Go has to know what is the user's doing.
+  const saw = { enabled: false, expires: newest.expires, notBefore: newest.notBefore, contentType: "text/plain", tags: { owner: "payments" } };
+  expect(go.SaveSecret).toHaveBeenCalledExactlyOnceWith("payments-prod", "db-password", "hunter3", saw, { ...plain, contentType: "text/plain", tags: { owner: "payments" } });
   await closed();
   // The older version that was open makes way for it.
   expect(screen.getByText("https://payments-prod.vault.azure.net/secrets/db-password")).toBeTruthy();
@@ -367,7 +510,7 @@ test("editing sends what was there and what is to be there", async () => {
   const was = { enabled: true, expires: "2026-09-01T10:20:33Z", notBefore: "2026-01-02T03:04:05Z", contentType: "text/plain", tags: { owner: "payments", team: "a" } };
   contents["payments-prod"][0] = item(Kind.Secret, "db-password", was);
   const user = await open("payments-prod", "db-password");
-  await user.click(await screen.findByRole("button", { name: "Edit" }));
+  await edit(user);
   expect(screen.getByRole("dialog", { name: "Edit db-password" })).toBeTruthy();
   expect(box().queryByLabelText("Value")).toBeNull();
   expect(text("Expires, date and time")).toBe(local(was.expires));
@@ -399,10 +542,10 @@ test.each([
   ["9999-12-31T23:59:59Z", "1970-01-01T00:00:00Z"],
   ["9999-12-31T00:00:00Z", "1970-01-01T23:59:59Z"],
 ])("dates that no field can show are kept, and in nobody's way: %s", async (expires, notBefore) => {
-  const was = { enabled: true, expires, notBefore, contentType: "", tags: {} };
+  const was = { enabled: false, expires, notBefore, contentType: "", tags: {} };
   contents["payments-prod"][0] = item(Kind.Secret, "db-password", was);
   const user = await open("payments-prod", "db-password");
-  await user.click(await screen.findByRole("button", { name: "Edit" }));
+  await edit(user);
   await user.type(box().getByLabelText("Content type"), "text/html");
   await user.click(box().getByRole("button", { name: "Save" }));
   expect(go.SaveProperties).toHaveBeenCalledExactlyOnceWith("payments-prod", "db-password", current, was, { ...was, contentType: "text/html" });
@@ -410,7 +553,7 @@ test.each([
 
 test("what others change meanwhile is not undone", async () => {
   const user = await open("payments-prod", "db-password");
-  await screen.findByRole("button", { name: "Edit" });
+  await editable();
   let arrive!: () => void;
   const late = new Promise<void>((resolve) => (arrive = resolve));
   go.Versions.mockImplementation(async (_, kind, name) => {
@@ -428,6 +571,106 @@ test("what others change meanwhile is not undone", async () => {
   expect([version, from.contentType, to.contentType]).toEqual([current, "", ""]);
 });
 
+// People work their way down what a search has found. Azure finds by tags and
+// content types as well, which is what they change.
+test("a search does not hide what was just saved", async () => {
+  const tagged = (name: string) => item(Kind.Secret, name, { contentType: "text/plain", tags: { team: "payments" } });
+  contents["payments-prod"] = [tagged("a"), tagged("b"), tagged("c"), item(Kind.Secret, "d")];
+  go.FindItems.mockImplementation(async (name, query) =>
+    contents[name].filter((i) => [i.name, i.contentType, ...Object.entries(i.tags ?? {}).flat()].some((text) => text!.includes(query))).map((i) => `${i.kind}/${i.name}`),
+  );
+  const change = (name: string, to: object) => {
+    const at = contents["payments-prod"].findIndex((i) => i.name === name);
+    return (contents["payments-prod"][at] = { ...contents["payments-prod"][at], ...to, updated: days(0) });
+  };
+  go.SaveProperties.mockImplementation(async (_, name, version, _from, to) => ({ ...change(name, to), version }));
+  const user = await open("payments-prod");
+  await user.type(screen.getByRole("searchbox", { name: "Find in payments-prod" }), "payments");
+  await waitFor(() => expect(rows()).toEqual(["a", "b", "c"]));
+  const untag = async (name: string) => {
+    await user.click(screen.getByRole("row", { name: new RegExp(`^${name}\\b`) }));
+    await edit(user);
+    await user.click(box().getByRole("button", { name: "Remove tag team" }));
+    await user.click(box().getByRole("button", { name: "Save" }));
+  };
+  await untag("a");
+  await closed();
+  await later(1000);
+  expect(rows()).toEqual(["a", "b", "c"]);
+  expect(screen.getByRole("region", { name: "a" })).toBeTruthy();
+  // Azure can have saved it without saying so.
+  go.SaveProperties.mockImplementation(async (_, name, _version, _from, to) => {
+    change(name, to);
+    throw trouble(Reason.Unsure);
+  });
+  await untag("b");
+  await box().findByRole("alert");
+  await user.click(box().getByRole("button", { name: "Cancel" }));
+  await later(1000);
+  expect(screen.getByRole("region", { name: "b" })).toBeTruthy();
+  expect(rows()).toEqual(["a", "b", "c"]);
+  // That lasts until the next search.
+  await user.type(screen.getByRole("searchbox", { name: "Find in payments-prod" }), "{Backspace}");
+  await waitFor(() => expect(rows()).toEqual(["c"]));
+  await untag("c");
+  await user.click(box().getByRole("button", { name: "Cancel" }));
+  await later(1000);
+  expect(rows()).toEqual(["c"]);
+  await user.click(screen.getByRole("button", { name: "Match case" }));
+  expect(await screen.findByText("No match")).toBeTruthy();
+});
+
+// Lists of versions come later than what has just been saved.
+test("the version before a new one is not taken for the current one", async () => {
+  const user = await open("payments-prod", "db-password");
+  expect((await screen.findByTitle(current)).textContent).toMatch(/Current/);
+  let arrive!: () => void;
+  const late = new Promise<void>((resolve) => (arrive = resolve));
+  go.Versions.mockImplementation(async (_, kind, name) => {
+    await late;
+    return [item(kind, name, { version: "3".repeat(32), created: days(0), updated: days(0) }), item(kind, name, { version: current }), item(kind, name, { version: older, created: days(-400) })];
+  });
+  go.SaveSecret.mockImplementation(async (vault, name, _value, _from, to) => {
+    contents[vault][0] = item(Kind.Secret, name, { ...to, created: days(0), updated: days(0) });
+    return { ...contents[vault][0], version: "3".repeat(32) };
+  });
+  await user.click(screen.getByRole("button", { name: "New version" }));
+  await user.type(value(), "hunter3");
+  await user.click(box().getByRole("button", { name: "Save" }));
+  await closed();
+  await later(1000);
+  const before = screen.getByTitle(current);
+  expect(before.textContent).not.toMatch(/Current/);
+  expect(before.getAttribute("aria-pressed")).toBe("false");
+  await user.click(before);
+  await user.click(screen.getByRole("button", { name: "Copy value" }));
+  expect(go.Copy).toHaveBeenCalledExactlyOnceWith("payments-prod", "db-password", current, "");
+  await waitFor(() => expect(bar()).toMatch(/only an older version/));
+  await user.click(screen.getByRole("button", { name: "Edit" }));
+  expect(box().getByText(/older version/)).toBeTruthy();
+  await user.click(box().getByRole("button", { name: "Cancel" }));
+  await act(async () => arrive());
+  expect((await screen.findByTitle("3".repeat(32))).textContent).toMatch(/Current/);
+  expect(screen.getByTitle(current).getAttribute("aria-pressed")).toBe("true"); // the user is still looking at that one
+});
+
+test.each([
+  ["the current version", current, false],
+  ["an older version", older, true],
+])("%s stays what it is if Azure does not tell about the others any more", async (_, version, isOlder) => {
+  const user = await open("payments-prod", "db-password");
+  await user.click(await screen.findByTitle(version));
+  go.Versions.mockRejectedValue(trouble(Reason.Unreachable));
+  await user.keyboard("{F5}");
+  await screen.findByRole("alert");
+  expect(screen.queryByTitle(version)).toBeNull();
+  await user.click(screen.getByRole("button", { name: "Copy value" }));
+  await waitFor(() => expect(bar()).not.toBe(""));
+  expect(/only an older version/.test(bar()!)).toBe(isOlder);
+  await user.click(screen.getByRole("button", { name: "Edit" }));
+  expect(!!box().queryByText(/older version/)).toBe(isOlder);
+});
+
 test("editing an older version leaves the current one alone", async () => {
   const user = await open("payments-prod", "db-password");
   await user.click(await screen.findByTitle(older));
@@ -438,6 +681,7 @@ test("editing an older version leaves the current one alone", async () => {
   await user.click(box().getByRole("button", { name: "Save" }));
   expect(go.SaveProperties.mock.lastCall![2]).toBe(older);
   await closed();
+  expect(screen.getByTitle(older).getAttribute("aria-pressed")).toBe("true");
   expect(screen.getByText("db-password was saved")).toBeTruthy();
   expect(within(screen.getByRole("row", { name: /^db-password/ })).queryByText("Disabled")).toBeNull();
 });
@@ -445,10 +689,34 @@ test("editing an older version leaves the current one alone", async () => {
 // Azure changes versions, and the list of a vault does not name them.
 test("nothing can be edited before its version is known", async () => {
   go.Versions.mockRejectedValue(trouble(Reason.NoRole));
-  await open("payments-prod", "db-password");
+  const user = await open("payments-prod", "db-password");
   await screen.findByRole("alert");
-  expect(screen.queryByRole("button", { name: "Edit" })).toBeNull();
+  const button = screen.getByRole("button", { name: "Edit" });
+  expect(button.getAttribute("aria-disabled")).toBe("true");
+  await user.click(button);
+  expect(screen.queryByRole("dialog")).toBeNull();
   expect(screen.getByRole("button", { name: "New version" })).toBeTruthy();
+});
+
+// The browser gives the keyboard back to the button, if that is still there.
+test("the button for editing stays where it is after a change", async () => {
+  const user = await open("payments-prod", "db-password");
+  const button = await editable();
+  await user.click(button);
+  await user.type(box().getByLabelText("Content type"), "text/plain");
+  contents["payments-prod"][0] = item(Kind.Secret, "db-password", { contentType: "text/plain", updated: days(0) });
+  let arrive!: () => void;
+  const late = new Promise<void>((resolve) => (arrive = resolve));
+  go.Versions.mockImplementation(async (_, kind, name) => {
+    await late;
+    return [item(kind, name, { version: current, contentType: "text/plain", updated: days(0) })];
+  });
+  await user.click(box().getByRole("button", { name: "Save" }));
+  await closed();
+  await later(1000);
+  expect([button.isConnected, button.getAttribute("aria-disabled")]).toEqual([true, "true"]);
+  await act(async () => arrive());
+  expect([button.isConnected, button.getAttribute("aria-disabled")]).toEqual([true, "false"]);
 });
 
 test("only secrets that people look after can be changed", async () => {
@@ -467,19 +735,20 @@ test("people who manage a vault can give themselves access, and it opens by itse
   const user = await open("payments-prod");
   go.GrantAccess.mockResolvedValueOnce(false);
   await user.click(await screen.findByRole("button", { name: "Give yourself access" }));
-  expect(screen.queryByText(/ten minutes/)).toBeNull(); // they have said no
+  expect(screen.queryByText(/You have the roles now/)).toBeNull(); // they have said no
   const told = screen.getAllByRole("status"); // screen readers only read out what changes in these
   const before = go.Items.mock.calls.length;
   await user.click(screen.getByRole("button", { name: "Give yourself access" }));
   expect(go.GrantAccess).toHaveBeenLastCalledWith("payments-prod");
-  expect(await screen.findByText(/ten minutes/)).toBeTruthy();
+  expect(await screen.findByText(/You have the roles now/)).toBeTruthy();
   expect(go.Items.mock.calls.length).toBeGreaterThan(before); // it may work at once
-  expect(told.map((e) => e.textContent)).toContain("Waiting for Azure to let you in");
+  const heard = () => told.map((e) => e.textContent).join(" ");
+  expect(heard()).toMatch(/Waiting for Azure to let you in/);
   for (let i = 0; i < 3; i++) {
     const tries = go.Items.mock.calls.length;
     await later(10_100);
     expect(go.Items.mock.calls.length).toBeGreaterThan(tries);
-    expect(screen.getByText(/ten minutes/)).toBeTruthy();
+    expect(screen.getByText(/You have the roles now/)).toBeTruthy();
     expect(screen.queryByRole("alert")).toBeNull();
   }
   // One answer can come long before another.
@@ -490,7 +759,7 @@ test("people who manage a vault can give themselves access, and it opens by itse
   const tries = go.Items.mock.calls.length;
   await later(10_100);
   await later(1_000);
-  expect(screen.getByText(/ten minutes/)).toBeTruthy();
+  expect(screen.getByText(/You have the roles now/)).toBeTruthy();
   expect(screen.queryByText(/missing/)).toBeNull();
   await later(11_000); // longer than between two looks, but nobody gives up on an answer
   expect(go.Items.mock.calls.length).toBe(tries + 3);
@@ -498,8 +767,11 @@ test("people who manage a vault can give themselves access, and it opens by itse
   const opens = () => go.Items.mockImplementation(async (name, kind) => ({ items: contents[name].filter((i) => i.kind === kind), next: "" }));
   opens();
   await later(5_000); // for the last of those answers
+  expect(heard()).not.toMatch(/is open/);
   await later(10_100);
   expect(rows()).toHaveLength(5);
+  expect(heard()).toMatch(/payments-prod is open now/);
+  expect(heard()).not.toMatch(/Waiting/);
   const all = go.Items.mock.calls.length;
   await later(30_000);
   expect(go.Items.mock.calls.length).toBe(all);
@@ -507,10 +779,71 @@ test("people who manage a vault can give themselves access, and it opens by itse
   // Not all of Azure hears of the roles at the same time.
   go.Items.mockRejectedValue(trouble(Reason.NoRole));
   await user.keyboard("{F5}");
-  expect(await screen.findByText(/ten minutes/)).toBeTruthy();
+  expect(await screen.findByText(/You have the roles now/)).toBeTruthy();
   opens();
   await later(10_100);
   expect(rows()).toHaveLength(5);
+});
+
+// Each of the two roles starts to work by itself.
+test("a vault can open in parts", async () => {
+  go.Items.mockRejectedValue(trouble(Reason.NoRole));
+  const user = await open("payments-prod");
+  await user.click(await screen.findByRole("button", { name: "Give yourself access" }));
+  await screen.findByText(/You have the roles now/);
+  const answer = (...kinds: Kind[]) =>
+    go.Items.mockImplementation(async (name, kind) => {
+      if (!kinds.includes(kind)) throw trouble(Reason.NoRole);
+      return { items: contents[name].filter((i) => i.kind === kind), next: "" };
+    });
+  answer(Kind.Secret);
+  await later(10_100);
+  expect(rows()).toHaveLength(3);
+  const told = screen.getByText(/Keys and certificates are still missing/);
+  expect(told.closest("[role=status]")!.textContent).not.toMatch(/don't have access|is open/);
+  expect(screen.getByRole("button", { name: "All 3…" })).toBeTruthy();
+  expect(screen.getByRole("button", { name: "Keys …" })).toBeTruthy();
+  expect(screen.getByRole("button", { name: "Secrets 3" })).toBeTruthy();
+  // Looking again does not have screen readers say it again and again.
+  const tries = go.Items.mock.calls.length;
+  await later(10_100);
+  expect(go.Items.mock.calls.length).toBeGreaterThan(tries);
+  expect(told.isConnected).toBe(true);
+  // It also goes on while the user looks at what is there.
+  await user.click(screen.getByRole("button", { name: /^Secrets/ }));
+  expect(screen.queryByText(/still missing/)).toBeNull();
+  answer(Kind.Secret, Kind.Key, Kind.Certificate);
+  await later(10_100);
+  expect(screen.getByRole("button", { name: "Keys 1" })).toBeTruthy();
+  expect(screen.getByText("payments-prod is open now")).toBeTruthy();
+});
+
+test("a vault is not called empty while a part of it is missing", async () => {
+  contents["payments-prod"] = [item(Kind.Secret, "db-password")];
+  go.Items.mockRejectedValue(trouble(Reason.NoRole));
+  const user = await open("payments-prod");
+  await user.click(await screen.findByRole("button", { name: "Give yourself access" }));
+  await screen.findByText(/You have the roles now/);
+  go.Items.mockImplementation(async (_, kind) => {
+    if (kind === Kind.Secret) throw trouble(Reason.NoRole);
+    return { items: [], next: "" };
+  });
+  await later(10_100);
+  expect(screen.getByText(/Secrets are still missing/)).toBeTruthy();
+  expect(screen.queryByText("This vault is empty")).toBeNull();
+});
+
+test.each([
+  ["Give yourself access", "GrantAccess", trouble(Reason.NoRole)],
+  ["Let this address through", "AllowAddress", trouble(Reason.Firewall, { address: "203.0.113.7", public: true })],
+] as const)("without an answer, nobody knows whether it worked: %s", async (label, call, problem) => {
+  go.Items.mockRejectedValue(problem);
+  go[call].mockRejectedValue(trouble(Reason.Unsure));
+  const user = await open("payments-prod");
+  await user.click(await screen.findByRole("button", { name: label }));
+  expect((await screen.findByText(/may have made the change/)).closest("[role=alert]")).toBeTruthy();
+  expect(screen.queryByText(/Waiting/)).toBeNull();
+  expect(screen.getByRole("button", { name: label })).toBeTruthy();
 });
 
 test("access is asked for once at a time", async () => {
@@ -524,15 +857,16 @@ test("access is asked for once at a time", async () => {
 });
 
 test("waiting for access ends after ten minutes, and when something else is in the way", async () => {
-  go.Items.mockRejectedValue(trouble(Reason.Firewall, { address: "203.0.113.7" }));
+  go.Items.mockRejectedValue(trouble(Reason.Firewall, { address: "203.0.113.7", public: true }));
   const user = await open("payments-prod");
   await user.click(await screen.findByRole("button", { name: "Let this address through" }));
   expect(go.AllowAddress).toHaveBeenCalledExactlyOnceWith("payments-prod");
   expect(await screen.findByText(/a few minutes/)).toBeTruthy();
   go.Items.mockRejectedValue(trouble(Reason.NoRole));
   await later(10_100);
+  expect(screen.queryByText(/is open/)).toBeNull();
   await user.click(await screen.findByRole("button", { name: "Give yourself access" }));
-  expect(await screen.findByText(/ten minutes/)).toBeTruthy();
+  expect(await screen.findByText(/You have the roles now/)).toBeTruthy();
   for (let i = 0; i < 61; i++) await later(10_100);
   expect(screen.getByRole("button", { name: "Give yourself access" })).toBeTruthy();
   const tries = go.Items.mock.calls.length;
@@ -555,8 +889,8 @@ test("access is only offered where Strongroom can give it", async () => {
   await screen.findByRole("button", { name: "payments-prod" });
   expect(await offered("payments-prod", trouble(Reason.NoRole))).toEqual(["Give yourself access", "Try again"]);
   expect(await offered("payments-prod", trouble(Reason.NoPolicy))).toEqual(["Try again"]);
-  expect(await offered("payments-prod", trouble(Reason.Firewall, { address: "203.0.113.7" }))).toEqual(["Let this address through", "Try again"]);
-  expect(await offered("payments-prod", trouble(Reason.Firewall, { address: "2001:db8::1" }))).toEqual(["Try again"]); // the firewall knows no such addresses
+  expect(await offered("payments-prod", trouble(Reason.Firewall, { address: "203.0.113.7", public: true }))).toEqual(["Let this address through", "Try again"]);
+  expect(await offered("payments-prod", trouble(Reason.Firewall, { address: "10.0.0.1" }))).toEqual(["Try again"]); // no firewall takes that
   expect(await offered("payments-prod", trouble(Reason.Firewall))).toEqual(["Try again"]);
   expect(await offered("not-listed", trouble(Reason.NoRole))).toEqual(["Try again"]);
 });
@@ -567,7 +901,7 @@ test("who may not give access is told so", async () => {
   const user = await open("payments-prod");
   await user.click(await screen.findByRole("button", { name: "Give yourself access" }));
   expect(await screen.findByText("You may not change who can use this vault")).toBeTruthy();
-  expect(screen.queryByText(/ten minutes/)).toBeNull();
+  expect(screen.queryByText(/You have the roles now/)).toBeNull();
   expect(screen.getByRole("button", { name: "Give yourself access" })).toBeTruthy(); // later perhaps
 });
 
@@ -606,7 +940,8 @@ test("a private key is saved with a password, which goes to the clipboard", asyn
   await waitFor(() => expect(bar()).toBe("db-password from payments-prod is on the clipboard."));
   await user.click(await screen.findByRole("button", { name: "Save with private key" }));
   expect(go.ExportCertificate).toHaveBeenCalledExactlyOnceWith("payments-prod", "pay", "", true);
-  expect(await screen.findByText("pay.pfx")).toBeTruthy();
+  const saved = (await screen.findByText("pay.pfx")).closest("[role=status]")!.textContent;
+  expect(saved).toBe("Saved as pay.pfx. Its password has been copied. Put that somewhere safe before you close these details: without it, nobody can open the file.");
   expect(bar()).toBe("The password for pay.pfx is on the clipboard.");
   await later(31_000);
   go.OnClipboard.mockResolvedValue(false);
@@ -662,4 +997,12 @@ test("files that were not saved", async () => {
   expect(go.ExportCertificate).toHaveBeenCalledTimes(4);
   await user.click(screen.getByRole("button", { name: "Close details" }));
   expect(cancelled).toContain("ExportCertificate");
+});
+
+// Azure takes no more, and Go does not ask about what no question can show.
+test("a content type has an end", async () => {
+  const user = await open("payments-prod");
+  await create(user);
+  await user.type(box().getByLabelText("Content type"), "x".repeat(300));
+  expect(text("Content type")).toHaveLength(255);
 });

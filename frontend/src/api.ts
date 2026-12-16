@@ -18,6 +18,7 @@ export function problem(e: unknown): Problem {
     reason: Reason.Other,
     message: e instanceof Error ? e.message : String(e),
     address: "",
+    public: false,
     tenant: "",
     signIn: "",
     ...(e as { cause?: Partial<Problem> } | undefined)?.cause,

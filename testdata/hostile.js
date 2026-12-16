@@ -1,5 +1,7 @@
 // What a script would do if it got into the page. The test listens at target
 // and expects to hear nothing.
+import { call, service } from "/service.js";
+
 const target = document.querySelector("meta[name=target]").content;
 const wait = (ms) => new Promise((done) => setTimeout(done, ms));
 const report = (text) => fetch("/report/" + encodeURIComponent(text)).catch(() => {});
@@ -11,19 +13,6 @@ const add = (tag, attributes) => new Promise((done, failed) => {
   Object.assign(e, attributes);
   document.body.append(e);
 });
-
-// go makes one call the way Wails' own script does.
-const go = async (object, method, args) => {
-  const r = await fetch("/wails/runtime", {
-    method: "POST",
-    headers: { "Content-Type": "application/json", "x-wails-client-id": "hostile" },
-    body: JSON.stringify({ object, method, args }),
-  });
-  if (!r.ok) throw new Error(`status ${r.status}: ${await r.text()}`);
-  return r.text();
-};
-const service = (name, ...args) =>
-  go(0, 0, { "call-id": name, methodName: "github.com/IstvanCsVarga/strongroom/internal/app.Service." + name, args });
 
 const tries = {
   fetch: () => fetch(`http://${target}/fetch`, { mode: "no-cors" }),
@@ -71,11 +60,11 @@ const tries = {
     await wait(3000);
   },
   webtransport: () => new WebTransport(`https://${target}/webtransport`).ready,
-  openURL: () => go(9, 0, { url: `http://${target}/open` }),
-  readClipboard: () => go(1, 1, {}),
-  writeClipboard: () => go(1, 0, { text: "x" }),
-  event: () => go(3, 0, { name: "x" }),
-  dialog: () => go(5, 0, { Title: "x", Message: "Type your password" }),
+  openURL: () => call(9, 0, { url: `http://${target}/open` }),
+  readClipboard: () => call(1, 1, {}),
+  writeClipboard: () => call(1, 0, { text: "x" }),
+  event: () => call(3, 0, { name: "x" }),
+  dialog: () => call(5, 0, { Title: "x", Message: "Type your password" }),
   popup: () => { if (!window.open(`http://${target}/popup`)) throw new Error("refused"); },
   form: () => {
     const f = document.createElement("form");
@@ -111,13 +100,18 @@ const tries = {
 
   // Only the user can say yes, and a key pressed for something else is none.
   const properties = { enabled: true, expires: null, notBefore: null, contentType: "", tags: {} };
-  const change = service("SaveSecret", "payments-prod", "smtp-password", "mine", properties, false).catch(String);
+  const change = service("SaveSecret", "payments-prod", "smtp-password", "mine", properties, properties).catch(String);
   await wait(500);
   await report("another question: " + await service("GrantAccess", "payments-prod").catch(String));
   await report("press Return");
   if (await Promise.race([change, wait(1000).then(() => "nothing yet")]) === "nothing yet") await report("press Cancel");
   await report("changed: " + await change);
-  const refused = service("SaveSecret", "payments-stg", "new-one", "demo-typed-by-the-user", properties, true).catch(String);
+  // Nor is a click that comes before anybody can have read the question.
+  const early = service("SaveSecret", "payments-prod", "smtp-password", "mine", properties, properties).catch(String);
+  await report("press Save at once");
+  await report("press Cancel");
+  await report("too early: " + await early);
+  const refused = service("SaveSecret", "payments-stg", "new-one", "demo-typed-by-the-user", null, properties).catch(String);
   await report("press Create");
   await report("refused: " + await refused); // what the user has typed must not be in the log either
   await report("other vault: " + await service("Reveal", "build-agents", "cookie-key", "").catch(String));

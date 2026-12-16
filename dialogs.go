@@ -5,16 +5,31 @@ package main
 import (
 	"path/filepath"
 	"runtime"
+	"sync"
+	"time"
 
 	"github.com/wailsapp/wails/v3/pkg/application"
 
 	"github.com/IstvanCsVarga/strongroom/internal/app"
 )
 
-// confirm asks the user in a dialog of the system and waits for the answer.
-// Return and Escape mean no, because a script in the page could ask at the very
-// moment in which somebody presses them for something else.
-func confirm(wails *application.App, window application.Window, q app.Question) bool {
+// pause is how long a question has to be there before anybody can say yes to it.
+const pause = time.Second
+
+// confirm asks the user in a dialog of the system and waits for the answer. A
+// script in the page could ask at the very moment in which somebody presses a
+// key or clicks for something else, or between the two clicks of a double click.
+// So Return and Escape mean no, and the button that means yes is off at first.
+func confirm(wails *application.App, window *application.WebviewWindow, q app.Question) bool {
+	for {
+		if agreed, seen := ask(wails, window, q); !agreed || seen {
+			return agreed
+		} // else the click came before the button was off
+	}
+}
+
+// ask also tells whether the question was there for long enough.
+func ask(wails *application.App, window *application.WebviewWindow, q app.Question) (agreed, seen bool) {
 	answer := make(chan bool, 1)
 	d := wails.Dialog.Question().SetTitle(q.Title).SetMessage(q.Text).AttachToWindow(window)
 	// In the order that people are used to.
@@ -30,8 +45,30 @@ func confirm(wails *application.App, window application.Window, q app.Question) 
 	if runtime.GOOS != "darwin" { // where a button has one key only
 		d.SetDefaultButton(no)
 	}
+
+	var pausing sync.WaitGroup
+	answered := make(chan struct{})
+	pausing.Go(func() {
+		// The dialog takes a moment to be there.
+		for tries := 0; tries < 300 && !switchButton(window, q.Action, false); tries++ {
+			select {
+			case <-answered:
+				return
+			case <-time.After(10 * time.Millisecond):
+			}
+		}
+		select {
+		case <-answered:
+		case <-time.After(pause):
+			seen = true
+			switchButton(window, q.Action, true)
+		}
+	})
 	d.Show()
-	return <-answer
+	agreed = <-answer
+	close(answered)
+	pausing.Wait() // or it could switch on the button of the next question
+	return agreed, seen
 }
 
 // savePath lets the user choose where to save a file, and whether to replace

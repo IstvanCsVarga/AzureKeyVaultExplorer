@@ -126,3 +126,48 @@ Two reviewers, working separately. The first found 13 problems, the second 29, a
 - The app stayed light when a Linux desktop turned dark.
 
 **What held.** No data race. A value is gone from the page after hiding it or changing tabs. The page calls nothing but its own address. 10,000 secrets stay quick. Nothing runs over the edge at 820 × 520.
+
+## Step 6: changes to Azure, files, access (8088789, 77fb438)
+
+Two reviewers, working separately. The first found 11 problems, the second 17, and 7 of them are the same. All were rerun before anything was changed.
+
+**Intent.** Nothing changes in Azure without a yes in a dialog of the system, and what happens is what that dialog says. A new secret never replaces another, an edit changes only what the user changed, and a value arrives exactly as it was typed or pasted. A secret that is typed gets the same care as one that is shown. A private key only leaves in a file that nobody else can open. Help with access gives the two roles for reading, on that vault only, and keeps every rule of its firewall. A failure never looks like a success, or the other way round, and what was typed survives it. The list shows what Azure has, and never hides what was just saved. Keyboard and screen readers reach everything.
+
+**Fixed**
+
+| Finding | Severity | Fix |
+|---|---|---|
+| The second click of a double click said yes to a question that had just appeared and that nobody had read. A script in the window could have used this | high | The button for yes works after one second: `TestADoubleClickIsNoAnswer` with a real mouse, `TestNothingLeavesTheWindow` |
+| Linux: a key pasted with the middle mouse button was saved with spaces instead of line breaks, or another text was saved, the one on the clipboard | high | The dialog takes the text that the browser is about to insert: `TestSecretsArriveAsTheyWere`, `TestChangesInTheWindow` |
+| Edits and new versions put tags and content type back to what they were when the user had opened the secret, and so undid what others had changed | medium | Go merges the user's changes into what the vault has now: `TestChangesOfOthersStay`, `TestAddVersion`, `TestSaveSecretKeepsWhatOthersChange` |
+| When Azure was busy, the SDK sent changes again. So one yes could save a secret three times, a new secret could end up as a version of somebody else's, and firewall rules were written back seconds after others had changed them | medium | Such changes are sent once: `TestChangesWithoutAnAnswer` |
+| When Azure gave no clear answer, the window said that the change had failed, although it may have been made | medium | "Unsure" for every change: `TestChangesWithoutAnAnswer`, "a save without an answer has the vault read again" |
+| A hidden secret with several lines could be read by any program that uses the accessibility interface, in Chromium at least | medium | While it is hidden, it is in a password field: "a hidden secret is in a password field, also if it has line breaks" |
+| What was typed was lost if the vault could not be read after signing in again | medium | "having to sign in again does not lose what was typed" |
+| In a small window the message that a save had failed was out of sight | medium | It stands next to the button: "a refused change says so next to the button, and in view" |
+| A search hid the secret that was just edited, and closed its details | medium | "a search does not hide what was just saved" |
+| Waiting for access ended when the first of the two roles worked | low | "a vault can open in parts" |
+| Access was offered where it could not work: for private addresses, and by what the list had said about a vault earlier | low | `TestTheWindowKnowsWhichAddressesWork`, `TestGrantReadingNeedsRoles` |
+| The question cut a long content type without a sign, and said of a new version that its tags change when they did not | low | `TestQuestionsShowTheWholeContentType`, `TestQuestionsAboutANewVersion` |
+| The version before a new one was still called the current one. If the versions could not be read, the current one was called older | low | "the version before a new one is not taken for the current one" |
+| What was typed while the window said "Saving…" was dropped | low | The fields are locked: "nothing can be changed while it is being saved" |
+| The details of a new secret closed while a large vault was still loading | low | "a new secret stays there while the rest of a large vault is on its way" |
+| After an edit the keyboard was on "Open in the Azure portal" | low | "the button for editing stays where it is after a change" |
+| Screen readers did not hear that a vault had opened by itself | low | "people who manage a vault can give themselves access, and it opens by itself" |
+| A file with a private key kept the permissions of the file that it replaced | low | Nothing is written into a file that is there. It is removed first: `TestExportsReplaceFiles` |
+| "Strongroom does not keep it" stood next to "Copy its password" | low | The text asks to put the password somewhere safe before the details are closed |
+
+**Found while fixing this**
+
+- If Azure gave only one of the two roles, the window spoke of a plain refusal: `TestGrantReadingInPart`.
+- A vault was called empty while a part of it could not be read: "a vault is not called empty while a part of it is missing".
+- The test for changes without an answer had switched the SDK's repeats off, so it could not see what they do. It uses the app's own client now.
+
+**Dropped**
+
+- *On macOS, a file saved in a folder whose access list is passed on can be read by others.* Whoever shares a folder that way shares what is saved there, as from any other app, and a private key has its random password.
+- *Two versions that others save within the same second cannot be told apart.* Azure counts in seconds. The reviewer's way to get there were Strongroom's own repeats, which are gone.
+
+**What held.** No change without a yes, one question at a time, and no yes that comes too late. Unlisted vaults are not contacted before the yes. Typed secrets never reached the clipboard or the middle mouse button, 12 difficult texts pasted with Ctrl+V arrived exactly, and malformed calls never showed the value. Both ways to get access work with the keyboard alone. No data race, and nothing runs over the edge at 820 × 520.
+
+Afterwards 60 lines of the Go code and 202 of the page were broken one at a time, and the protections of the window in the real window. One breakage went unnoticed, and that one has no effect.

@@ -99,9 +99,7 @@ func all(t *testing.T, c *Client, vault string, kind Kind) []Item {
 }
 
 func TestVaults(t *testing.T) {
-	yes, no := true, false
 	a, b, c := vault("zeta"), vault("Alpha"), vault("beta")
-	a.RBAC, b.RBAC = &yes, &no
 	c.Subscription = "" // the user may not read the subscription
 	bad := vault("evil.example/x")
 	az := fakeazure.New(a, b, c, bad)
@@ -116,7 +114,7 @@ func TestVaults(t *testing.T) {
 	want := []Vault{
 		{ID: b.ID(), Name: "Alpha", Subscription: "Production", SubscriptionID: sub, ResourceGroup: "rg-shared", Location: "westeurope"},
 		{ID: c.ID(), Name: "beta", Subscription: sub, SubscriptionID: sub, ResourceGroup: "rg-shared", Location: "westeurope"},
-		{ID: a.ID(), Name: "zeta", Subscription: "Production", SubscriptionID: sub, ResourceGroup: "rg-shared", Location: "westeurope", RBAC: true},
+		{ID: a.ID(), Name: "zeta", Subscription: "Production", SubscriptionID: sub, ResourceGroup: "rg-shared", Location: "westeurope"},
 	}
 	if !slices.Equal(got, want) {
 		t.Errorf("got  %+v\nwant %+v", got, want)
@@ -620,12 +618,14 @@ func TestProblems(t *testing.T) {
 	}{
 		{"no role", refused(fakeazure.NoRole), "myvault", Problem{Reason: NoRole}, "Caller is not authorized"},
 		{"no access policy", refused(fakeazure.NoPolicy), "myvault", Problem{Reason: NoPolicy}, "does not have secrets list permission"},
-		{"firewall", refused(fakeazure.Firewall), "myvault", Problem{Reason: Firewall, Address: fakeazure.Address}, "Client address is not authorized"},
+		{"firewall", refused(fakeazure.Firewall), "myvault", Problem{Reason: Firewall, Address: fakeazure.Address, Public: true}, "Client address is not authorized"},
 		{"private endpoint only", refused(fakeazure.PrivateOnly), "myvault", Problem{Reason: PrivateOnly}, "Public network access is disabled"},
 		{"firewall in an unknown form", answer(403, `{"error":{"code":"Forbidden","message":"Request was not allowed by NSP rules and the client address is not authorized\r\nClient address: 2001:db8::1\r\n","innererror":{"code":"ForbiddenByNsp"}}}`),
 			"myvault", Problem{Reason: Firewall, Address: "2001:db8::1"}, "NSP rules"},
 		{"firewall as the documentation shows it", answer(403, `{"error":{"code":"Forbidden","message":"Client address (203.0.113.7) is not authorized and caller is not a trusted service","innererror":{"code":"ForbiddenByFirewall"}}}`),
-			"myvault", Problem{Reason: Firewall, Address: "203.0.113.7"}, "is not authorized"},
+			"myvault", Problem{Reason: Firewall, Address: "203.0.113.7", Public: true}, "is not authorized"},
+		{"an address that no firewall takes", answer(403, `{"error":{"code":"Forbidden","message":"Client address is not authorized.\r\nClient address: 10.0.0.1\r\n","innererror":{"code":"ForbiddenByFirewall"}}}`),
+			"myvault", Problem{Reason: Firewall, Address: "10.0.0.1"}, "is not authorized"},
 		{"disabled", refused("SecretDisabled"), "myvault", Problem{Reason: Disabled}, "Refused"},
 		{"some other refusal", refused("ForbiddenByPolicy"), "myvault", Problem{Reason: Other}, "Refused"},
 		{"no such vault", nil, "gone", Problem{Reason: Unreachable}, "no such host"},
@@ -656,7 +656,7 @@ func TestProblems(t *testing.T) {
 			if got == nil {
 				t.Fatal("no problem reported")
 			}
-			if got.Reason != tt.want.Reason || got.Address != tt.want.Address || !strings.Contains(got.Message, tt.message) {
+			if got.Reason != tt.want.Reason || got.Address != tt.want.Address || got.Public != tt.want.Public || !strings.Contains(got.Message, tt.message) {
 				t.Errorf("got %+v, want %+v with %q", got, tt.want, tt.message)
 			}
 			if strings.Contains(got.Message, "<html>") || strings.Contains(got.Message, "\r") || strings.Contains(got.Message, "----") {

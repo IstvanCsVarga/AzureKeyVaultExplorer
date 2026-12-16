@@ -25,6 +25,7 @@ var (
 	getClipboardOwner          = user32.NewProc("GetClipboardOwner")
 	getClipboardSequenceNumber = user32.NewProc("GetClipboardSequenceNumber")
 	registerClipboardFormat    = user32.NewProc("RegisterClipboardFormatW")
+	getLastActivePopup         = user32.NewProc("GetLastActivePopup")
 
 	kernel32     = windows.NewLazySystemDLL("kernel32.dll")
 	globalAlloc  = kernel32.NewProc("GlobalAlloc")
@@ -165,6 +166,26 @@ func put(format uintptr, data []uint16) error {
 // refuseNavigation has nothing to do here: run starts the web view without any
 // way to other pages.
 func refuseNavigation() error { return nil }
+
+// switchButton turns the button for yes of the window's question on or off. It
+// returns false if there is no question.
+func switchButton(window *application.WebviewWindow, _ string, on bool) bool {
+	const (
+		enableButton = 0x0400 + 111 // TDM_ENABLE_BUTTON
+		first        = 1000         // what Wails calls it
+	)
+	owner := uintptr(window.NativeWindow())
+	question, _, _ := getLastActivePopup.Call(owner)
+	if question == 0 || question == owner {
+		return false
+	}
+	var to uintptr
+	if on {
+		to = 1
+	}
+	w32.SendMessage(question, enableButton, first, to)
+	return true
+}
 
 // setTheme has the title bar look like the page. A new window is made that way.
 func setTheme(window *application.WebviewWindow, _ string, dark bool) {

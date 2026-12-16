@@ -95,9 +95,9 @@ test("every reason gets its own explanation and a way out", async () => {
   const buttons = (alert: HTMLElement) => within(alert).queryAllByRole("button").map((b) => b.textContent);
   const seen = new Set<string>();
   for (const [reason, more, text, ways] of [
-    [Reason.NoRole, {}, /role/, ["Give yourself access", "Try again"]],
+    [Reason.NoRole, {}, /ask someone .* for the role .* ten minutes/i, ["Give yourself access", "Try again"]],
     [Reason.NoPolicy, {}, /access policies/, ["Try again"]],
-    [Reason.Firewall, { address: "203.0.113.7" }, /203\.0\.113\.7/, ["Let this address through", "Try again"]],
+    [Reason.Firewall, { address: "203.0.113.7", public: true }, /203\.0\.113\.7/, ["Let this address through", "Try again"]],
     [Reason.Firewall, {}, /the address you connect from/, ["Try again"]],
     [Reason.PrivateOnly, {}, /network or VPN/, ["Try again"]],
     [Reason.WrongTenant, { tenant: fabrikam, signIn: "x" }, /Fabrikam/, ["Sign in there", "Try again"]],

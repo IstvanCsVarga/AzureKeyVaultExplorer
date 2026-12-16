@@ -15,7 +15,7 @@ Each step ends with an adversarial review. Its verified findings are fixed befor
 - [x] 3. Sign-in and tenants. Tested against a fake login server; a real account is still to be tried
 - [x] 4. Vault discovery, items, errors. Tested against a fake Azure
 - [x] 5. UI on demo data, including opening a vault by name. Tested in the real window on macOS and Linux; Windows follows in CI
-- [ ] 6. Secret writes, exports, access fixes
+- [x] 6. Secret writes, exports, access fixes. Tested against a fake Azure, and in the real window on macOS and Linux; Windows follows in CI
 - [ ] 7. Packaging, CI, docs, icon
 - [ ] 8. Real-vault check with the owner, then release
 - [ ] 9. Remove the C# code
@@ -25,6 +25,6 @@ Each step ends with an adversarial review. Its verified findings are fixed befor
 Nothing yet. Once the app is usable:
 
 1. Sign in with a real account, through the browser and through `az`.
-2. Work through a real vault (step 8).
+2. Work through a real vault (step 8). On macOS, also replace an exported file in the Documents folder.
 
 Needs an explicit OK each time: pushing or opening a PR, creating the Homebrew tap, renaming the repository, tagging a release, submitting to winget.

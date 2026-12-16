@@ -172,9 +172,8 @@ select:hover {
 button:active {
   background: var(--selected);
 }
-button:disabled,
-button[aria-disabled="true"],
-select:disabled {
+:disabled:not(fieldset),
+button[aria-disabled="true"] {
   opacity: 0.55;
 }
 button.primary {
@@ -1077,6 +1076,9 @@ fieldset {
   padding: 0;
   border: 0;
 }
+form > fieldset {
+  gap: 16px;
+}
 .field label,
 legend {
   padding: 0;
@@ -1144,9 +1146,6 @@ legend {
   height: auto;
   padding-block: 4px;
   resize: vertical;
-}
-.typed textarea[data-hidden="true"] {
-  -webkit-text-security: disc;
 }
 .typed ::-ms-reveal {
   display: none; /* Windows would add a button of its own */

@@ -89,6 +89,27 @@ static void keepSelections(void) {
 		gdk_content_provider_new_union(NULL, 0));
 }
 
+static GtkWidget *button(GtkWidget *in, const char *label) {
+	if (GTK_IS_BUTTON(in)) return g_strcmp0(gtk_button_get_label(GTK_BUTTON(in)), label) ? NULL : in;
+	GtkWidget *found = NULL;
+	for (GtkWidget *w = gtk_widget_get_first_child(in); w && !found; w = gtk_widget_get_next_sibling(w)) found = button(w, label);
+	return found;
+}
+
+// switchButton turns a button of the open question on or off. It returns FALSE
+// if there is none.
+static gboolean switchButton(const char *label, gboolean on) {
+	GListModel *windows = gtk_window_get_toplevels();
+	for (guint i = 0; i < g_list_model_get_n_items(windows); i++) {
+		g_autoptr(GtkWidget) window = g_list_model_get_item(windows, i);
+		GtkWidget *found = gtk_widget_has_css_class(window, "message") ? button(window, label) : NULL;
+		if (!found) continue;
+		gtk_widget_set_sensitive(found, on);
+		return TRUE;
+	}
+	return FALSE;
+}
+
 static void setTheme(gboolean dark) {
 	g_object_set(gtk_settings_get_default(), "gtk-application-prefer-dark-theme", dark, NULL);
 }
@@ -96,6 +117,8 @@ static void setTheme(gboolean dark) {
 import "C"
 
 import (
+	"unsafe"
+
 	"github.com/wailsapp/wails/v3/pkg/application"
 
 	"github.com/IstvanCsVarga/strongroom/internal/clipboard/linux"
@@ -113,12 +136,20 @@ func refuseNavigation() error {
 	return nil
 }
 
+func switchButton(_ *application.WebviewWindow, label string, on bool) (found bool) {
+	l := C.CString(label)
+	defer C.free(unsafe.Pointer(l))
+	application.InvokeSync(func() { found = C.switchButton(l, boolean(on)) != 0 })
+	return found
+}
+
 // setTheme does for the title bar, the dialogs and the page what GTK leaves to
 // each app: only libadwaita asks the desktop whether it is dark.
-func setTheme(_ *application.WebviewWindow, _ string, dark bool) {
-	var d C.gboolean
-	if dark {
-		d = C.TRUE
+func setTheme(_ *application.WebviewWindow, _ string, dark bool) { C.setTheme(boolean(dark)) }
+
+func boolean(b bool) C.gboolean {
+	if b {
+		return C.TRUE
 	}
-	C.setTheme(d)
+	return C.FALSE
 }

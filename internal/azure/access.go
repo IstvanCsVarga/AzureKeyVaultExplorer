@@ -19,9 +19,9 @@ import (
 )
 
 // Azure's built-in roles that let somebody read a vault, and nothing more.
-var readRoles = []string{
-	"4633458b-17de-408a-b874-0445c86b69e6", // Key Vault Secrets User
-	"21090545-7ca7-4776-b22c-e363652d74d2", // Key Vault Reader
+var readRoles = []struct{ name, id string }{
+	{"Key Vault Secrets User", "4633458b-17de-408a-b874-0445c86b69e6"},
+	{"Key Vault Reader", "21090545-7ca7-4776-b22c-e363652d74d2"},
 }
 
 // Path is where Azure's management API and its portal have the vault.
@@ -29,29 +29,53 @@ func (v Vault) Path() string {
 	return "/subscriptions/" + url.PathEscape(v.SubscriptionID) + "/resourceGroups/" + url.PathEscape(v.ResourceGroup) + "/providers/Microsoft.KeyVault/vaults/" + url.PathEscape(v.Name)
 }
 
+// settings are what Azure says about a vault itself.
+type settings struct {
+	Properties struct {
+		RBAC    bool                       `json:"enableRbacAuthorization"` // old vaults leave it out, and use access policies
+		Access  string                     `json:"publicNetworkAccess"`
+		Network map[string]json.RawMessage `json:"networkAcls"`
+	} `json:"properties"`
+}
+
+// Microsoft retires older versions in February 2027.
+const settingsVersion = "2026-02-01"
+
+func (c *Client) settings(ctx context.Context, v Vault) (is settings, err error) {
+	return is, c.manage(ctx, http.MethodGet, v.Path(), settingsVersion, nil, &is)
+}
+
 // GrantReading gives who the roles for reading everything in the vault. Azure
 // can take ten minutes until they work.
 func (c *Client) GrantReading(ctx context.Context, v Vault, who auth.Account) error {
-	if !v.RBAC {
-		return &finding{NoPolicy, v.Name + " uses access policies, so Azure roles have no effect on it"}
-	}
 	if who.ObjectID == "" {
 		return errors.New("Azure did not say who you are")
+	}
+	is, err := c.settings(ctx, v)
+	if err != nil {
+		return err
+	}
+	if !is.Properties.RBAC {
+		return &finding{NoPolicy, v.Name + " uses access policies, so Azure roles have no effect on it"}
 	}
 	kind := "User"
 	if who.IsApp {
 		kind = "ServicePrincipal"
 	}
-	for _, role := range readRoles {
+	for i, role := range readRoles {
 		body := map[string]any{"properties": map[string]string{
-			"roleDefinitionId": "/subscriptions/" + v.SubscriptionID + "/providers/Microsoft.Authorization/roleDefinitions/" + role,
+			"roleDefinitionId": "/subscriptions/" + v.SubscriptionID + "/providers/Microsoft.Authorization/roleDefinitions/" + role.id,
 			"principalId":      who.ObjectID,
 			"principalType":    kind,
 		}}
 		err := c.manage(ctx, http.MethodPut, v.Path()+"/providers/Microsoft.Authorization/roleAssignments/"+uuid.NewV4().String(), "2022-04-01", body, nil)
-		if err != nil && errorCode(err) != "RoleAssignmentExists" {
-			return err
+		if err == nil || errorCode(err) == "RoleAssignmentExists" {
+			continue
 		}
+		if p := Explain(err); i > 0 && p.Reason == NotAllowed { // Azure can let people give away some roles only
+			return &finding{Unsure, fmt.Sprintf("You have the role %s now, but not %s: %s", readRoles[0].name, role.name, p.Message)}
+		}
+		return unsure(err)
 	}
 	return nil
 }
@@ -71,15 +95,8 @@ func (c *Client) AllowAddress(ctx context.Context, v Vault, address string) erro
 	if err := CheckAddress(address); err != nil {
 		return err
 	}
-	// Microsoft retires older versions in February 2027.
-	const version = "2026-02-01"
-	var is struct {
-		Properties struct {
-			Access  string                     `json:"publicNetworkAccess"`
-			Network map[string]json.RawMessage `json:"networkAcls"`
-		} `json:"properties"`
-	}
-	if err := c.manage(ctx, http.MethodGet, v.Path(), version, nil, &is); err != nil {
+	is, err := c.settings(ctx, v)
+	if err != nil {
 		return err
 	}
 	network := is.Properties.Network
@@ -111,7 +128,7 @@ func (c *Client) AllowAddress(ctx context.Context, v Vault, address string) erro
 		return err
 	}
 	network["ipRules"] = raw
-	return c.manage(ctx, http.MethodPatch, v.Path(), version, map[string]any{"properties": map[string]any{"networkAcls": network}}, nil)
+	return unsure(c.manage(once(ctx), http.MethodPatch, v.Path(), settingsVersion, map[string]any{"properties": map[string]any{"networkAcls": network}}, nil))
 }
 
 // decode leaves to alone if there is nothing to read.

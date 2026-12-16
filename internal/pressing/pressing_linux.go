@@ -3,9 +3,10 @@
 package pressing
 
 /*
-#cgo pkg-config: gtk4
+#cgo pkg-config: gtk4 webkitgtk-6.0
 #include <gtk/gtk.h>
 #include <stdbool.h>
+#include <webkit/webkit.h>
 
 static void look(GtkWidget *w, const char *label, GtkWidget **button, GString *text) {
 	if (GTK_IS_BUTTON(w)) {
@@ -17,7 +18,7 @@ static void look(GtkWidget *w, const char *label, GtkWidget **button, GString *t
 }
 
 // press returns the text of the question, or NULL if there is none with such a button.
-static char *press(const char *label) {
+static char *press(const char *label, int how) {
 	GListModel *windows = gtk_window_get_toplevels();
 	for (guint i = 0; i < g_list_model_get_n_items(windows); i++) {
 		g_autoptr(GtkWidget) window = g_list_model_get_item(windows, i);
@@ -25,7 +26,8 @@ static char *press(const char *label) {
 		GtkWidget *button = NULL;
 		GString *text = g_string_new("");
 		look(window, label, &button, text);
-		if (button) g_signal_emit_by_name(button, "clicked");
+		if (button && how == 1 && !gtk_widget_is_sensitive(button)) button = NULL;
+		if (button && how) g_signal_emit_by_name(button, "clicked");
 		char *found = g_string_free(text, !button);
 		if (button) return found;
 	}
@@ -62,6 +64,29 @@ static char *save(const char *folder, bool yes) {
 		return found;
 	}
 	return NULL;
+}
+
+static WebKitWebView *web_view_in(GtkWidget *w) {
+	if (WEBKIT_IS_WEB_VIEW(w)) return WEBKIT_WEB_VIEW(w);
+	WebKitWebView *found = NULL;
+	for (GtkWidget *c = gtk_widget_get_first_child(w); c && !found; c = gtk_widget_get_next_sibling(c)) found = web_view_in(c);
+	return found;
+}
+
+static WebKitWebView *web_view(void) {
+	GListModel *windows = gtk_window_get_toplevels();
+	WebKitWebView *found = NULL;
+	for (guint i = 0; i < g_list_model_get_n_items(windows) && !found; i++) {
+		g_autoptr(GtkWidget) window = g_list_model_get_item(windows, i);
+		found = web_view_in(window);
+	}
+	return found;
+}
+
+static void paste(const char *text) {
+	WebKitWebView *view = web_view();
+	gdk_clipboard_set_text(gtk_widget_get_clipboard(GTK_WIDGET(view)), text);
+	webkit_web_view_execute_editing_command(view, WEBKIT_EDITING_COMMAND_PASTE);
 }
 */
 import "C"
@@ -100,11 +125,18 @@ func saveIn(to string) { folder = to }
 // offers knows of nothing here. The test asks the clipboards instead.
 func offers() string { return "" }
 
-func press(label string) (string, bool) {
+func paste(text string) bool {
+	t := C.CString(text)
+	defer C.free(unsafe.Pointer(t))
+	application.InvokeSync(func() { C.paste(t) })
+	return true
+}
+
+func press(label string, how int) (string, bool) {
 	return take(func() *C.char {
 		l := C.CString(label)
 		defer C.free(unsafe.Pointer(l))
-		return C.press(l)
+		return C.press(l, C.int(how))
 	})
 }
 

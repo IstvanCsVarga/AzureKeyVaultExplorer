@@ -9,6 +9,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 	"uuid"
 
 	"github.com/IstvanCsVarga/strongroom/internal/auth"
@@ -68,12 +69,47 @@ func TestGrantReading(t *testing.T) {
 	}
 }
 
+// Azure can let people give away some roles and not others. If it only has no
+// time for the second one, trying again gets that.
+func TestGrantReadingInPart(t *testing.T) {
+	const inPart = "the role Key Vault Secrets User now, but not Key Vault Reader: not that one"
+	for _, tt := range []struct {
+		status int
+		code   string
+		want   Reason
+		says   bool
+	}{{http.StatusForbidden, "AuthorizationFailed", Unsure, true}, {http.StatusTooManyRequests, "TooManyRequests", Throttled, false}} {
+		v := vault("myvault")
+		v.RBAC = new(true)
+		client, az, known := listed(t, v)
+		client.options.Retry.RetryDelay = time.Millisecond
+		az.Intercept = func(w http.ResponseWriter, r *http.Request) bool {
+			if r.Method != http.MethodPut || len(v.Roles) == 0 {
+				return false
+			}
+			w.WriteHeader(tt.status)
+			_, _ = w.Write([]byte(`{"error":{"code":"` + tt.code + `","message":"not that one"}}`))
+			return true
+		}
+		p := Explain(client.GrantReading(t.Context(), known, user))
+		if !slices.Equal(v.Roles, []string{fakeazure.SecretsUser}) {
+			t.Fatalf("%s: the user has the roles %v", tt.code, v.Roles)
+		}
+		if p == nil || p.Reason != tt.want || strings.Contains(p.Message, inPart) != tt.says {
+			t.Errorf("%s: got %+v", tt.code, p)
+		}
+	}
+}
+
 func TestGrantReadingToAnApp(t *testing.T) {
 	v := vault("myvault")
 	v.RBAC = new(true)
 	client, az, known := listed(t, v)
 	types := map[string]int{}
 	az.Intercept = func(w http.ResponseWriter, r *http.Request) bool {
+		if r.Method != http.MethodPut {
+			return false
+		}
 		var body struct {
 			Properties struct{ PrincipalID, PrincipalType string }
 		}
@@ -91,21 +127,26 @@ func TestGrantReadingToAnApp(t *testing.T) {
 }
 
 // Roles mean nothing to a vault with access policies, so giving one would leave
-// the user with a useless role and no access.
+// the user with a useless role and no access. The list of vaults may be old, so
+// only Azure can tell.
 func TestGrantReadingNeedsRoles(t *testing.T) {
 	v := vault("myvault")
-	v.RBAC, v.Refuse = new(false), fakeazure.NoPolicy
 	client, az, known := listed(t, v)
-	if p := Explain(client.GrantReading(t.Context(), known, user)); p == nil || p.Reason != NoPolicy {
-		t.Errorf("got %+v", p)
+	for _, rbac := range []*bool{nil, new(false)} { // nil is what old vaults say
+		v.RBAC = rbac
+		if p := Explain(client.GrantReading(t.Context(), known, user)); p == nil || p.Reason != NoPolicy {
+			t.Errorf("got %+v", p)
+		}
 	}
 	v.RBAC = new(true)
-	known.RBAC = true
 	if err := client.GrantReading(t.Context(), known, auth.Account{Name: "nobody"}); err == nil {
 		t.Error("gave a role to nobody")
 	}
 	if c := changes(az); len(c) != 0 {
 		t.Errorf("sent %v", c)
+	}
+	if err := client.GrantReading(t.Context(), known, user); err != nil || len(v.Roles) != 2 {
+		t.Errorf("got %v, now %v", err, v.Roles)
 	}
 }
 
@@ -225,10 +266,13 @@ func TestChangesOfAccessAreRefused(t *testing.T) {
 // user's subscription.
 func TestNothingIsSwitchedOnInTheSubscription(t *testing.T) {
 	v := vault("myvault")
-	v.RBAC = new(true)
+	v.RBAC, v.Network = new(true), network()
 	client, az, known := listed(t, v)
 	before := len(az.Requests())
-	az.Intercept = func(w http.ResponseWriter, _ *http.Request) bool {
+	az.Intercept = func(w http.ResponseWriter, r *http.Request) bool {
+		if r.Method == http.MethodGet && strings.HasSuffix(r.URL.Path, "/vaults/myvault") {
+			return false
+		}
 		w.WriteHeader(http.StatusConflict)
 		_, _ = fmt.Fprint(w, `{"error":{"code":"MissingSubscriptionRegistration","message":"The subscription is not registered to use namespace 'Microsoft.KeyVault'."}}`)
 		return true
@@ -246,7 +290,7 @@ func TestNothingIsSwitchedOnInTheSubscription(t *testing.T) {
 			t.Errorf("sent %s", r)
 		}
 	}
-	if got := az.Requests()[before:]; len(got) != 4 {
+	if got := az.Requests()[before:]; len(got) != 6 {
 		t.Errorf("sent %v", got)
 	}
 }

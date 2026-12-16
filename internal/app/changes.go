@@ -1,15 +1,18 @@
 package app
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
+	"io/fs"
 	"maps"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
 	"time"
+	"unicode"
 	"unicode/utf8"
 
 	"github.com/IstvanCsVarga/strongroom/internal/azure"
@@ -112,14 +115,19 @@ func (s *Service) withListed(ctx context.Context, vault string) (*connection, az
 	return c, v, nil
 }
 
-// SaveSecret creates a secret, or adds a version to one, if the user says yes.
-// It returns nil if not.
-func (s *Service) SaveSecret(ctx context.Context, vault, name, value string, p azure.Properties, create bool) (*azure.Item, error) {
+// SaveSecret creates a secret if from is nil, and else adds a version to one, if
+// the user says yes. It returns nil if not. A new version starts with the content
+// type and the tags that the user saw, which are in from, but without dates.
+func (s *Service) SaveSecret(ctx context.Context, vault, name, value string, from *azure.Properties, to azure.Properties) (*azure.Item, error) {
 	c, err := s.with(ctx, vault)
 	if err != nil {
 		return nil, err
 	}
-	if err := azure.CheckItem(name, ""); err != nil {
+	was := azure.Properties{Enabled: true}
+	if from != nil {
+		was.ContentType, was.Tags = from.ContentType, from.Tags
+	}
+	if err := cmp.Or(azure.CheckItem(name, ""), checkContentType(was, to)); err != nil {
 		return nil, s.fail(c, err)
 	}
 	size := fmt.Sprintf("%d characters", utf8.RuneCountInString(value))
@@ -127,21 +135,22 @@ func (s *Service) SaveSecret(ctx context.Context, vault, name, value string, p a
 		size = "1 character"
 	}
 	q := Question{Title: "Create " + name + "?", Text: "In " + vault + ", with a value of " + size + ".", Action: "Create"}
-	save := c.azure.CreateSecret
-	if !create {
-		q.Title, q.Action, save = "Save a new version of "+name+"?", "Save", c.azure.SetSecret
+	save := func() (azure.Item, error) { return c.azure.CreateSecret(ctx, vault, name, value, to) }
+	if from != nil {
+		q.Title, q.Action = "Save a new version of "+name+"?", "Save"
 		q.Text += " Everything that reads this secret gets the new value."
+		save = func() (azure.Item, error) { return c.azure.AddVersion(ctx, vault, name, value, was, to) }
 	}
 	if strings.HasSuffix(value, "\n") {
 		q.Text += "\nThe value ends with a line break."
 	}
-	if more := describe(azure.Properties{Enabled: true}, p); more != "" {
+	if more := describe(was, to); more != "" {
 		q.Text += "\n" + more
 	}
 	if yes, err := s.confirmed(ctx, c, q); !yes || err != nil {
 		return nil, s.fail(c, err)
 	}
-	i, err := save(ctx, vault, name, value, p)
+	i, err := save()
 	if err != nil {
 		return nil, s.fail(c, err)
 	}
@@ -158,6 +167,9 @@ func (s *Service) SaveProperties(ctx context.Context, vault, name, version strin
 	if err := azure.CheckItem(name, version); err != nil || version == "" {
 		return nil, s.fail(c, errors.Join(err, errors.New("only a version of a secret can be changed")))
 	}
+	if err := checkContentType(from, to); err != nil {
+		return nil, s.fail(c, err)
+	}
 	q := Question{Title: "Change " + name + "?", Text: "In " + vault + ", version " + version + ".\n" + describe(from, to), Action: "Change"}
 	if yes, err := s.confirmed(ctx, c, q); !yes || err != nil {
 		return nil, s.fail(c, err)
@@ -169,8 +181,17 @@ func (s *Service) SaveProperties(ctx context.Context, vault, name, version strin
 	return &i, nil
 }
 
-// describe says what differs between two sets of properties, for a question. It
-// quotes the only text in them that the page can choose freely.
+// checkContentType refuses a new content type that a question could not show as
+// a whole. It is the only text in one that the window can choose freely.
+func checkContentType(from, to azure.Properties) error {
+	hidden := func(r rune) bool { return !unicode.IsPrint(r) }
+	if from.ContentType != to.ContentType && (utf8.RuneCountInString(to.ContentType) > 255 || strings.ContainsFunc(to.ContentType, hidden)) {
+		return errors.New("a content type can have up to 255 characters, and all of them have to be visible")
+	}
+	return nil
+}
+
+// describe says what differs between two sets of properties, for a question.
 func describe(from, to azure.Properties) string {
 	var lines []string
 	say := func(format string, args ...any) { lines = append(lines, fmt.Sprintf(format, args...)) }
@@ -190,7 +211,7 @@ func describe(from, to azure.Properties) string {
 		}
 	}
 	if from.ContentType != to.ContentType && to.ContentType != "" {
-		say("Its content type is %.60q.", to.ContentType)
+		say("Its content type is %q.", to.ContentType)
 	} else if from.ContentType != to.ContentType {
 		say("It no longer has a content type.")
 	}
@@ -349,11 +370,17 @@ func (s *Service) export(ctx context.Context, c *connection, title, name string,
 	}
 	// Not by way of a temporary file: macOS lets the app write to the path that
 	// was chosen, and not next to it.
-	f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0o600)
+	create := func() (*os.File, error) { return os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600) }
+	f, err := create()
+	if errors.Is(err, fs.ErrExist) {
+		// The user wants it replaced. It may be open to others, or lead elsewhere.
+		if err = os.Remove(path); err == nil {
+			f, err = create()
+		}
+	}
 	if err != nil {
 		return "", err
 	}
-	_ = f.Chmod(0o600) // an older file may be open to others. Some disks know no permissions
 	_, err = f.Write(content)
 	if err := errors.Join(err, f.Sync(), f.Close()); err != nil {
 		return "", errors.Join(err, os.Remove(path)) // rather none than half of it

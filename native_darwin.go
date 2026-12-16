@@ -109,6 +109,25 @@ static void keepText(void) {
 	class_replaceMethod(views, @selector(quickLookWithEvent:), imp_implementationWithBlock(nothing), "v@:@");
 }
 
+// switchButton turns a button of the window's question on or off. It returns
+// false if there is no question, or only the last one on its way out.
+static bool switchButton(void *window, const char *label, bool on) {
+	static __weak NSWindow *last;
+	NSWindow *question = ((__bridge NSWindow *)window).attachedSheet;
+	if (!question || (!on && question == last)) return false;
+	NSMutableArray<NSView *> *views = [NSMutableArray arrayWithObject:question.contentView];
+	for (NSUInteger i = 0; i < views.count; i++) {
+		NSButton *button = (NSButton *)views[i];
+		if ([button isKindOfClass:NSButton.class] && [button.title isEqualToString:@(label)]) {
+			button.enabled = on;
+			last = question;
+			return true;
+		}
+		[views addObjectsFromArray:views[i].subviews];
+	}
+	return false;
+}
+
 static void setTheme(bool chosen, bool dark) {
 	NSApp.appearance = chosen ? [NSAppearance appearanceNamed:dark ? NSAppearanceNameDarkAqua : NSAppearanceNameAqua] : nil;
 }
@@ -166,6 +185,13 @@ func refuseNavigation() error {
 	}
 	C.keepText()
 	return nil
+}
+
+func switchButton(window *application.WebviewWindow, label string, on bool) (found bool) {
+	l := C.CString(label)
+	defer C.free(unsafe.Pointer(l))
+	application.InvokeSync(func() { found = bool(C.switchButton(window.NativeWindow(), l, C.bool(on))) })
+	return found
 }
 
 // setTheme has the dialogs look like the page. If the user has not chosen,

@@ -13,17 +13,19 @@ run(async () => {
   await report(`goes to what is missing: ${document.activeElement === name}`);
   document.execCommand("insertText", false, "smtp-login");
 
-  const copied = new DataTransfer();
-  copied.setData("text/plain", value.replace("\n", "\r\n")); // as on Windows
-  (await find(".typed input")).dispatchEvent(new ClipboardEvent("paste", { clipboardData: copied, bubbles: true, cancelable: true }));
-  const field = await find("dialog textarea");
-  await report(`pasted: ${field.value === value && document.activeElement === field}`);
-  await report(`hidden: ${getComputedStyle(field).webkitTextSecurity}`);
+  const field = await find(".typed input");
+  field.focus();
+  await report(`paste ${JSON.stringify(value.slice(0, -1).replace("\n", "\r\n"))}`); // as if it was copied on Windows
+  for (let i = 0; i < 60 && !field.value; i++) await wait(50);
+  document.execCommand("insertText", false, value.at(-1)); // what stands for the line break has to survive typing
+  await report(`hidden: ${field.type}`);
+  await click("button", "Show the value");
+  await report(`pasted: ${(await find("dialog textarea")).value === value}`);
 
   await click("dialog button", "Create");
   await report("press Cancel");
   await wait(500);
-  await report(`after no: ${field.isConnected && field.value === value}`);
+  await report(`after no: ${(await find("dialog textarea")).value === value}`);
   await click("dialog button", "Create");
   await report("press Create");
   await find(".details h2", "smtp-login");
