@@ -1,0 +1,168 @@
+// Package azure finds the user's Key Vaults and reads what is in them.
+package azure
+
+import (
+	"cmp"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net/http"
+	"regexp"
+	"slices"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/Azure/azure-sdk-for-go/sdk/azcore"
+	"github.com/Azure/azure-sdk-for-go/sdk/azcore/arm"
+	"github.com/Azure/azure-sdk-for-go/sdk/azcore/cloud"
+	"github.com/Azure/azure-sdk-for-go/sdk/azcore/policy"
+	"github.com/Azure/azure-sdk-for-go/sdk/resourcemanager/resourcegraph/armresourcegraph"
+	"github.com/Azure/azure-sdk-for-go/sdk/security/keyvault/azcertificates"
+	"github.com/Azure/azure-sdk-for-go/sdk/security/keyvault/azkeys"
+	"github.com/Azure/azure-sdk-for-go/sdk/security/keyvault/azsecrets"
+)
+
+// Client works with the vaults one user can reach in one tenant.
+type Client struct {
+	cred    azcore.TokenCredential
+	options policy.ClientOptions
+
+	mu     sync.Mutex
+	vaults map[string]*vaultClient
+}
+
+// vaultClient holds on to a vault's SDK clients, because each of them asks the
+// vault how to sign in before its first request.
+type vaultClient struct {
+	secrets      *azsecrets.Client
+	keys         *azkeys.Client
+	certificates *azcertificates.Client
+}
+
+func New(cred azcore.TokenCredential, client *http.Client) *Client {
+	return &Client{
+		cred: cred,
+		options: policy.ClientOptions{
+			Cloud:     cloud.AzurePublic,
+			Transport: client,
+			Retry:     policy.RetryOptions{MaxRetries: 2, RetryDelay: 500 * time.Millisecond, MaxRetryDelay: 10 * time.Second},
+			// Shows up in the vault owner's audit log.
+			Telemetry: policy.TelemetryOptions{ApplicationID: "strongroom"},
+		},
+		vaults: map[string]*vaultClient{},
+	}
+}
+
+// Vault is a Key Vault in a subscription the user can see.
+type Vault struct {
+	ID             string `json:"id"`
+	Name           string `json:"name"`
+	Subscription   string `json:"subscription"` // its ID if the user may not read its name
+	SubscriptionID string `json:"subscriptionId"`
+	ResourceGroup  string `json:"resourceGroup"`
+	Location       string `json:"location"`
+	RBAC           bool   `json:"rbac"` // false means the vault uses access policies
+}
+
+// Taken from Microsoft's samples for Resource Graph. Only the SDK's fake and
+// ours have run it here, so change it with care.
+const vaultQuery = `resources
+| where type =~ 'microsoft.keyvault/vaults'
+| join kind=leftouter (resourcecontainers | where type =~ 'microsoft.resources/subscriptions' | project subscriptionId, subscription = name) on subscriptionId
+| project id, name, location, resourceGroup, subscriptionId, subscription, rbac = properties.enableRbacAuthorization
+| order by id asc`
+
+// Vaults lists every vault in the tenant that the user can see, by name. Azure
+// leaves out vaults where the user has only data roles, such as Key Vault
+// Secrets User.
+func (c *Client) Vaults(ctx context.Context) ([]Vault, error) {
+	graph, err := armresourcegraph.NewClient(c.cred, &arm.ClientOptions{ClientOptions: c.options})
+	if err != nil {
+		return nil, err
+	}
+	vaults := []Vault{}
+	options := &armresourcegraph.QueryRequestOptions{ResultFormat: new(armresourcegraph.ResultFormatObjectArray)}
+	for {
+		page, err := graph.Resources(ctx, armresourcegraph.QueryRequest{Query: new(vaultQuery), Options: options}, nil)
+		if err != nil {
+			return nil, err
+		}
+		raw, err := json.Marshal(page.Data)
+		if err != nil {
+			return nil, err
+		}
+		var rows []struct {
+			Vault
+			RBAC any `json:"rbac"`
+		}
+		if err := json.Unmarshal(raw, &rows); err != nil {
+			return nil, fmt.Errorf("could not read the list of vaults: %w", err)
+		}
+		for _, r := range rows {
+			if _, err := vaultURL(r.Name); err != nil {
+				continue
+			}
+			v := r.Vault
+			v.RBAC = r.RBAC == true
+			v.Subscription = cmp.Or(v.Subscription, v.SubscriptionID)
+			vaults = append(vaults, v)
+		}
+		if page.SkipToken == nil || *page.SkipToken == "" {
+			break
+		}
+		options.SkipToken = page.SkipToken
+	}
+	slices.SortFunc(vaults, func(a, b Vault) int {
+		return cmp.Or(strings.Compare(strings.ToLower(a.Name), strings.ToLower(b.Name)), cmp.Compare(a.ID, b.ID))
+	})
+	return vaults, nil
+}
+
+var (
+	vaultName = regexp.MustCompile(`^[a-z](-?[a-z0-9])+$`)
+	itemName  = regexp.MustCompile(`^[0-9A-Za-z-]{1,127}$`)
+	versionID = regexp.MustCompile(`^([0-9a-f]{32})?$`)
+)
+
+// vaultURL is the only way to make a vault address, so a name can never point
+// to another host.
+func vaultURL(name string) (string, error) {
+	lower := strings.ToLower(name)
+	if len(name) < 3 || len(name) > 24 || !vaultName.MatchString(lower) {
+		return "", fmt.Errorf("%q is not a Key Vault name", name)
+	}
+	return "https://" + lower + ".vault.azure.net", nil
+}
+
+func checkItem(name, version string) error {
+	if !itemName.MatchString(name) {
+		return fmt.Errorf("%q is not a name Key Vault allows", name)
+	}
+	if !versionID.MatchString(version) {
+		return fmt.Errorf("%q is not a version ID", version)
+	}
+	return nil
+}
+
+func (c *Client) open(vault string) (*vaultClient, error) {
+	url, err := vaultURL(vault)
+	if err != nil {
+		return nil, err
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if v, ok := c.vaults[url]; ok {
+		return v, nil
+	}
+	secrets, err1 := azsecrets.NewClient(url, c.cred, &azsecrets.ClientOptions{ClientOptions: c.options})
+	keys, err2 := azkeys.NewClient(url, c.cred, &azkeys.ClientOptions{ClientOptions: c.options})
+	certificates, err3 := azcertificates.NewClient(url, c.cred, &azcertificates.ClientOptions{ClientOptions: c.options})
+	if err := errors.Join(err1, err2, err3); err != nil {
+		return nil, err
+	}
+	v := &vaultClient{secrets, keys, certificates}
+	c.vaults[url] = v
+	return v, nil
+}

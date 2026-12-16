@@ -1,0 +1,99 @@
+package azure
+
+import (
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net"
+	"net/http"
+	"net/netip"
+	"regexp"
+	"strings"
+
+	"github.com/Azure/azure-sdk-for-go/sdk/azcore"
+	"github.com/Azure/azure-sdk-for-go/sdk/azcore/runtime"
+)
+
+// Reason sorts Azure's errors by what the user can do about them.
+type Reason string
+
+const (
+	NoRole      Reason = "no-role"      // the vault uses Azure roles and the user lacks one
+	NoPolicy    Reason = "no-policy"    // the vault uses access policies and the user is not in them
+	Firewall    Reason = "firewall"     // the vault does not accept the user's address
+	PrivateOnly Reason = "private-only" // the vault only accepts private connections
+	WrongTenant Reason = "wrong-tenant" // the vault belongs to another tenant
+	Unreachable Reason = "unreachable"  // offline, deleted, or only known to a private network
+	NotFound    Reason = "not-found"
+	Disabled    Reason = "disabled"
+	Throttled   Reason = "throttled"
+	Other       Reason = "other"
+)
+
+type Problem struct {
+	Reason  Reason `json:"reason"`
+	Message string `json:"message"` // in Azure's words
+	Address string `json:"address"` // the user's address as the vault's firewall saw it
+}
+
+var clientAddress = regexp.MustCompile(`Client address: ([0-9A-Fa-f.:]+)`)
+
+// Explain returns nil for a nil error.
+func Explain(err error) *Problem {
+	if err == nil {
+		return nil
+	}
+	var refused *azcore.ResponseError
+	if errors.As(err, &refused) {
+		return explainResponse(refused)
+	}
+	var network net.Error
+	if errors.As(err, &network) {
+		return &Problem{Reason: Unreachable, Message: err.Error()}
+	}
+	return &Problem{Reason: Other, Message: err.Error()}
+}
+
+func explainResponse(refused *azcore.ResponseError) *Problem {
+	var body struct {
+		Error struct {
+			Message string `json:"message"`
+			Inner   struct {
+				Code string `json:"code"`
+			} `json:"innererror"`
+		} `json:"error"`
+	}
+	if refused.RawResponse != nil {
+		if raw, err := runtime.Payload(refused.RawResponse); err == nil {
+			_ = json.Unmarshal(raw, &body) // not JSON if a proxy answered
+		}
+	}
+	p := &Problem{Reason: Other, Message: strings.TrimSpace(strings.ReplaceAll(body.Error.Message, "\r\n", "\n"))}
+	if p.Message == "" {
+		p.Message = fmt.Sprintf("Azure answered %d %s", refused.StatusCode, http.StatusText(refused.StatusCode))
+	}
+	if m := clientAddress.FindStringSubmatch(p.Message); m != nil {
+		if a, err := netip.ParseAddr(m[1]); err == nil {
+			p.Address = a.String()
+		}
+	}
+	switch inner := body.Error.Inner.Code; {
+	case inner == "ForbiddenByRbac":
+		p.Reason = NoRole
+	case inner == "AccessDenied":
+		p.Reason = NoPolicy
+	case inner == "ForbiddenByConnection":
+		p.Reason = PrivateOnly
+	case inner == "ForbiddenByFirewall", p.Address != "":
+		p.Reason = Firewall
+	case strings.HasSuffix(inner, "Disabled"):
+		p.Reason = Disabled
+	case strings.HasPrefix(p.Message, "AKV10032"):
+		p.Reason = WrongTenant
+	case refused.StatusCode == http.StatusNotFound:
+		p.Reason = NotFound
+	case refused.StatusCode == http.StatusTooManyRequests:
+		p.Reason = Throttled
+	}
+	return p
+}
