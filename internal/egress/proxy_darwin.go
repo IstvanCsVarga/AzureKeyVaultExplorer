@@ -12,12 +12,14 @@ static void scriptDone(void *list, CFArrayRef proxies, CFErrorRef error) {
 	CFRunLoopStop(CFRunLoopGetCurrent());
 }
 
-// runScript returns what a script says, or NULL. macOS runs it in a process of
-// its own.
-static CFArrayRef runScript(CFURLRef script, CFURLRef target, double timeout) {
+// runScript returns what a script says, or NULL. The settings have its address
+// or the script itself. macOS runs it in a process of its own.
+static CFArrayRef runScript(CFURLRef address, CFStringRef script, CFURLRef target, double timeout) {
 	CFArrayRef list = NULL;
 	CFStreamClientContext context = {0, &list};
-	CFRunLoopSourceRef source = CFNetworkExecuteProxyAutoConfigurationURL(script, target, scriptDone, &context);
+	CFRunLoopSourceRef source = script != NULL
+		? CFNetworkExecuteProxyAutoConfigurationScript(script, target, scriptDone, &context)
+		: CFNetworkExecuteProxyAutoConfigurationURL(address, target, scriptDone, &context);
 	if (source == NULL) return NULL;
 	CFStringRef mode = CFSTR("io.github.istvancsvarga.strongroom.proxy");
 	CFRunLoopAddSource(CFRunLoopGetCurrent(), source, mode);
@@ -43,8 +45,10 @@ static int findProxy(const char *target, const char *settings, double timeout, c
 	CFArrayRef list = url != NULL && dict != NULL ? CFNetworkCopyProxiesForURL(url, dict) : NULL;
 	// The first one is the best, the others are for when it does not work.
 	CFDictionaryRef first = list != NULL && CFArrayGetCount(list) > 0 ? CFArrayGetValueAtIndex(list, 0) : NULL;
-	if (first != NULL && CFEqual(CFDictionaryGetValue(first, kCFProxyTypeKey), kCFProxyTypeAutoConfigurationURL)) {
-		CFArrayRef found = runScript(CFDictionaryGetValue(first, kCFProxyAutoConfigurationURLKey), url, timeout);
+	CFURLRef address = first != NULL ? CFDictionaryGetValue(first, kCFProxyAutoConfigurationURLKey) : NULL;
+	CFStringRef script = first != NULL ? CFDictionaryGetValue(first, kCFProxyAutoConfigurationJavaScriptKey) : NULL;
+	if (address != NULL || script != NULL) {
+		CFArrayRef found = runScript(address, script, url, timeout);
 		first = found != NULL && CFArrayGetCount(found) > 0 ? CFArrayGetValueAtIndex(found, 0) : NULL;
 		CFRelease(list);
 		list = found;
