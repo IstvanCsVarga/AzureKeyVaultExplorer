@@ -1,7 +1,11 @@
 package egress
 
 import (
+	"context"
 	"errors"
+	"io"
+	"log"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -55,22 +59,59 @@ func parse(t *testing.T, s string) *url.URL {
 	return u
 }
 
-func TestRedirectsCannotLeaveAzure(t *testing.T) {
-	var reached []string
-	base := roundTrip(func(r *http.Request) (*http.Response, error) {
-		reached = append(reached, r.URL.Host)
-		w := httptest.NewRecorder()
-		http.Redirect(w, r, "https://evil.example/collect", http.StatusTemporaryRedirect)
-		return w.Result(), nil
-	})
-	req, _ := http.NewRequest(http.MethodGet, "https://myvault.vault.azure.net/secrets", nil)
-	req.Header.Set("Authorization", "Bearer token")
-	_, err := New(base).Do(req)
-	if err == nil || !strings.Contains(err.Error(), "evil.example") {
-		t.Errorf("got %v, want the blocked address", err)
+// No Azure service redirects. Following one could answer a request for one
+// secret with another, or take a token elsewhere.
+func TestRedirectsAreNotFollowed(t *testing.T) {
+	for _, to := range []string{"https://evil.example/collect", "/secrets/other/"} {
+		var reached []string
+		base := roundTrip(func(r *http.Request) (*http.Response, error) {
+			reached = append(reached, r.URL.String())
+			return answer(http.StatusTemporaryRedirect, http.Header{"Location": {to}}, ""), nil
+		})
+		resp, err := New(base).Get("https://myvault.vault.azure.net/secrets/a/")
+		if err != nil || resp.StatusCode != http.StatusTemporaryRedirect || len(reached) != 1 {
+			t.Errorf("to %s: got %v, %v; reached %v", to, resp, err, reached)
+		}
 	}
-	if len(reached) != 1 {
-		t.Errorf("reached %v", reached)
+}
+
+func answer(status int, header http.Header, body string) *http.Response {
+	return &http.Response{StatusCode: status, Header: header, Body: io.NopCloser(strings.NewReader(body))}
+}
+
+// A proxy or a network's sign-in page can answer instead of Azure.
+func TestInterceptedConnections(t *testing.T) {
+	server := httptest.NewUnstartedServer(http.NotFoundHandler())
+	server.Config.ErrorLog = log.New(io.Discard, "", 0)
+	server.StartTLS() // with a certificate this computer does not trust
+	defer server.Close()
+	untrusted := &http.Transport{DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
+		return new(net.Dialer).DialContext(ctx, "tcp", server.Listener.Addr().String())
+	}}
+	html := http.Header{"Content-Type": {"text/html; charset=utf-8"}}
+	for _, tt := range []struct {
+		name string
+		base http.RoundTripper
+		want bool
+	}{
+		{"unknown certificate", untrusted, true},
+		{"a web page", roundTrip(func(*http.Request) (*http.Response, error) {
+			return answer(200, html, "<html>Sign in to Hotel WiFi"), nil
+		}), true},
+		{"a block page", roundTrip(func(*http.Request) (*http.Response, error) { return answer(403, html, "<html>Blocked"), nil }), true},
+		{"a gateway of Azure's in trouble", roundTrip(func(*http.Request) (*http.Response, error) { return answer(502, html, "<html>Bad gateway"), nil }), false},
+		{"a refusal", roundTrip(func(*http.Request) (*http.Response, error) {
+			return answer(403, http.Header{"Content-Type": {"application/json"}}, "{}"), nil
+		}), false},
+	} {
+		_, err := New(tt.base).Get("https://myvault.vault.azure.net/secrets")
+		var intercepted *InterceptedError
+		if errors.As(err, &intercepted) != tt.want {
+			t.Errorf("%s: got %v", tt.name, err)
+		}
+		if tt.want && (intercepted.Host != "myvault.vault.azure.net" || strings.Contains(err.Error(), "<html>")) {
+			t.Errorf("%s: got %v", tt.name, err)
+		}
 	}
 }
 

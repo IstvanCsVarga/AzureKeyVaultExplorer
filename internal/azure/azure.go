@@ -123,7 +123,7 @@ func (c *Client) Vaults(ctx context.Context) ([]Vault, error) {
 }
 
 var (
-	vaultName = regexp.MustCompile(`^[a-z](-?[a-z0-9])+$`)
+	vaultName = regexp.MustCompile(`^[A-Za-z](-?[A-Za-z0-9])+$`)
 	itemName  = regexp.MustCompile(`^[0-9A-Za-z-]{1,127}$`)
 	versionID = regexp.MustCompile(`^([0-9a-f]{32})?$`)
 )
@@ -131,11 +131,10 @@ var (
 // vaultURL is the only way to make a vault address, so a name can never point
 // to another host.
 func vaultURL(name string) (string, error) {
-	lower := strings.ToLower(name)
-	if len(name) < 3 || len(name) > 24 || !vaultName.MatchString(lower) {
+	if len(name) < 3 || len(name) > 24 || !vaultName.MatchString(name) {
 		return "", fmt.Errorf("%q is not a Key Vault name", name)
 	}
-	return "https://" + lower + ".vault.azure.net", nil
+	return "https://" + strings.ToLower(name) + ".vault.azure.net", nil
 }
 
 // CheckVault reports whether name could be a vault.
@@ -184,13 +183,34 @@ func (c *Client) open(vault string) (*vaultClient, error) {
 	if v, ok := c.vaults[url]; ok {
 		return v, nil
 	}
-	secrets, err1 := azsecrets.NewClient(url, c.cred, &azsecrets.ClientOptions{ClientOptions: c.options})
-	keys, err2 := azkeys.NewClient(url, c.cred, &azkeys.ClientOptions{ClientOptions: c.options})
-	certificates, err3 := azcertificates.NewClient(url, c.cred, &azcertificates.ClientOptions{ClientOptions: c.options})
+	options := c.options
+	options.PerCallPolicies = []policy.Policy{stay{strings.TrimPrefix(url, "https://")}}
+	secrets, err1 := azsecrets.NewClient(url, c.cred, &azsecrets.ClientOptions{ClientOptions: options})
+	keys, err2 := azkeys.NewClient(url, c.cred, &azkeys.ClientOptions{ClientOptions: options})
+	certificates, err3 := azcertificates.NewClient(url, c.cred, &azcertificates.ClientOptions{ClientOptions: options})
 	if err := errors.Join(err1, err2, err3); err != nil {
 		return nil, err
 	}
 	v := &vaultClient{secrets, keys, certificates}
 	c.vaults[url] = v
 	return v, nil
+}
+
+// stay keeps a vault's requests, and with them its token, at the vault. The SDK
+// would follow a link to a list's next page anywhere.
+type stay struct{ host string }
+
+// pathKey is for the path that a list may not leave.
+type pathKey struct{}
+
+func (s stay) Do(r *policy.Request) (*http.Response, error) {
+	u := r.Raw().URL
+	path, isList := r.Raw().Context().Value(pathKey{}).(string)
+	if u.Hostname() != s.host || isList && u.Path != path {
+		return nil, fmt.Errorf("%s sent a link to %s%s, which Strongroom does not follow", s.host, u.Host, u.Path)
+	}
+	// Key Vault's links name port 443, but the SDK's check of sign-in
+	// challenges does not expect one.
+	u.Host = s.host
+	return r.Next()
 }

@@ -74,18 +74,31 @@ func TestFromCLINotInstalled(t *testing.T) {
 	}
 }
 
-func TestFromCLINotSignedIn(t *testing.T) {
-	calls := fakeAz(t, `echo "ERROR: Please run 'az login' to setup account." >&2; exit 1`)
-	_, err := FromCLI(t.Context(), "")
-	var need *SignInRequiredError
-	if !errors.As(err, &need) {
-		t.Fatalf("got %T %v, want SignInRequiredError", err, err)
-	}
-	if want := "Please run 'az login' to setup account."; need.Err.Error() != want {
-		t.Errorf("got %q, want az's own explanation %q", need.Err, want)
-	}
-	if n := len(calls()); n != 1 {
-		t.Errorf("az ran %d times for one failure", n)
+// az fails the same way for everything, but names "az login" if that helps.
+func TestFromCLIFails(t *testing.T) {
+	for _, tt := range []struct {
+		name, stderr string
+		signIn       bool
+	}{
+		{"not signed in", "Please run 'az login' to setup account.", true},
+		{"expired", "AADSTS70043: The refresh token has expired.\nRun the command below to authenticate interactively; additional arguments may be added as needed:\naz logout\naz login", true},
+		{"offline", "HTTPSConnectionPool(host='login.microsoftonline.com', port=443): Max retries exceeded", false},
+		{"broken", "/opt/homebrew/bin/az: line 2: python: No such file or directory", false},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			calls := fakeAz(t, "cat >&2 <<'E'\nERROR: "+tt.stderr+"\nE\nexit 1")
+			_, err := FromCLI(t.Context(), "")
+			var need *SignInRequiredError
+			if errors.As(err, &need) != tt.signIn {
+				t.Errorf("got %T, want a sign-in: %v", err, tt.signIn)
+			}
+			if err == nil || strings.TrimPrefix(err.Error(), "sign-in required: ") != tt.stderr {
+				t.Errorf("got %v, want az's own explanation %q", err, tt.stderr)
+			}
+			if n := len(calls()); n != 1 {
+				t.Errorf("az ran %d times for one failure", n)
+			}
+		})
 	}
 }
 

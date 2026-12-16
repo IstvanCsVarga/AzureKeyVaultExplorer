@@ -49,7 +49,7 @@ The window is a web view. Treat it as the least trusted part of the app: it rend
 | S2 | Browser sign-in tokens are stored only in the operating system's protected store. If there is none, they stay in memory | D | done: `TestBrowserResume`, run on macOS and Linux. Windows in CI (R4) |
 | S3 | Signing out deletes the stored tokens | D | done: `TestSignOut`, `TestSignOutDuringARefresh`, `TestSignOutWaitsForWritesInProgress` |
 | S4 | A browser opens only when the user asks to sign in | B | partial: token requests never open one (`TestExpiredSignIn`). The app has to keep to it |
-| S5 | Vault addresses must be HTTPS and belong to Key Vault, and the SDK's check that a vault's sign-in challenge matches its domain stays on | A, C | done: `TestForgedChallengeGetsNoToken`, `TestNamesAreChecked` |
+| S5 | Vault addresses must be HTTPS and belong to Key Vault, and the SDK's check that a vault's sign-in challenge matches its domain stays on. A vault's token never follows a link or redirect away from it | A, C | done: `TestForgedChallengeGetsNoToken`, `TestNamesAreChecked`, `TestListsStayWhereTheyAre`, `TestRedirectsAreNotFollowed` |
 | S5a | Nothing outside the app picks the login page: the `AZURE_AUTHORITY_HOST` variable is ignored | A | done: `TestBrowserSignIn` |
 | S6 | Tenant IDs are checked before they reach a command line | A | done: `TestParseTenantID`, `TestSessionsStayInTheirTenant`. `az` runs without a shell |
 
@@ -69,8 +69,8 @@ The window is a web view. Treat it as the least trusted part of the app: it rend
 | L2 | Wails logs every call with its arguments and result at debug level. Strongroom never enables that level | D | planned |
 | L3 | Exports go to a place the user picks in a native dialog, readable only by them | D | planned |
 | L4 | The settings file holds no secrets and is readable only by the user | D | done: `internal/store` tests |
-| L5 | Error messages carry no tokens or secret values | D | partial: secrets print as "(secret)" and cannot become JSON by accident (`TestValuesDoNotPrint`); `az` output is never quoted (`TestCLIOutputIsNeverRepeated`) |
-| L6 | No telemetry. The app talks to `login.microsoftonline.com`, `management.azure.com` and `*.vault.azure.net`, and nothing else | C | partial: `internal/egress` refuses every other address, including redirects. Vault and management calls have to use it |
+| L5 | Error messages carry no tokens or secret values | D | partial: secrets print as "(secret)" and cannot become JSON by accident (`TestValuesDoNotPrint`, `TestErrorsDoNotQuoteTheSecret`); neither `az` output nor answers of the login server are quoted (`TestCLIOutputIsNeverRepeated`, `TestBrowserSignInFails`); the window only gets sorted errors (`TestEveryErrorIsMadeForTheWindow`). Exports are still to come |
+| L6 | No telemetry. The app talks to `login.microsoftonline.com`, `management.azure.com` and `*.vault.azure.net`, and nothing else | C | partial: `internal/egress` refuses every other address and follows no redirects. The app has to use it for everything |
 
 ### Development and release
 

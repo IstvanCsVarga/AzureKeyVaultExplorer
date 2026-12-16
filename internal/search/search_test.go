@@ -2,6 +2,7 @@ package search
 
 import (
 	"slices"
+	"strings"
 	"testing"
 )
 
@@ -110,6 +111,31 @@ func TestTyposOnlyCountIfNothingElseMatches(t *testing.T) {
 	} {
 		if got, err := Find(names, query, Options{}); err != nil || !slices.Equal(got, want) {
 			t.Errorf("%q: got %v, %v; want %v", query, got, err, want)
+		}
+	}
+}
+
+// A typo counts as one wherever it is, also in a term with a delimiter.
+func TestTyposInCompoundTerms(t *testing.T) {
+	items := [][]string{{"db-connection-string-primary"}, {"db-password"}}
+	for _, query := range []string{"db-conection", "connection-strng", "string.primray"} {
+		if got, err := Find(items, query, Options{}); err != nil || !slices.Equal(got, []int{0}) {
+			t.Errorf("%q: got %v, %v", query, got, err)
+		}
+	}
+}
+
+func TestSpacesInAPatternMatter(t *testing.T) {
+	items := [][]string{{"keyvault"}, {"key vault"}}
+	if got, err := Find(items, `key\ `, Options{Regex: true}); err != nil || !slices.Equal(got, []int{1}) {
+		t.Errorf("got %v, %v", got, err)
+	}
+}
+
+func TestPastedTextIsNotSearchedFor(t *testing.T) {
+	for _, o := range []Options{{}, {Regex: true}} {
+		if _, err := Find([][]string{{"a"}}, strings.Repeat("a ", 200), o); err == nil {
+			t.Errorf("%+v: searched for 400 characters", o)
 		}
 	}
 }

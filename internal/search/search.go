@@ -16,6 +16,9 @@ type Options struct {
 	CaseSensitive bool `json:"caseSensitive"`
 }
 
+// maxQuery keeps a pasted text from taking seconds to search for.
+const maxQuery = 256
+
 // Find returns the positions of the items that match. An item is given as the
 // texts to search in.
 //
@@ -23,34 +26,38 @@ type Options struct {
 // in the item. If no item matches, small typos are forgiven. In regex mode the
 // pattern must match at least one of an item's texts.
 func Find(items [][]string, query string, o Options) ([]int, error) {
-	query = strings.TrimSpace(query)
+	if len(query) > maxQuery {
+		return nil, fmt.Errorf("that is too long, search for at most %d characters", maxQuery)
+	}
 	if o.Regex {
 		re, err := pattern(query, o.CaseSensitive)
 		if err != nil {
 			return nil, err
 		}
-		return where(items, func(texts []string) bool { return query == "" || slices.ContainsFunc(texts, re.MatchString) }), nil
+		blank := strings.TrimSpace(query) == ""
+		return where(items, func(texts []string) bool { return blank || slices.ContainsFunc(texts, re.MatchString) }), nil
 	}
 
+	whole := func(texts []string) string { return strings.Join(texts, " ") }
 	if !o.CaseSensitive {
 		query = strings.ToLower(query)
+		whole = func(texts []string) string { return strings.ToLower(strings.Join(texts, " ")) }
 	}
 	terms := strings.Fields(query)
-	every := func(contains func(text, term string) bool) func([]string) bool {
-		return func(texts []string) bool {
-			all := strings.Join(texts, " ")
-			if !o.CaseSensitive {
-				all = strings.ToLower(all)
-			}
-			return !slices.ContainsFunc(terms, func(term string) bool { return !contains(all, term) })
-		}
-	}
-	found := where(items, every(strings.Contains))
+	found := where(items, func(texts []string) bool {
+		text := whole(texts)
+		return !slices.ContainsFunc(terms, func(term string) bool { return !strings.Contains(text, term) })
+	})
 	// Forgiving typos would also forgive the wrong case, so not if case matters.
-	if len(found) == 0 && !o.CaseSensitive {
-		found = where(items, every(func(text, term string) bool { return strings.Contains(text, term) || fuzzyContains(text, term) }))
+	if len(found) > 0 || o.CaseSensitive {
+		return found, nil
 	}
-	return found, nil
+	terms = words(query)
+	return where(items, func(texts []string) bool {
+		text := whole(texts)
+		among := words(text)
+		return !slices.ContainsFunc(terms, func(term string) bool { return !strings.Contains(text, term) && !resembles(among, term) })
+	}), nil
 }
 
 func where(items [][]string, match func([]string) bool) []int {
@@ -74,8 +81,13 @@ func pattern(query string, caseSensitive bool) (*regexp.Regexp, error) {
 	return regexp.Compile("(?i)" + query)
 }
 
-// fuzzyContains reports whether any word in text is within a typo or two of term.
-func fuzzyContains(text, term string) bool {
+// words splits where names usually have a delimiter.
+func words(text string) []string {
+	return strings.FieldsFunc(text, func(r rune) bool { return strings.ContainsRune("-_. /:", r) })
+}
+
+// resembles reports whether any of the words is within a typo or two of term.
+func resembles(words []string, term string) bool {
 	n := utf8.RuneCountInString(term)
 	if n < 3 {
 		return false
@@ -84,13 +96,9 @@ func fuzzyContains(text, term string) bool {
 	if n <= 4 {
 		maxDistance = 1
 	}
-	words := strings.FieldsFunc(text, func(r rune) bool { return strings.ContainsRune("-_. /:", r) })
-	for _, w := range words {
-		if abs(utf8.RuneCountInString(w)-n) <= maxDistance && levenshtein([]rune(w), []rune(term)) <= maxDistance {
-			return true
-		}
-	}
-	return false
+	return slices.ContainsFunc(words, func(w string) bool {
+		return abs(utf8.RuneCountInString(w)-n) <= maxDistance && levenshtein([]rune(w), []rune(term)) <= maxDistance
+	})
 }
 
 func levenshtein(a, b []rune) int {

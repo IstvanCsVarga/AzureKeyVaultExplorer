@@ -2,14 +2,21 @@ package azure
 
 import (
 	"context"
+	"crypto/rand"
+	"crypto/rsa"
 	"crypto/x509"
+	"encoding/base64"
 	"encoding/json"
 	"encoding/pem"
 	"errors"
 	"fmt"
+	"io"
 	"iter"
 	"log/slog"
+	"math/big"
+	"net"
 	"net/http"
+	"net/url"
 	"slices"
 	"strings"
 	"sync"
@@ -235,6 +242,63 @@ func TestAFailedPageEndsTheList(t *testing.T) {
 	}
 }
 
+// Key Vault links to a list's next page with a full address. The vault's token
+// must not go anywhere else, and a list must not turn into reading a secret.
+func TestListsStayWhereTheyAre(t *testing.T) {
+	for _, next := range []string{
+		"https://management.azure.com/subscriptions",
+		"https://othervault.vault.azure.net/secrets",
+		"https://myvault.vault.azure.net/secrets/a/",
+		"https://myvault.vault.azure.net/secrets/b/versions",
+		"https://myvault.vault.azure.net/secrets%2Fa",
+	} {
+		v := vault("myvault")
+		v.Secrets = []*fakeazure.Object{secret("a")}
+		az := fakeazure.New(v, vault("othervault"))
+		az.Intercept = func(w http.ResponseWriter, r *http.Request) bool {
+			if r.Header.Get("Authorization") == "" || (r.URL.Path != "/secrets" && r.URL.Path != "/secrets/a/versions") || r.URL.Hostname() != "myvault.vault.azure.net" {
+				return false
+			}
+			_, _ = fmt.Fprintf(w, `{"value":[],"nextLink":%q}`, next)
+			return true
+		}
+		client, _ := connect(az)
+		var failed error
+		for _, err := range pages(t.Context(), client, "myvault", Secret) {
+			failed = err
+		}
+		if n := len(az.Requests()); failed == nil || n != 2 {
+			t.Errorf("a list went on to %s: %v, requests %v", next, failed, az.Requests())
+		}
+		if _, err := client.Versions(t.Context(), "myvault", Secret, "a"); err == nil || len(az.Requests()) != 3 {
+			t.Errorf("a list of versions went on to %s: %v, requests %v", next, err, az.Requests())
+		}
+	}
+}
+
+// Azure can want a new token at any time, so also between two pages.
+func TestChallengeOnALaterPage(t *testing.T) {
+	v := vault("big")
+	for i := range 30 {
+		v.Secrets = append(v.Secrets, secret(fmt.Sprintf("s%02d", i)))
+	}
+	az := fakeazure.New(v)
+	challenged := false
+	az.Intercept = func(w http.ResponseWriter, r *http.Request) bool {
+		if challenged || r.URL.Query().Get("$skiptoken") == "" {
+			return false
+		}
+		challenged = true
+		w.Header().Set("WWW-Authenticate", `Bearer authorization="https://login.microsoftonline.com/`+fakeazure.Tenant+`", resource="https://vault.azure.net"`)
+		w.WriteHeader(http.StatusUnauthorized)
+		return true
+	}
+	client, cred := connect(az)
+	if got := all(t, client, "big", Secret); len(got) != 30 || len(cred.asked) != 2 {
+		t.Errorf("got %d items with %d tokens", len(got), len(cred.asked))
+	}
+}
+
 func TestVersionsNewestFirst(t *testing.T) {
 	v := vault("myvault")
 	v.Secrets = []*fakeazure.Object{secret("a",
@@ -271,13 +335,32 @@ func TestSecretValue(t *testing.T) {
 	}
 }
 
+// Nothing but a 200 is expected, so the SDK would quote any other answer in its
+// error, even one that holds the secret.
+func TestErrorsDoNotQuoteTheSecret(t *testing.T) {
+	az := fakeazure.New(vault("myvault"))
+	az.Intercept = func(w http.ResponseWriter, r *http.Request) bool {
+		if r.Header.Get("Authorization") == "" {
+			return false
+		}
+		w.WriteHeader(http.StatusNonAuthoritativeInfo)
+		_, _ = w.Write([]byte(`{"value":"hunter2"}`))
+		return true
+	}
+	client, _ := connect(az)
+	if got, err := client.SecretValue(t.Context(), "myvault", "a", ""); err == nil || strings.Contains(err.Error(), "hunter2") || got.Reveal() != "" {
+		t.Errorf("got %q, %v", got.Reveal(), err)
+	}
+}
+
 // A secret that slips into a log line, an error or JSON must not show.
 func TestValuesDoNotPrint(t *testing.T) {
-	v := Value{"hunter2"}
+	v := newValue("hunter2")
 	holder := struct {
-		Name  string
-		Value Value
-	}{"a", v}
+		Name   string
+		Value  Value
+		hidden Value // fmt cannot call methods on this one
+	}{"a", v, v}
 	var log strings.Builder
 	slog.New(slog.NewTextHandler(&log, nil)).Info("x", "value", v, "holder", holder)
 	jsonText, jsonErr := json.Marshal(holder)
@@ -328,12 +411,92 @@ func TestKeyAndCertificateDetails(t *testing.T) {
 	}
 }
 
+func TestKeyTypes(t *testing.T) {
+	k, err := rsa.GenerateKey(rand.Reader, 2048)
+	if err != nil {
+		t.Fatal(err)
+	}
+	encode := base64.RawURLEncoding.EncodeToString
+	for kty, want := range map[string]string{"RSA": "RSA 2048", "RSA-HSM": "RSA-HSM 2048", "oct-HSM": "oct-HSM"} {
+		az := fakeazure.New(vault("myvault"))
+		az.Intercept = func(w http.ResponseWriter, r *http.Request) bool {
+			if r.Header.Get("Authorization") == "" {
+				return false
+			}
+			_, _ = fmt.Fprintf(w, `{"key":{"kty":%q,"key_ops":["wrapKey"],"n":%q,"e":%q}}`, kty, encode(k.N.Bytes()), encode(big.NewInt(int64(k.E)).Bytes()))
+			return true
+		}
+		client, _ := connect(az)
+		got, err := client.KeyDetails(t.Context(), "myvault", "k", "")
+		if err != nil || got.Type != want {
+			t.Errorf("%s: got %+v, %v; want %q", kty, got, err, want)
+		}
+		block, _ := pem.Decode([]byte(got.PublicKey))
+		if kty == "oct-HSM" {
+			if got.PublicKey != "" {
+				t.Errorf("a symmetric key has no public part: %s", got.PublicKey)
+			}
+		} else if pub, err := x509.ParsePKIXPublicKey(block.Bytes); err != nil || !k.PublicKey.Equal(pub) {
+			t.Errorf("%s: a different key came out: %v", kty, err)
+		}
+	}
+}
+
+func TestCertificateNames(t *testing.T) {
+	k := fakeazure.NewKey()
+	address, _ := url.Parse("spiffe://contoso.com/shop")
+	template := &x509.Certificate{
+		SerialNumber: big.NewInt(1), NotBefore: t0, NotAfter: t0.AddDate(1, 0, 0),
+		DNSNames: []string{"shop.contoso.com"}, IPAddresses: []net.IP{net.IPv4(10, 0, 0, 4)}, EmailAddresses: []string{"ops@contoso.com"}, URIs: []*url.URL{address},
+	}
+	signer, err := rsa.GenerateKey(rand.Reader, 2048)
+	if err != nil {
+		t.Fatal(err)
+	}
+	der, err := x509.CreateCertificate(rand.Reader, template, template, k, signer)
+	if err != nil {
+		t.Fatal(err)
+	}
+	v := vault("myvault")
+	v.Certificates = []*fakeazure.Object{secret("web", &fakeazure.Version{CER: der})}
+	client, _ := connect(fakeazure.New(v))
+	got, err := client.CertificateDetails(t.Context(), "myvault", "web", "")
+	if want := []string{"shop.contoso.com", "10.0.0.4", "ops@contoso.com", "spiffe://contoso.com/shop"}; err != nil || !slices.Equal(got.Names, want) {
+		t.Errorf("got %v, %v; want %v", got.Names, err, want)
+	}
+}
+
+// Made with: openssl req -new -x509 -newkey ec -pkeyopt ec_paramgen_curve:secp256k1
+const secp256k1 = "MIIBaDCCAQ6gAwIBAgIJALZp4IXbd6+7MAoGCCqGSM49BAMCMBkxFzAVBgNVBAMMDmsxLmNvbnRvc28uY29tMB4XDTI2MTIxNjA3NDIyNloXDTI3MTIxNjA3NDIyNlowGTEXMBUGA1UEAwwOazEuY29udG9zby5jb20wVjAQBgcqhkjOPQIBBgUrgQQACgNCAASFxW+5Gcw5ElaU4XMCw3B8H/vpNR6h8ynLD50zhCO2sJQzw6MtzCmKBFFwhTMywxnR1AYAyPXddEahUTK1Zcyvo0IwQDAZBgNVHREEEjAQgg5rMS5jb250b3NvLmNvbTAOBgNVHQ8BAf8EBAMCB4AwEwYDVR0lBAwwCgYIKwYBBQUHAwEwCgYIKoZIzj0EAwIDSAAwRQIhAL5I0XRqk4I3iMXpYnRJmt9hvPf/YaELY9FuTAqOntwgAiBiPy3EDgYSPNl/1S6BLODUmR6UjiojaK25ey8oKn9qCw=="
+
+// Go cannot read every certificate that Key Vault can hold.
+func TestCertificateGoCannotRead(t *testing.T) {
+	der, err := base64.StdEncoding.DecodeString(secp256k1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	v := vault("myvault")
+	v.Certificates = []*fakeazure.Object{secret("k1", &fakeazure.Version{CER: der, NotBefore: t0, Expires: t0.AddDate(1, 0, 0)})}
+	client, _ := connect(fakeazure.New(v))
+	c, err := client.CertificateDetails(t.Context(), "myvault", "k1", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if c.Subject != "CN=k1" || !slices.Equal(c.Names, []string{"k1"}) || !c.NotAfter.Equal(t0.AddDate(1, 0, 0)) || len(c.Thumbprint) != 40 {
+		t.Errorf("got %+v", c)
+	}
+	if block, _ := pem.Decode([]byte(c.PEM)); block == nil || string(block.Bytes) != string(der) {
+		t.Errorf("not the certificate in PEM form: %q", c.PEM)
+	}
+}
+
 func TestNamesAreChecked(t *testing.T) {
 	az := fakeazure.New(vault("myvault"))
 	client, cred := connect(az)
 	for _, name := range []string{
 		"", "a", "my.vault", "myvault.vault.azure.net", "evil.example/", "evil.example#", "evil.example?", "user@evil", "../x", "my vault", "my_vault",
 		"-vault", "vault-", "my--vault", "1vault", strings.Repeat("a", 25), "myvault\n", "ｍyvault",
+		"\u212aeyvault", "\u0130tvault", // these turn into k and i in lower case
 	} {
 		for _, err := range pages(t.Context(), client, name, Secret) {
 			if err == nil {
@@ -354,9 +517,17 @@ func TestNamesAreChecked(t *testing.T) {
 	if n := len(az.Requests()); n != 0 || len(cred.asked) != 0 {
 		t.Errorf("%d requests and %d tokens for malformed names", n, len(cred.asked))
 	}
-	// Azure shows vault names in whatever case they were typed.
-	if _, err := client.Versions(t.Context(), "MyVault", Secret, "a"); err != nil {
-		t.Errorf("rejected a valid name: %v", err)
+}
+
+// Azure shows vault names in whatever case they were typed.
+func TestVaultNamesIgnoreCase(t *testing.T) {
+	v := vault("MyVault")
+	v.Secrets = []*fakeazure.Object{secret("a")}
+	client, _ := connect(fakeazure.New(v))
+	for _, name := range []string{"MyVault", "myvault"} {
+		if got := all(t, client, name, Secret); len(got) != 1 {
+			t.Errorf("%s: got %d secrets", name, len(got))
+		}
 	}
 }
 
@@ -450,11 +621,20 @@ func TestProblems(t *testing.T) {
 		{"private endpoint only", refused(fakeazure.PrivateOnly), "myvault", Problem{Reason: PrivateOnly}, "Public network access is disabled"},
 		{"firewall in an unknown form", answer(403, `{"error":{"code":"Forbidden","message":"Request was not allowed by NSP rules and the client address is not authorized\r\nClient address: 2001:db8::1\r\n","innererror":{"code":"ForbiddenByNsp"}}}`),
 			"myvault", Problem{Reason: Firewall, Address: "2001:db8::1"}, "NSP rules"},
+		{"firewall as the documentation shows it", answer(403, `{"error":{"code":"Forbidden","message":"Client address (203.0.113.7) is not authorized and caller is not a trusted service","innererror":{"code":"ForbiddenByFirewall"}}}`),
+			"myvault", Problem{Reason: Firewall, Address: "203.0.113.7"}, "is not authorized"},
 		{"disabled", refused("SecretDisabled"), "myvault", Problem{Reason: Disabled}, "Refused"},
 		{"some other refusal", refused("ForbiddenByPolicy"), "myvault", Problem{Reason: Other}, "Refused"},
 		{"no such vault", nil, "gone", Problem{Reason: Unreachable}, "no such host"},
 		{"throttled", answer(429, `{"error":{"code":"Throttled","message":"Too many"}}`), "myvault", Problem{Reason: Throttled}, "Too many"},
-		{"a proxy in the way", answer(502, `<html><body>Corporate proxy</body></html>`), "myvault", Problem{Reason: Other}, "Azure answered 502"},
+		{"a gateway in trouble", answer(502, `<html><body>Bad gateway</body></html>`), "myvault", Problem{Reason: Other}, "Azure answered 502"},
+		{"a proxy in the way", func(az *fakeazure.Azure, _ *fakeazure.Vault) {
+			az.Intercept = func(w http.ResponseWriter, r *http.Request) bool {
+				w.Header().Set("Content-Type", "text/html")
+				_, _ = w.Write([]byte("<html><body>Blocked</body></html>"))
+				return true
+			}
+		}, "myvault", Problem{Reason: Intercepted}, "instead of myvault.vault.azure.net"},
 		{"empty answer", answer(403, ``), "myvault", Problem{Reason: Other}, "Azure answered 403"},
 		{"wrong tenant", answer(401, `{"error":{"code":"Unauthorized","message":"AKV10032: Invalid issuer. Expected one of https://sts.windows.net/x/"}}`), "myvault", Problem{Reason: WrongTenant}, "AKV10032"},
 	} {
@@ -480,6 +660,27 @@ func TestProblems(t *testing.T) {
 				t.Errorf("message is not fit to show: %q", got.Message)
 			}
 		})
+	}
+}
+
+// Resource Graph puts what is wrong into the details.
+func TestExplainResourceGraph(t *testing.T) {
+	az := fakeazure.New()
+	az.Intercept = func(w http.ResponseWriter, r *http.Request) bool {
+		w.WriteHeader(http.StatusBadRequest)
+		_, _ = w.Write([]byte(`{"error":{"code":"BadRequest","message":"Please provide below info when asking for support: correlationId = 1.","details":[{"code":"InvalidQuery","message":"Query is invalid."},{"code":"Operator_FailedToResolveEntity","message":"Failed to resolve scalar expression named 'tags'"}]}}`))
+		return true
+	}
+	client, _ := connect(az)
+	_, err := client.Vaults(t.Context())
+	if got, want := Explain(err), "Query is invalid.\nFailed to resolve scalar expression named 'tags'\nPlease provide below info when asking for support: correlationId = 1."; got.Message != want {
+		t.Errorf("got %q, want %q", got.Message, want)
+	}
+}
+
+func TestExplainALostConnection(t *testing.T) {
+	if got := Explain(fmt.Errorf("reading the answer: %w", io.ErrUnexpectedEOF)); got.Reason != Unreachable {
+		t.Errorf("got %+v", got)
 	}
 }
 

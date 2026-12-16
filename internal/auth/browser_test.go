@@ -14,9 +14,11 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
+	"syscall"
 	"testing"
 	"time"
 
@@ -40,6 +42,7 @@ type entra struct {
 	status  int                // answer token requests with this status
 	refuse  func(grant) string // OAuth error code, "" to issue a token
 	stall   chan struct{}      // closed when a refresh arrives, which then waits to be cancelled
+	garble  bool               // answer with a token nobody can read
 }
 
 type grant struct{ Kind, Tenant, Scope string }
@@ -103,9 +106,13 @@ func (e *entra) token(r *http.Request, tenant string) (*http.Response, error) {
 		"iss": "https://login.microsoftonline.com/" + tenant + "/v2.0", "aud": form.Get("client_id"),
 	}
 	info, _ := json.Marshal(map[string]string{"uid": "ana", "utid": string(contoso)})
+	idToken := jwt(e.t, id)
+	if e.garble {
+		idToken = "not a token"
+	}
 	return reply(r, 200, map[string]any{
 		"token_type": "Bearer", "expires_in": 3600, "scope": scope,
-		"access_token": jwt(e.t, claims), "refresh_token": "refresh-" + rand.Text(), "id_token": jwt(e.t, id),
+		"access_token": jwt(e.t, claims), "refresh_token": "refresh-" + rand.Text(), "id_token": idToken,
 		"client_info": base64.RawURLEncoding.EncodeToString(info),
 	})
 }
@@ -281,20 +288,37 @@ func TestBrowserSignInAnswersAChallenge(t *testing.T) {
 	}
 }
 
+// The window shows these errors, so they have to be readable, and they must not
+// hold what Microsoft's libraries put into them: whole responses, tokens
+// included.
 func TestBrowserSignInFails(t *testing.T) {
-	b := newBrowser(t, &entra{t: t})
-	for name, answer := range map[string]func(url.Values) url.Values{
-		"the user declines": func(page url.Values) url.Values {
+	for _, tt := range []struct {
+		name   string
+		answer func(url.Values) url.Values
+		entra  func(*entra)
+		want   string
+	}{
+		{"the user declines", func(page url.Values) url.Values {
 			return url.Values{"error": {"access_denied"}, "error_description": {"AADSTS65004: User declined."}, "state": {page.Get("state")}}
-		},
-		"another website answers": func(url.Values) url.Values {
+		}, func(*entra) {}, "AADSTS65004: User declined."},
+		{"another website answers", func(url.Values) url.Values {
 			return url.Values{"code": {"attacker-code"}, "state": {"guess"}}
-		},
+		}, func(*entra) {}, "mismatched"},
+		{"Microsoft refuses", approves, func(e *entra) { e.refuse = func(grant) string { return "invalid_grant" } }, "AADSTS50076: more proof needed."},
+		{"Microsoft is down", approves, func(e *entra) { e.status = http.StatusServiceUnavailable }, "Microsoft's sign-in service answered Service Unavailable"},
+		{"Microsoft answers nonsense", approves, func(e *entra) { e.garble = true }, "json decode error"},
 	} {
-		t.Run(name, func(t *testing.T) {
-			userSignsIn(t, answer)
-			if s, _, err := b.SignIn(t.Context(), policy.TokenRequestOptions{}, ""); err == nil {
-				t.Errorf("signed in as %+v", s.Account)
+		t.Run(tt.name, func(t *testing.T) {
+			e := &entra{t: t}
+			tt.entra(e)
+			b := newBrowser(t, e)
+			userSignsIn(t, tt.answer)
+			s, _, err := b.SignIn(t.Context(), policy.TokenRequestOptions{}, "")
+			if err == nil {
+				t.Fatalf("signed in as %+v", s.Account)
+			}
+			if got := err.Error(); !strings.Contains(got, tt.want) || strings.ContainsAny(got, "{\n") || strings.Contains(got, "Credential") {
+				t.Errorf("the user would read %q, want %q", got, tt.want)
 			}
 		})
 	}
@@ -374,6 +398,19 @@ func TestOutagesAreNotSignedOut(t *testing.T) {
 	}
 }
 
+func TestCancelledIsNotSignedOut(t *testing.T) {
+	b := newBrowser(t, &entra{t: t})
+	userSignsIn(t, approves)
+	s, _ := signIn(t, b)
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	_, err := s.Credential().GetToken(ctx, policy.TokenRequestOptions{Scopes: []string{vaultScope}})
+	var need *SignInRequiredError
+	if !errors.Is(err, context.Canceled) || errors.As(err, &need) {
+		t.Errorf("got %v, want context.Canceled", err)
+	}
+}
+
 func TestExpiredSignIn(t *testing.T) {
 	e := &entra{t: t}
 	b := newBrowser(t, e)
@@ -413,6 +450,9 @@ func TestSignOut(t *testing.T) {
 	e.set(func() { e.grants = nil })
 	if err := token(t, s, vaultScope); !errors.As(err, &need) || !strings.Contains(err.Error(), "signed out") {
 		t.Errorf("an old session does not know the user signed out: %v", err)
+	}
+	if need == nil || need.Request.TenantID != string(contoso) || !slices.Equal(need.Request.Scopes, []string{vaultScope}) {
+		t.Errorf("the error lost what was asked for: %+v", need)
 	}
 	if len(e.grants) != 0 {
 		t.Errorf("an old session still asks for tokens: %v", e.grants)
@@ -457,17 +497,33 @@ func TestSignOutDuringARefresh(t *testing.T) {
 	}
 }
 
+// askForToken sends what the SDK sends to get a token.
+func askForToken(ctx context.Context, c *browserCredential) error {
+	r, err := http.NewRequestWithContext(ctx, http.MethodPost, "https://login.microsoftonline.com/organizations/oauth2/v2.0/token", strings.NewReader("grant_type=refresh_token&scope=x"))
+	if err != nil {
+		return err
+	}
+	resp, err := observer{c.browser.client}.Do(r)
+	if err == nil {
+		resp.Body.Close()
+	}
+	return err
+}
+
 func TestSignOutWaitsForWritesInProgress(t *testing.T) {
 	b := newBrowser(t, &entra{t: t})
 	c, _, err := b.credential(azidentity.AuthenticationRecord{}, "")
 	if err != nil {
 		t.Fatal(err)
 	}
-	started := make(chan struct{})
+	answered := make(chan struct{})
 	var wrote atomic.Bool
 	go func() {
-		_ = c.use(context.Background(), func(ctx context.Context) error {
-			close(started)
+		_ = c.use(context.Background(), policy.TokenRequestOptions{}, func(ctx context.Context) error {
+			if err := askForToken(ctx, c); err != nil {
+				t.Error(err)
+			}
+			close(answered)
 			select {
 			case <-ctx.Done():
 			case <-time.After(5 * time.Second):
@@ -478,11 +534,72 @@ func TestSignOutWaitsForWritesInProgress(t *testing.T) {
 			return nil
 		})
 	}()
-	<-started
+	<-answered
 	if err := b.SignOut(t.Context()); err != nil {
 		t.Fatal(err)
 	}
 	if !wrote.Load() {
 		t.Error("deleted the tokens while a request could still write them back")
+	}
+}
+
+// A sign-in can wait in the browser for minutes. Signing out must not wait for
+// it, and it must not bring in tokens when it goes on at last.
+func TestSignOutDuringASignIn(t *testing.T) {
+	e := &entra{t: t}
+	b := newBrowser(t, e)
+	c, _, err := b.credential(azidentity.AuthenticationRecord{}, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = c.use(t.Context(), policy.TokenRequestOptions{}, func(ctx context.Context) error {
+		done := make(chan error, 1)
+		go func() { done <- b.SignOut(context.Background()) }()
+		select {
+		case err := <-done:
+			if err != nil {
+				t.Error(err)
+			}
+		case <-time.After(5 * time.Second):
+			t.Error("signing out waits for the browser")
+		}
+		// The cancellation can arrive late, so it must not be the only safeguard.
+		if err := askForToken(context.WithoutCancel(ctx), c); err == nil {
+			t.Error("asked for a token after signing out")
+		}
+		return nil
+	})
+	if len(e.grants) != 0 {
+		t.Errorf("got tokens after signing out: %v", e.grants)
+	}
+}
+
+// On some Linux desktops the program that opens a page ends only when the
+// browser does.
+func TestBrowserLauncherThatDoesNotReturn(t *testing.T) {
+	b := newBrowser(t, &entra{t: t})
+	dir := t.TempDir()
+	pid := filepath.Join(dir, "pid")
+	for _, name := range []string{"open", "xdg-open"} {
+		script(t, filepath.Join(dir, name), `echo $$ > '`+pid+`'; exec sleep 30`)
+	}
+	t.Setenv("PATH", dir+":/usr/bin:/bin")
+	t.Cleanup(func() {
+		raw, _ := os.ReadFile(pid)
+		if n, err := strconv.Atoi(strings.TrimSpace(string(raw))); err == nil {
+			_ = syscall.Kill(n, syscall.SIGKILL)
+		}
+	})
+	start := time.Now()
+	ctx, cancel := context.WithTimeout(t.Context(), 500*time.Millisecond)
+	defer cancel()
+	if _, _, err := b.SignIn(ctx, policy.TokenRequestOptions{}, ""); !errors.Is(err, context.DeadlineExceeded) {
+		t.Errorf("got %v, want context.DeadlineExceeded", err)
+	}
+	if err := b.SignOut(t.Context()); err != nil {
+		t.Error(err)
+	}
+	if d := time.Since(start); d > 5*time.Second {
+		t.Errorf("stuck for %v", d)
 	}
 }

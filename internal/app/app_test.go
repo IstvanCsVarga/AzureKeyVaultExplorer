@@ -226,7 +226,7 @@ func TestStart(t *testing.T) {
 func TestSignIn(t *testing.T) {
 	f := start(t, `{"signIn":"none"}`)
 	f.Start(t.Context())
-	s, err := f.SignIn(t.Context())
+	s, err := f.SignIn(t.Context(), "")
 	if err != nil || !s.SignedIn || s.Method != auth.MethodBrowser || s.Tenant != home {
 		t.Fatalf("got %+v, %v", s, err)
 	}
@@ -239,17 +239,29 @@ func TestSignIn(t *testing.T) {
 	}
 }
 
+// problem returns what the window gets to see of an error.
+func problem(t *testing.T, err error) Problem {
+	t.Helper()
+	var f failure
+	if !errors.As(err, &f) {
+		t.Fatalf("the window cannot use %T: %v", err, err)
+	}
+	return *f.Problem
+}
+
 // Azure may ask for a new sign-in in the middle of work, for one vault or for
 // another tenant. The browser has to ask for exactly that, and the user has to
 // end up where they wanted to be.
-func TestSignInOnRequest(t *testing.T) {
-	t.Run("for a vault", func(t *testing.T) {
+func TestSignInSolvesAProblem(t *testing.T) {
+	t.Run("in a vault", func(t *testing.T) {
 		f := signedIn(t)
 		f.login.needs[string(home)] = true
-		if _, err := f.Items(t.Context(), "payments-prod", azure.Secret, ""); reason(err) != azure.SignIn {
-			t.Fatalf("got %v", err)
+		_, err := f.Items(t.Context(), "payments-prod", azure.Secret, "")
+		p := problem(t, err)
+		if p.Reason != azure.SignIn || p.SignIn == "" || p.Message != "Azure wants to check that it is still you" {
+			t.Fatalf("got %+v", p)
 		}
-		s, err := f.SignIn(t.Context())
+		s, err := f.SignIn(t.Context(), p.SignIn)
 		if err != nil || s.Tenant != home {
 			t.Fatalf("got %+v, %v", s, err)
 		}
@@ -259,21 +271,20 @@ func TestSignInOnRequest(t *testing.T) {
 		if _, err := f.Items(t.Context(), "payments-prod", azure.Secret, ""); err != nil {
 			t.Errorf("after signing in: %v", err)
 		}
-		if _, err := f.SignIn(t.Context()); err != nil || len(f.login.asked[1].Scopes) != 0 {
-			t.Errorf("an answered request was asked again: %+v, %v", f.login.asked[1], err)
-		}
 	})
-	t.Run("for another tenant", func(t *testing.T) {
+	t.Run("in another tenant", func(t *testing.T) {
 		f := signedIn(t)
 		f.login.needs[string(other)] = true
-		if _, err := f.SwitchTenant(t.Context(), string(other)); reason(err) != azure.SignIn {
-			t.Fatalf("got %v", err)
+		_, err := f.SwitchTenant(t.Context(), string(other))
+		p := problem(t, err)
+		if p.Reason != azure.SignIn {
+			t.Fatalf("got %+v", p)
 		}
-		if s, err := f.SignIn(t.Context()); err != nil || s.Tenant != other {
+		if s, err := f.SignIn(t.Context(), p.SignIn); err != nil || s.Tenant != other {
 			t.Errorf("got %+v, %v; want to be in the other tenant", s, err)
 		}
 	})
-	t.Run("for a vault in another tenant", func(t *testing.T) {
+	t.Run("in a vault of another tenant", func(t *testing.T) {
 		f := signedIn(t)
 		f.login.needs[string(other)] = true
 		f.azure.Intercept = func(w http.ResponseWriter, r *http.Request) bool {
@@ -284,26 +295,43 @@ func TestSignInOnRequest(t *testing.T) {
 			w.WriteHeader(http.StatusUnauthorized)
 			return true
 		}
-		if _, err := f.Items(t.Context(), "payments-prod", azure.Secret, ""); reason(err) != azure.SignIn {
-			t.Fatalf("got %v", err)
+		_, err := f.Items(t.Context(), "payments-prod", azure.Secret, "")
+		p := problem(t, err)
+		if p.Reason != azure.WrongTenant || p.Tenant != string(other) {
+			t.Fatalf("got %+v, want to hear about the other tenant", p)
 		}
-		if s, err := f.SignIn(t.Context()); err != nil || s.Tenant != home || f.login.asked[0].TenantID != string(other) {
+		if s, err := f.SignIn(t.Context(), p.SignIn); err != nil || s.Tenant != home || f.login.asked[0].TenantID != string(other) {
 			t.Errorf("got %+v, %v after asking for %+v; want to stay in the first tenant", s, err, f.login.asked)
 		}
 	})
-	t.Run("but not forever", func(t *testing.T) {
+	t.Run("and no other", func(t *testing.T) {
 		f := signedIn(t)
-		f.login.needs[string(other)] = true
-		_, _ = f.SwitchTenant(t.Context(), string(other))
-		f.login.signIn = errors.New("you are not a member of this tenant")
-		if _, err := f.SignIn(t.Context()); reason(err) != azure.Other {
-			t.Fatalf("got %v", err)
+		f.login.needs[string(home)], f.login.needs[string(other)] = true, true
+		_, err := f.Items(t.Context(), "payments-prod", azure.Secret, "")
+		vault := problem(t, err)
+		_, _ = f.SwitchTenant(t.Context(), string(other)) // the user tries this, then goes back to the vault
+		if s, err := f.SignIn(t.Context(), vault.SignIn); err != nil || s.Tenant != home || f.login.asked[0].TenantID != string(home) {
+			t.Errorf("got %+v, %v after asking for %+v", s, err, f.login.asked)
 		}
-		f.login.signIn = nil
-		if s, err := f.SignIn(t.Context()); err != nil || s.Tenant != home {
-			t.Errorf("stuck on a tenant that does not let the user in: %+v, %v", s, err)
+		// Whoever signs in without a problem wants to start afresh.
+		for _, unrelated := range []string{"", vault.SignIn, "made up"} {
+			f.login.asked = nil
+			if _, err := f.SignIn(t.Context(), unrelated); err != nil || f.login.asked[0].TenantID != "" || len(f.login.asked[0].Scopes) != 0 {
+				t.Errorf("%q: %v after asking for %+v", unrelated, err, f.login.asked)
+			}
 		}
 	})
+}
+
+func TestAFailedSignInChangesNothing(t *testing.T) {
+	f := signedIn(t)
+	f.login.signIn = errors.New("you are not a member of this tenant")
+	if _, err := f.SignIn(t.Context(), ""); problem(t, err).Message != "you are not a member of this tenant" {
+		t.Errorf("got %v", err)
+	}
+	if _, err := f.Vaults(t.Context()); err != nil {
+		t.Errorf("lost the session: %v", err)
+	}
 }
 
 func TestUseCLI(t *testing.T) {

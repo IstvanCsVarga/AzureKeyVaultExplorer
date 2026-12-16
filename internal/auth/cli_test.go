@@ -4,7 +4,10 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -54,6 +57,64 @@ func TestCLITokensAreReused(t *testing.T) {
 	get(contoso, "short/.default")
 	if len(runs) != 5 {
 		t.Error("reused a token that is about to expire")
+	}
+}
+
+// az can take long, for example when a tenant does not answer.
+func TestCLITokensDoNotHoldEachOtherUp(t *testing.T) {
+	var runs atomic.Int32
+	release := make(chan struct{})
+	c := &cliCredential{run: func(_ context.Context, args ...string) ([]byte, error) {
+		runs.Add(1)
+		if slices.Contains(args, string(fabrikam)) {
+			<-release
+		}
+		return []byte(tokenJSON("t", time.Hour)), nil
+	}}
+	slow := policy.TokenRequestOptions{TenantID: string(fabrikam), Scopes: []string{armScope}}
+	var wg sync.WaitGroup
+	for range 3 {
+		wg.Go(func() {
+			if _, err := c.GetToken(t.Context(), slow); err != nil {
+				t.Error(err)
+			}
+		})
+	}
+	for runs.Load() == 0 {
+		time.Sleep(time.Millisecond)
+	}
+
+	quick := make(chan error, 1)
+	go func() {
+		_, err := c.GetToken(t.Context(), policy.TokenRequestOptions{TenantID: string(contoso), Scopes: []string{armScope}})
+		quick <- err
+	}()
+	select {
+	case err := <-quick:
+		if err != nil {
+			t.Error(err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Error("one tenant waits for another")
+	}
+
+	ctx, cancel := context.WithTimeout(t.Context(), 50*time.Millisecond)
+	defer cancel()
+	impatient := make(chan error, 1)
+	go func() { _, err := c.GetToken(ctx, slow); impatient <- err }()
+	select {
+	case err := <-impatient:
+		if !errors.Is(err, context.DeadlineExceeded) {
+			t.Errorf("got %v, want context.DeadlineExceeded", err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Error("cannot give up while az is running for someone else")
+	}
+
+	close(release)
+	wg.Wait()
+	if n := runs.Load(); n != 2 {
+		t.Errorf("az ran %d times for 2 tokens", n)
 	}
 }
 

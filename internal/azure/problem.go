@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net"
 	"net/http"
 	"net/netip"
@@ -12,6 +13,8 @@ import (
 
 	"github.com/Azure/azure-sdk-for-go/sdk/azcore"
 	"github.com/Azure/azure-sdk-for-go/sdk/azcore/runtime"
+
+	"github.com/IstvanCsVarga/strongroom/internal/egress"
 )
 
 // Reason sorts Azure's errors by what the user can do about them.
@@ -24,6 +27,7 @@ const (
 	PrivateOnly Reason = "private-only" // the vault only accepts private connections
 	WrongTenant Reason = "wrong-tenant" // the vault belongs to another tenant
 	Unreachable Reason = "unreachable"  // offline, deleted, or only known to a private network
+	Intercepted Reason = "intercepted"  // something on the network answers instead of Azure
 	NotFound    Reason = "not-found"
 	Disabled    Reason = "disabled"
 	Throttled   Reason = "throttled"
@@ -38,7 +42,7 @@ type Problem struct {
 	Address string `json:"address"` // the user's address as the vault's firewall saw it
 }
 
-var clientAddress = regexp.MustCompile(`Client address: ([0-9A-Fa-f.:]+)`)
+var clientAddress = regexp.MustCompile(`Client address:? \(?([0-9A-Fa-f.:]+)`)
 
 // Explain returns nil for a nil error.
 func Explain(err error) *Problem {
@@ -49,8 +53,12 @@ func Explain(err error) *Problem {
 	if errors.As(err, &refused) {
 		return explainResponse(refused)
 	}
+	var intercepted *egress.InterceptedError
+	if errors.As(err, &intercepted) {
+		return &Problem{Reason: Intercepted, Message: intercepted.Error()}
+	}
 	var network net.Error
-	if errors.As(err, &network) {
+	if errors.As(err, &network) || errors.Is(err, io.ErrUnexpectedEOF) {
 		return &Problem{Reason: Unreachable, Message: err.Error()}
 	}
 	return &Problem{Reason: Other, Message: err.Error()}
@@ -63,6 +71,9 @@ func explainResponse(refused *azcore.ResponseError) *Problem {
 			Inner   struct {
 				Code string `json:"code"`
 			} `json:"innererror"`
+			Details []struct { // where Resource Graph puts what is wrong
+				Message string `json:"message"`
+			} `json:"details"`
 		} `json:"error"`
 	}
 	if refused.RawResponse != nil {
@@ -70,7 +81,12 @@ func explainResponse(refused *azcore.ResponseError) *Problem {
 			_ = json.Unmarshal(raw, &body) // not JSON if a proxy answered
 		}
 	}
-	p := &Problem{Reason: Other, Message: strings.TrimSpace(strings.ReplaceAll(body.Error.Message, "\r\n", "\n"))}
+	var message strings.Builder
+	for _, d := range body.Error.Details {
+		message.WriteString(d.Message + "\n")
+	}
+	message.WriteString(body.Error.Message)
+	p := &Problem{Reason: Other, Message: strings.TrimSpace(strings.ReplaceAll(message.String(), "\r\n", "\n"))}
 	if p.Message == "" {
 		p.Message = fmt.Sprintf("Azure answered %d %s", refused.StatusCode, http.StatusText(refused.StatusCode))
 	}

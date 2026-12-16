@@ -42,21 +42,29 @@ func FromCLI(ctx context.Context, tenant TenantID) (*Session, error) {
 // azidentity has a credential like this, but it runs az through a shell and
 // would flash a console window on Windows for every token.
 type cliCredential struct {
-	run func(ctx context.Context, args ...string) ([]byte, error)
+	run    func(ctx context.Context, args ...string) ([]byte, error)
+	tokens sync.Map // of *cliToken by tenant and scope
+}
 
-	mu     sync.Mutex
-	tokens map[string]azcore.AccessToken
+type cliToken struct {
+	turn chan struct{} // full while someone uses the token or waits for az
+	azcore.AccessToken
 }
 
 func (c *cliCredential) GetToken(ctx context.Context, o policy.TokenRequestOptions) (azcore.AccessToken, error) {
 	if len(o.Scopes) != 1 {
 		return azcore.AccessToken{}, errors.New("the Azure CLI needs exactly one scope")
 	}
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	key := o.TenantID + " " + o.Scopes[0]
+	entry, _ := c.tokens.LoadOrStore(o.TenantID+" "+o.Scopes[0], &cliToken{turn: make(chan struct{}, 1)})
+	tk := entry.(*cliToken)
+	select {
+	case tk.turn <- struct{}{}:
+		defer func() { <-tk.turn }()
+	case <-ctx.Done():
+		return azcore.AccessToken{}, ctx.Err()
+	}
 	if o.Claims != "" {
-		delete(c.tokens, key)
+		tk.AccessToken = azcore.AccessToken{}
 		login := "az login"
 		if o.TenantID != "" {
 			login += " --tenant " + o.TenantID
@@ -64,8 +72,8 @@ func (c *cliCredential) GetToken(ctx context.Context, o policy.TokenRequestOptio
 		login += " --claims-challenge " + base64.StdEncoding.EncodeToString([]byte(o.Claims))
 		return azcore.AccessToken{}, &SignInRequiredError{o, fmt.Errorf("Azure asks for more proof that it is you. Sign in with the browser, or run: %s", login)}
 	}
-	if tk, ok := c.tokens[key]; ok && time.Until(tk.ExpiresOn) > 5*time.Minute {
-		return tk, nil
+	if time.Until(tk.ExpiresOn) > 5*time.Minute {
+		return tk.AccessToken, nil
 	}
 
 	args := []string{"account", "get-access-token", "--output", "json", "--resource", strings.TrimSuffix(o.Scopes[0], "/.default")}
@@ -79,20 +87,21 @@ func (c *cliCredential) GetToken(ctx context.Context, o policy.TokenRequestOptio
 		if reason == "" {
 			reason = "the Azure CLI failed: " + exit.Error()
 		}
-		return azcore.AccessToken{}, &SignInRequiredError{o, errors.New(reason)}
+		// az fails the same way if it is offline, but then does not suggest this.
+		if strings.Contains(reason, "az login") {
+			return azcore.AccessToken{}, &SignInRequiredError{o, errors.New(reason)}
+		}
+		return azcore.AccessToken{}, errors.New(reason)
 	}
 	if err != nil {
 		return azcore.AccessToken{}, err
 	}
-	tk, err := parseCLIToken(out)
+	fresh, err := parseCLIToken(out)
 	if err != nil {
 		return azcore.AccessToken{}, err
 	}
-	if c.tokens == nil {
-		c.tokens = map[string]azcore.AccessToken{}
-	}
-	c.tokens[key] = tk
-	return tk, nil
+	tk.AccessToken = fresh
+	return fresh, nil
 }
 
 func parseCLIToken(out []byte) (azcore.AccessToken, error) {

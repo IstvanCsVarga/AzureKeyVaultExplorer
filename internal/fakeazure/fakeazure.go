@@ -135,11 +135,11 @@ func (a *Azure) RoundTrip(r *http.Request) (*http.Response, error) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	w := httptest.NewRecorder()
-	host, vault, isVault := strings.Cut(r.URL.Host, ".")
+	host, vault, isVault := strings.Cut(r.URL.Hostname(), ".")
 	a.requests = append(a.requests, fmt.Sprintf("%s %s %s", r.Method, host, r.URL.Path))
 	switch {
 	case a.Intercept != nil && a.Intercept(w, r):
-	case r.URL.Host == "management.azure.com":
+	case r.URL.Hostname() == "management.azure.com":
 		a.arm.ServeHTTP(w, r)
 	case isVault && vault == "vault.azure.net":
 		v := a.vault(host)
@@ -156,7 +156,7 @@ func (a *Azure) RoundTrip(r *http.Request) (*http.Response, error) {
 }
 
 func (a *Azure) vault(name string) *Vault {
-	i := slices.IndexFunc(a.vaults, func(v *Vault) bool { return v.Name == name })
+	i := slices.IndexFunc(a.vaults, func(v *Vault) bool { return strings.EqualFold(v.Name, name) })
 	if i < 0 {
 		return nil
 	}
@@ -290,10 +290,11 @@ func (a *Azure) versions(kind string) http.HandlerFunc {
 
 func page(w http.ResponseWriter, r *http.Request, items []map[string]any) {
 	from, _ := strconv.Atoi(r.URL.Query().Get("$skiptoken"))
+	from = min(from, len(items)) // items can be gone by now
 	to := min(from+pageSize, len(items))
 	answer := map[string]any{"value": items[from:to], "nextLink": nil}
 	if to < len(items) {
-		answer["nextLink"] = fmt.Sprintf("https://%s%s?api-version=%s&$skiptoken=%d&maxresults=%d", r.URL.Host, r.URL.Path, r.URL.Query().Get("api-version"), to, pageSize)
+		answer["nextLink"] = fmt.Sprintf("https://%s:443%s?api-version=%s&$skiptoken=%d&maxresults=%d", r.URL.Hostname(), r.URL.Path, r.URL.Query().Get("api-version"), to, pageSize)
 	}
 	reply(w, http.StatusOK, answer)
 }
@@ -316,8 +317,8 @@ func (a *Azure) get(kind string) http.HandlerFunc {
 			fail(w, http.StatusNotFound, singular+"NotFound", fmt.Sprintf("A %s with (name/id) %s was not found in this key vault. If you recently deleted this %[1]s you may be able to recover it using the correct recovery command. For help resolving this issue, please see https://go.microsoft.com/fwlink/?linkid=2125182", strings.ToLower(singular), r.PathValue("name")), "")
 			return
 		}
-		if ver.Disabled && kind == "secrets" {
-			fail(w, http.StatusForbidden, "Forbidden", "Operation get is not allowed on a disabled secret.", "SecretDisabled")
+		if ver.Disabled && kind != "certificates" {
+			fail(w, http.StatusForbidden, "Forbidden", "Operation get is not allowed on a disabled "+strings.ToLower(singular)+".", singular+"Disabled")
 			return
 		}
 		answer := describe(v, kind, o, ver, true)
@@ -336,7 +337,10 @@ func (a *Azure) get(kind string) http.HandlerFunc {
 			answer["kid"] = base + "keys/" + o.Name + "/" + ver.ID
 			answer["sid"] = base + "secrets/" + o.Name + "/" + ver.ID
 			answer["cer"] = base64.StdEncoding.EncodeToString(ver.CER)
-			answer["policy"] = map[string]any{"secret_props": map[string]any{"contentType": cmpOr(ver.ContentType, "application/x-pkcs12")}}
+			answer["policy"] = map[string]any{
+				"secret_props": map[string]any{"contentType": cmpOr(ver.ContentType, "application/x-pkcs12")},
+				"x509_props":   map[string]any{"subject": "CN=" + o.Name, "sans": map[string]any{"dns_names": []string{o.Name}}},
+			}
 		}
 		reply(w, http.StatusOK, answer)
 	}

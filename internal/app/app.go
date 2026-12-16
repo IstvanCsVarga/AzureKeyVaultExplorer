@@ -7,11 +7,13 @@ package app
 
 import (
 	"context"
+	"crypto/rand"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
 	"slices"
+	"strings"
 	"sync"
 	"time"
 
@@ -46,88 +48,105 @@ type Options struct {
 type Service struct {
 	o Options
 
-	mu   sync.Mutex
-	conn *connection // nil while signed out
-	want signIn
+	mu    sync.Mutex
+	conn  *connection       // nil while signed out
+	asked map[string]signIn // what Azure wants to be asked for, by Problem.SignIn
 }
 
-// signIn is what Azure asked for last, to be answered at the next sign-in.
+// signIn is what a sign-in has to ask for to solve a problem.
 type signIn struct {
 	request policy.TokenRequestOptions
 	tenant  auth.TenantID // where the user wants to be afterwards
 }
 
-func New(o Options) *Service { return &Service{o: o} }
+func New(o Options) *Service { return &Service{o: o, asked: map[string]signIn{}} }
 
 // State is who is signed in, and what went wrong if it should be someone.
 type State struct {
-	SignedIn bool           `json:"signedIn"`
-	Method   auth.Method    `json:"method"`
-	Account  string         `json:"account"`
-	Tenant   auth.TenantID  `json:"tenant"`
-	Problem  *azure.Problem `json:"problem"`
+	SignedIn bool          `json:"signedIn"`
+	Method   auth.Method   `json:"method"`
+	Account  string        `json:"account"`
+	Tenant   auth.TenantID `json:"tenant"`
+	Problem  *Problem      `json:"problem"`
+}
+
+// Problem tells the window what went wrong and what can be done about it.
+type Problem struct {
+	Reason  azure.Reason `json:"reason"`
+	Message string       `json:"message"` // in Azure's words
+	Address string       `json:"address"` // for Firewall: the user's address as the vault sees it
+	Tenant  string       `json:"tenant"`  // for WrongTenant: the one the vault is in
+	SignIn  string       `json:"signIn"`  // to solve it by signing in, pass this to Service.SignIn
 }
 
 // failure is the only kind of error the window gets. Other errors may hold
 // whole responses.
-type failure struct{ *azure.Problem }
+type failure struct{ *Problem }
 
 func (f failure) Error() string { return f.Message }
 
-func (s *Service) fail(err error) error {
+// fail turns an error of a request made with c, if any, into a failure.
+func (s *Service) fail(c *connection, err error) error {
 	if err == nil {
 		return nil
 	}
-	return failure{s.explain(err, "")}
+	return failure{s.explain(c, err, "")}
 }
 
-// explain sorts an error. If Azure wants the user to sign in, the next sign-in
-// will ask for just that and then go to tenant, or stay in the current one.
-func (s *Service) explain(err error, tenant auth.TenantID) *azure.Problem {
+// explain sorts an error. If the user has to sign in, they go to tenant
+// afterwards, or back to where they are if it is empty.
+func (s *Service) explain(c *connection, err error, tenant auth.TenantID) *Problem {
+	if err == nil {
+		return nil
+	}
 	if need := (*auth.SignInRequiredError)(nil); errors.As(err, &need) {
+		p := &Problem{Reason: azure.SignIn, Message: need.Err.Error(), SignIn: rand.Text()}
+		if c != nil && tenant == "" {
+			tenant = c.session.Tenant
+			if asked := need.Request.TenantID; asked != "" && !strings.EqualFold(asked, string(tenant)) {
+				p.Reason, p.Tenant = azure.WrongTenant, asked
+			}
+		}
 		s.mu.Lock()
 		defer s.mu.Unlock()
-		if tenant == "" && s.conn != nil {
-			tenant = s.conn.session.Tenant
-		}
-		s.want = signIn{need.Request, tenant}
-		return &azure.Problem{Reason: azure.SignIn, Message: need.Err.Error()}
+		s.asked[p.SignIn] = signIn{need.Request, tenant}
+		return p
 	}
 	if errors.Is(err, auth.ErrNoCLI) {
-		return &azure.Problem{Reason: azure.NoCLI, Message: err.Error()}
+		return &Problem{Reason: azure.NoCLI, Message: err.Error()}
 	}
-	return azure.Explain(err)
+	p := azure.Explain(err)
+	return &Problem{Reason: p.Reason, Message: p.Message, Address: p.Address}
 }
 
 func (s *Service) current() (*connection, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.conn == nil {
-		return nil, failure{&azure.Problem{Reason: azure.SignIn, Message: "nobody is signed in"}}
+		return nil, failure{&Problem{Reason: azure.SignIn, Message: "nobody is signed in"}}
 	}
 	return s.conn, nil
 }
 
-func (s *Service) state(p *azure.Problem) State {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if s.conn == nil {
+func (s *Service) state(p *Problem) State {
+	c, err := s.current()
+	if err != nil {
 		return State{Problem: p}
 	}
-	now := s.conn.session
+	now := c.session
 	return State{SignedIn: true, Method: now.Method, Account: now.Account.Name, Tenant: now.Tenant, Problem: p}
 }
 
 // connect makes session the current one and remembers how to get back to it.
-func (s *Service) connect(session *auth.Session, account json.RawMessage) State {
+func (s *Service) connect(session *auth.Session, account json.RawMessage) (*connection, error) {
+	c := newConnection(session, s.o.HTTP)
 	s.mu.Lock()
-	s.conn = newConnection(session, s.o.HTTP)
-	s.want = signIn{}
+	s.conn = c
+	clear(s.asked)
 	s.mu.Unlock()
-	err := s.o.Store.Update(func(v *store.Settings) {
+	return c, s.o.Store.Update(func(v *store.Settings) {
 		v.SignIn, v.TenantID, v.Account = string(session.Method), string(session.Tenant), account
 	})
-	return s.state(s.explain(err, ""))
 }
 
 // Start picks up the last session without asking the user anything.
@@ -148,35 +167,30 @@ func (s *Service) Start(ctx context.Context) State {
 		}
 	}
 	if err != nil {
-		return s.state(s.explain(err, tenant))
+		return s.state(s.explain(nil, err, tenant))
 	}
-	return s.connect(session, saved.Account)
+	c, err := s.connect(session, saved.Account)
+	return s.state(s.explain(c, err, ""))
 }
 
-// SignIn opens the browser and waits for the user.
-func (s *Service) SignIn(ctx context.Context) (State, error) {
-	s.mu.Lock()
-	want := s.want
+// SignIn opens the browser and waits for the user. To solve a problem, pass its
+// SignIn. Anything else starts afresh, in the account's own tenant.
+func (s *Service) SignIn(ctx context.Context, problem string) (State, error) {
 	var saved struct {
 		Username string `json:"username"`
 	}
 	_ = json.Unmarshal(s.o.Store.Get().Account, &saved) // there may be none
 	hint := saved.Username
-	if s.conn != nil {
-		hint = s.conn.session.Account.Name
+	if c, err := s.current(); err == nil {
+		hint = c.session.Account.Name
 	}
+	s.mu.Lock()
+	want := s.asked[problem]
 	s.mu.Unlock()
 
 	session, account, err := s.o.Auth.SignIn(ctx, want.request, hint)
 	if err != nil {
-		if ctx.Err() == nil {
-			// The same request may fail every time, for example in a tenant the
-			// user was removed from. Start afresh at the next try.
-			s.mu.Lock()
-			s.want = signIn{}
-			s.mu.Unlock()
-		}
-		return State{}, s.fail(err)
+		return State{}, s.fail(nil, err)
 	}
 	var back error
 	if want.tenant != "" && session.Tenant != want.tenant {
@@ -185,38 +199,36 @@ func (s *Service) SignIn(ctx context.Context) (State, error) {
 			session = there
 		}
 	}
-	state := s.connect(session, account)
+	c, err := s.connect(session, account)
 	if back != nil {
-		state.Problem = s.explain(back, want.tenant)
+		return s.state(s.explain(c, back, want.tenant)), nil
 	}
-	return state, nil
+	return s.state(s.explain(c, err, "")), nil
 }
 
 // UseCLI signs in with the Azure CLI's session, in the CLI's own tenant.
 func (s *Service) UseCLI(ctx context.Context) (State, error) {
 	session, err := s.o.Auth.FromCLI(ctx, "")
 	if err != nil {
-		return State{}, s.fail(err)
+		return State{}, s.fail(nil, err)
 	}
 	// Don't leave tokens behind that are no longer used.
-	err = s.o.Auth.SignOut(ctx)
-	state := s.connect(session, nil)
-	if err != nil {
-		state.Problem = s.explain(err, "")
-	}
-	return state, nil
+	left := s.o.Auth.SignOut(ctx)
+	c, err := s.connect(session, nil)
+	return s.state(s.explain(c, errors.Join(left, err), "")), nil
 }
 
 // SignOut forgets the session and deletes its tokens. The Azure CLI's own
 // session is left alone.
 func (s *Service) SignOut(ctx context.Context) State {
 	s.mu.Lock()
-	s.conn, s.want = nil, signIn{}
+	s.conn = nil
+	clear(s.asked)
 	s.mu.Unlock()
 	err := errors.Join(s.o.Auth.SignOut(ctx), s.o.Store.Update(func(v *store.Settings) {
 		v.SignIn, v.TenantID, v.Account = store.SignedOut, "", nil
 	}))
-	return s.state(s.explain(err, ""))
+	return s.state(s.explain(nil, err, ""))
 }
 
 // Tenants lists the tenants the user can switch to.
@@ -226,7 +238,7 @@ func (s *Service) Tenants(ctx context.Context) ([]auth.Tenant, error) {
 		return nil, err
 	}
 	tenants, err := c.azure.Tenants(ctx)
-	return tenants, s.fail(err)
+	return tenants, s.fail(c, err)
 }
 
 func (s *Service) SwitchTenant(ctx context.Context, id string) (State, error) {
@@ -236,13 +248,14 @@ func (s *Service) SwitchTenant(ctx context.Context, id string) (State, error) {
 	}
 	tenant, err := auth.ParseTenantID(id)
 	if err != nil {
-		return State{}, s.fail(err)
+		return State{}, s.fail(c, err)
 	}
 	session, err := c.session.Switch(ctx, tenant)
 	if err != nil {
-		return State{}, failure{s.explain(err, tenant)}
+		return State{}, failure{s.explain(c, err, tenant)}
 	}
-	return s.connect(session, s.o.Store.Get().Account), nil
+	c, err = s.connect(session, s.o.Store.Get().Account)
+	return s.state(s.explain(c, err, "")), nil
 }
 
 // Settings is what the window needs before anyone has signed in.
@@ -261,26 +274,26 @@ func (s *Service) Settings() Settings {
 
 func (s *Service) SetTheme(theme string) error {
 	if !slices.Contains(store.Themes, theme) {
-		return s.fail(fmt.Errorf("there is no theme %q", theme))
+		return s.fail(nil, fmt.Errorf("there is no theme %q", theme))
 	}
-	return s.fail(s.o.Store.Update(func(v *store.Settings) { v.Theme = theme }))
+	return s.fail(nil, s.o.Store.Update(func(v *store.Settings) { v.Theme = theme }))
 }
 
 // SetClipboardSeconds sets how long a copied secret stays. 0 means forever.
 func (s *Service) SetClipboardSeconds(seconds int) error {
 	if seconds < 0 || seconds > store.MaxClipboardSeconds {
-		return s.fail(fmt.Errorf("choose between 0 and %d seconds", store.MaxClipboardSeconds))
+		return s.fail(nil, fmt.Errorf("choose between 0 and %d seconds", store.MaxClipboardSeconds))
 	}
-	return s.fail(s.o.Store.Update(func(v *store.Settings) { v.ClipboardSeconds = seconds }))
+	return s.fail(nil, s.o.Store.Update(func(v *store.Settings) { v.ClipboardSeconds = seconds }))
 }
 
 func (s *Service) SetPinned(vault string, pinned bool) error {
 	if pinned {
 		if err := azure.CheckVault(vault); err != nil {
-			return s.fail(err)
+			return s.fail(nil, err)
 		}
 	}
-	return s.fail(s.o.Store.SetPinned(vault, pinned))
+	return s.fail(nil, s.o.Store.SetPinned(vault, pinned))
 }
 
 // Vaults lists the vaults that Azure shows the user in this tenant.
@@ -290,7 +303,7 @@ func (s *Service) Vaults(ctx context.Context) ([]azure.Vault, error) {
 		return nil, err
 	}
 	vaults, err := c.listVaults(ctx)
-	return vaults, s.fail(err)
+	return vaults, s.fail(c, err)
 }
 
 // FindVaults returns the names of the listed vaults that match.
@@ -311,7 +324,7 @@ func (s *Service) Items(ctx context.Context, vault string, kind azure.Kind, next
 		return Page{}, err
 	}
 	page, err := c.items(ctx, vault, kind, next)
-	return page, s.fail(err)
+	return page, s.fail(c, err)
 }
 
 // FindItems returns the items that match, written as kind/name. It searches
@@ -322,7 +335,7 @@ func (s *Service) FindItems(vault, query string, o search.Options) ([]string, er
 		return nil, err
 	}
 	found, err := c.findItems(vault, query, o)
-	return found, s.fail(err)
+	return found, s.fail(c, err)
 }
 
 // Versions lists an item's versions, newest first.
@@ -332,7 +345,7 @@ func (s *Service) Versions(ctx context.Context, vault string, kind azure.Kind, n
 		return nil, err
 	}
 	versions, err := c.azure.Versions(ctx, vault, kind, name)
-	return versions, s.fail(err)
+	return versions, s.fail(c, err)
 }
 
 // Reveal returns a secret for the window to show. An empty version means the
@@ -343,7 +356,7 @@ func (s *Service) Reveal(ctx context.Context, vault, name, version string) (stri
 		return "", err
 	}
 	value, err := c.azure.SecretValue(ctx, vault, name, version)
-	return value.Reveal(), s.fail(err)
+	return value.Reveal(), s.fail(c, err)
 }
 
 // Copy puts a secret on the clipboard without showing it to the window. It
@@ -355,10 +368,10 @@ func (s *Service) Copy(ctx context.Context, vault, name, version string) (int, e
 	}
 	value, err := c.azure.SecretValue(ctx, vault, name, version)
 	if err != nil {
-		return 0, s.fail(err)
+		return 0, s.fail(c, err)
 	}
 	seconds := s.o.Store.Get().ClipboardSeconds
-	return seconds, s.fail(s.o.Clipboard.Copy(value.Reveal(), time.Duration(seconds)*time.Second))
+	return seconds, s.fail(c, s.o.Clipboard.Copy(value.Reveal(), time.Duration(seconds)*time.Second))
 }
 
 // ClearClipboard removes a copied secret right away.
@@ -370,7 +383,7 @@ func (s *Service) KeyDetails(ctx context.Context, vault, name, version string) (
 		return azure.KeyInfo{}, err
 	}
 	info, err := c.azure.KeyDetails(ctx, vault, name, version)
-	return info, s.fail(err)
+	return info, s.fail(c, err)
 }
 
 func (s *Service) CertificateDetails(ctx context.Context, vault, name, version string) (azure.CertificateInfo, error) {
@@ -379,7 +392,7 @@ func (s *Service) CertificateDetails(ctx context.Context, vault, name, version s
 		return azure.CertificateInfo{}, err
 	}
 	info, err := c.azure.CertificateDetails(ctx, vault, name, version)
-	return info, s.fail(err)
+	return info, s.fail(c, err)
 }
 
 // OpenPortal shows an item in the Azure portal, or a listed vault if kind is
@@ -391,7 +404,7 @@ func (s *Service) OpenPortal(vault string, kind azure.Kind, name string) error {
 	}
 	link, err := c.portalLink(vault, kind, name)
 	if err != nil {
-		return s.fail(err)
+		return s.fail(c, err)
 	}
-	return s.fail(s.o.OpenURL(link))
+	return s.fail(c, s.o.OpenURL(link))
 }

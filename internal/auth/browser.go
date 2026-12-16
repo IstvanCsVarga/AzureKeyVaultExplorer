@@ -1,17 +1,20 @@
 package auth
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
+	"strings"
 	"sync"
 	"time"
 
 	"github.com/Azure/azure-sdk-for-go/sdk/azcore"
 	"github.com/Azure/azure-sdk-for-go/sdk/azcore/cloud"
 	"github.com/Azure/azure-sdk-for-go/sdk/azcore/policy"
+	"github.com/Azure/azure-sdk-for-go/sdk/azcore/runtime"
 	"github.com/Azure/azure-sdk-for-go/sdk/azidentity"
 	"github.com/Azure/azure-sdk-for-go/sdk/azidentity/cache"
 )
@@ -25,9 +28,9 @@ type Browser struct {
 	store  string
 	client *http.Client
 
-	// writing is held for reading by everything that may store tokens, and for
-	// writing while they are deleted.
-	writing sync.RWMutex
+	// storing is held for reading while tokens may come in and be stored, and
+	// for writing while they are deleted.
+	storing sync.RWMutex
 
 	mu       sync.Mutex
 	signedIn context.Context // over once the user signs out
@@ -59,18 +62,31 @@ func (b *Browser) SignIn(ctx context.Context, request policy.TokenRequestOptions
 
 	waiting, cancel := context.WithTimeout(ctx, signInTimeout)
 	defer cancel()
+	defer context.AfterFunc(c.signedIn, cancel)()
 	var record azidentity.AuthenticationRecord
-	err = c.use(waiting, func(ctx context.Context) (err error) {
-		record, err = c.azure.Authenticate(ctx, &request)
-		return err
-	})
-	if ctx.Err() != nil {
+	done := make(chan error, 1)
+	go func() {
+		done <- c.use(waiting, request, func(ctx context.Context) (err error) {
+			record, err = c.azure.Authenticate(ctx, &request)
+			return err
+		})
+	}()
+	select {
+	case err = <-done:
+	case <-waiting.Done():
+		// Authenticate can be stuck: on some Linux desktops the program that
+		// opens the page ends only when the browser does.
+		err = waiting.Err()
+	}
+	switch {
+	case err == nil:
+	case ctx.Err() != nil:
 		return nil, nil, ctx.Err()
-	}
-	if waiting.Err() != nil {
+	case c.signedIn.Err() != nil:
+		return nil, nil, errors.New("you signed out")
+	case waiting.Err() != nil:
 		return nil, nil, fmt.Errorf("nobody signed in within %v", signInTimeout)
-	}
-	if err != nil {
+	default:
 		return nil, nil, err
 	}
 
@@ -105,8 +121,8 @@ func (b *Browser) Resume(ctx context.Context, account json.RawMessage, tenant Te
 }
 
 // SignOut deletes the stored tokens of every browser sign-in and ends their
-// sessions. Token requests in progress are cancelled and waited for first: one
-// that finished later would put its tokens back.
+// sessions. Token requests in progress are cancelled and waited for first,
+// because one that finished later would put its tokens back.
 func (b *Browser) SignOut(ctx context.Context) error {
 	b.mu.Lock()
 	end := b.signOut
@@ -114,8 +130,8 @@ func (b *Browser) SignOut(ctx context.Context) error {
 	b.mu.Unlock()
 	end()
 
-	b.writing.Lock()
-	defer b.writing.Unlock()
+	b.storing.Lock()
+	defer b.storing.Unlock()
 	return deleteTokens(ctx, b.store)
 }
 
@@ -150,50 +166,91 @@ type browserCredential struct {
 }
 
 func (c *browserCredential) GetToken(ctx context.Context, o policy.TokenRequestOptions) (azcore.AccessToken, error) {
-	var last outcome
 	var tk azcore.AccessToken
-	err := c.use(context.WithValue(ctx, outcomeKey{}, &last), func(ctx context.Context) (err error) {
+	err := c.use(ctx, o, func(ctx context.Context) (err error) {
 		tk, err = c.azure.GetToken(ctx, o)
 		return err
 	})
-	var required *azidentity.AuthenticationRequiredError
-	if errors.As(err, &required) {
-		if last.err != nil {
-			return tk, last.err
-		}
-		return tk, &SignInRequiredError{o, errors.New("your sign-in has expired, or Azure wants to check that it is still you")}
-	}
 	return tk, err
 }
 
-// use runs op, which may store tokens, unless the user has signed out.
-func (c *browserCredential) use(ctx context.Context, op func(context.Context) error) error {
-	c.browser.writing.RLock()
-	defer c.browser.writing.RUnlock()
+// use runs op, which gets tokens for request, unless the user has signed out.
+// It sorts out what went wrong, because azidentity reports every silent failure
+// as "authentication required", also being offline.
+func (c *browserCredential) use(ctx context.Context, request policy.TokenRequestOptions, op func(context.Context) error) error {
+	signedOut := &SignInRequiredError{request, errors.New("you signed out")}
 	if c.signedIn.Err() != nil {
-		return &SignInRequiredError{Err: errors.New("you signed out")}
+		return signedOut
 	}
-	ctx, cancel := context.WithCancel(ctx)
+	running, cancel := context.WithCancel(ctx)
 	defer cancel()
 	defer context.AfterFunc(c.signedIn, cancel)()
-	return op(ctx)
+	state := operation{credential: c}
+	defer func() {
+		if state.storing {
+			c.browser.storing.RUnlock()
+		}
+	}()
+	err := op(context.WithValue(running, operationKey{}, &state))
+	var required *azidentity.AuthenticationRequiredError
+	switch {
+	case err == nil:
+		return nil
+	case ctx.Err() != nil:
+		return ctx.Err()
+	case c.signedIn.Err() != nil:
+		return signedOut
+	case state.failed != nil:
+		return state.failed
+	case errors.As(err, &required):
+		return &SignInRequiredError{request, errors.New("your sign-in has expired, or Azure wants to check that it is still you")}
+	}
+	return readable(err)
 }
 
-// observer notes how the last HTTP request of a token request went. azidentity
-// reports every silent failure as "authentication required", so without this
-// being offline would look like being signed out.
+// readable drops what Microsoft's libraries put into an error: whole responses,
+// which can hold tokens.
+func readable(err error) error {
+	var failed *azidentity.AuthenticationFailedError
+	if errors.As(err, &failed) && failed.RawResponse != nil {
+		var body struct {
+			Description string `json:"error_description"`
+		}
+		if raw, err := runtime.Payload(failed.RawResponse); err == nil && json.Unmarshal(raw, &body) == nil && body.Description != "" {
+			return errors.New(body.Description)
+		}
+		return fmt.Errorf("Microsoft's sign-in service answered %s", failed.RawResponse.Status)
+	}
+	first, _, _ := strings.Cut(err.Error(), "\n")
+	return errors.New(strings.TrimPrefix(first, "InteractiveBrowserCredential: "))
+}
+
+// operation is a sign-in or token request in progress.
+type operation struct {
+	credential *browserCredential
+	storing    bool  // holds Browser.storing
+	failed     error // why the last HTTP request failed, if it did
+}
+
+type operationKey struct{}
+
+// observer sees every HTTP request of an operation.
 type observer struct{ client *http.Client }
 
-type outcome struct{ err error }
-type outcomeKey struct{}
-
 func (o observer) Do(r *http.Request) (*http.Response, error) {
+	op := r.Context().Value(operationKey{}).(*operation)
+	// Tokens only come in as the answer to a POST, and are stored right after.
+	if r.Method == http.MethodPost && !op.storing {
+		op.credential.browser.storing.RLock()
+		op.storing = true
+	}
+	if err := cmp.Or(op.credential.signedIn.Err(), r.Context().Err()); err != nil {
+		return nil, err
+	}
 	resp, err := o.client.Do(r)
-	if last, ok := r.Context().Value(outcomeKey{}).(*outcome); ok {
-		last.err = err
-		if err == nil && (resp.StatusCode == http.StatusTooManyRequests || resp.StatusCode >= 500) {
-			last.err = fmt.Errorf("Microsoft's sign-in service answered %s", resp.Status)
-		}
+	op.failed = err
+	if err == nil && (resp.StatusCode == http.StatusTooManyRequests || resp.StatusCode >= 500) {
+		op.failed = fmt.Errorf("Microsoft's sign-in service answered %s", resp.Status)
 	}
 	return resp, err
 }

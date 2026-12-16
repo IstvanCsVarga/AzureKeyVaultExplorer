@@ -1,9 +1,11 @@
 // Package egress holds the only HTTP client Strongroom uses. It reaches the
-// Azure services the app needs and refuses every other address, so neither a
-// redirect nor a forged vault address can carry a token somewhere else.
+// Azure services the app needs and refuses every other address, so a forged
+// link or vault address cannot carry a token somewhere else.
 package egress
 
 import (
+	"crypto/tls"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/url"
@@ -13,12 +15,15 @@ import (
 
 // New returns a client that sends allowed requests through base.
 func New(base http.RoundTripper) *http.Client {
-	return &http.Client{Transport: guard{base}}
+	return &http.Client{
+		Transport: guard{base},
+		// Azure does not redirect, so a redirect is somebody else's doing.
+		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
+	}
 }
 
 type guard struct{ base http.RoundTripper }
 
-// RoundTrip also runs for every redirect.
 func (g guard) RoundTrip(r *http.Request) (*http.Response, error) {
 	if !allowed(r.URL) {
 		if r.Body != nil {
@@ -26,8 +31,34 @@ func (g guard) RoundTrip(r *http.Request) (*http.Response, error) {
 		}
 		return nil, refusedError(r.URL.Host)
 	}
-	return g.base.RoundTrip(r)
+	resp, err := g.base.RoundTrip(r)
+	var untrusted *tls.CertificateVerificationError
+	if errors.As(err, &untrusted) {
+		return nil, &InterceptedError{r.URL.Hostname(), untrusted.Err}
+	}
+	// Azure answers with JSON, unless one of its own gateways is in trouble.
+	if err == nil && resp.StatusCode < 500 && strings.HasPrefix(resp.Header.Get("Content-Type"), "text/html") {
+		_ = resp.Body.Close()
+		return nil, &InterceptedError{r.URL.Hostname(), errors.New("a web page came back")}
+	}
+	return resp, err
 }
+
+// InterceptedError means that something on the way answered, such as a proxy
+// that inspects traffic or the sign-in page of a hotel's network.
+type InterceptedError struct {
+	Host string
+	Err  error
+}
+
+func (e *InterceptedError) Error() string {
+	return fmt.Sprintf("something answered instead of %s: %v", e.Host, e.Err)
+}
+
+func (e *InterceptedError) Unwrap() error { return e.Err }
+
+// NonRetriable tells the Azure SDK that trying again is pointless.
+func (*InterceptedError) NonRetriable() {}
 
 type refusedError string
 
@@ -35,7 +66,6 @@ func (e refusedError) Error() string {
 	return fmt.Sprintf("refused to contact %s: it is not an Azure address Strongroom uses", string(e))
 }
 
-// NonRetriable tells the Azure SDK that trying again is pointless.
 func (refusedError) NonRetriable() {}
 
 var vaultName = regexp.MustCompile(`^[a-z0-9-]+$`)

@@ -11,10 +11,12 @@ import (
 	"errors"
 	"fmt"
 	"math/big"
+	"net/http"
 	"slices"
 	"strings"
 	"time"
 
+	"github.com/Azure/azure-sdk-for-go/sdk/azcore"
 	"github.com/Azure/azure-sdk-for-go/sdk/azcore/runtime"
 	"github.com/Azure/azure-sdk-for-go/sdk/security/keyvault/azcertificates"
 	"github.com/Azure/azure-sdk-for-go/sdk/security/keyvault/azkeys"
@@ -57,9 +59,9 @@ func (l *List) More() bool { return l.more() }
 // Next gets the next page. An error ends the list: to try again, start over.
 func (l *List) Next(ctx context.Context) ([]Item, error) { return l.next(ctx) }
 
-func list[P any](pager *runtime.Pager[P], items func(P) []Item) *List {
+func list[P any](path string, pager *runtime.Pager[P], items func(P) []Item) *List {
 	return &List{more: pager.More, next: func(ctx context.Context) ([]Item, error) {
-		page, err := pager.NextPage(ctx)
+		page, err := pager.NextPage(context.WithValue(ctx, pathKey{}, path))
 		if err != nil {
 			return nil, err
 		}
@@ -73,13 +75,14 @@ func (c *Client) List(vault string, kind Kind) (*List, error) {
 	if err != nil {
 		return nil, err
 	}
+	path := "/" + string(kind) + "s"
 	switch kind {
 	case Secret:
-		return list(v.secrets.NewListSecretPropertiesPager(nil), func(p azsecrets.ListSecretPropertiesResponse) []Item { return convert(p.Value, secretItem) }), nil
+		return list(path, v.secrets.NewListSecretPropertiesPager(nil), func(p azsecrets.ListSecretPropertiesResponse) []Item { return convert(p.Value, secretItem) }), nil
 	case Key:
-		return list(v.keys.NewListKeyPropertiesPager(nil), func(p azkeys.ListKeyPropertiesResponse) []Item { return convert(p.Value, keyItem) }), nil
+		return list(path, v.keys.NewListKeyPropertiesPager(nil), func(p azkeys.ListKeyPropertiesResponse) []Item { return convert(p.Value, keyItem) }), nil
 	case Certificate:
-		return list(v.certificates.NewListCertificatePropertiesPager(nil), func(p azcertificates.ListCertificatePropertiesResponse) []Item {
+		return list(path, v.certificates.NewListCertificatePropertiesPager(nil), func(p azcertificates.ListCertificatePropertiesResponse) []Item {
 			return convert(p.Value, certificateItem)
 		}), nil
 	}
@@ -95,14 +98,15 @@ func (c *Client) Versions(ctx context.Context, vault string, kind Kind, name str
 	if err := checkItem(name, ""); err != nil {
 		return nil, err
 	}
+	path := "/" + string(kind) + "s/" + name + "/versions"
 	var l *List
 	switch kind {
 	case Secret:
-		l = list(v.secrets.NewListSecretPropertiesVersionsPager(name, nil), func(p azsecrets.ListSecretPropertiesVersionsResponse) []Item { return convert(p.Value, secretItem) })
+		l = list(path, v.secrets.NewListSecretPropertiesVersionsPager(name, nil), func(p azsecrets.ListSecretPropertiesVersionsResponse) []Item { return convert(p.Value, secretItem) })
 	case Key:
-		l = list(v.keys.NewListKeyPropertiesVersionsPager(name, nil), func(p azkeys.ListKeyPropertiesVersionsResponse) []Item { return convert(p.Value, keyItem) })
+		l = list(path, v.keys.NewListKeyPropertiesVersionsPager(name, nil), func(p azkeys.ListKeyPropertiesVersionsResponse) []Item { return convert(p.Value, keyItem) })
 	case Certificate:
-		l = list(v.certificates.NewListCertificatePropertiesVersionsPager(name, nil), func(p azcertificates.ListCertificatePropertiesVersionsResponse) []Item {
+		l = list(path, v.certificates.NewListCertificatePropertiesVersionsPager(name, nil), func(p azcertificates.ListCertificatePropertiesVersionsResponse) []Item {
 			return convert(p.Value, certificateItem)
 		})
 	default:
@@ -185,9 +189,19 @@ func value[T any](p *T) T {
 
 // Value is a secret. However it is printed, logged or encoded, it does not
 // show. Only Reveal returns it.
-type Value struct{ text string }
+//
+// It is a function because fmt prints the fields of a struct that holds a Value
+// without asking Format if it cannot reach it.
+type Value struct{ reveal func() string }
 
-func (v Value) Reveal() string { return v.text }
+func newValue(text string) Value { return Value{func() string { return text }} }
+
+func (v Value) Reveal() string {
+	if v.reveal == nil {
+		return ""
+	}
+	return v.reveal()
+}
 
 func (Value) Format(f fmt.State, _ rune) { _, _ = f.Write([]byte("(secret)")) }
 
@@ -205,7 +219,12 @@ func (c *Client) SecretValue(ctx context.Context, vault, name, version string) (
 		return Value{}, err
 	}
 	got, err := v.secrets.GetSecret(ctx, name, version, nil)
-	return Value{value(got.Value)}, err
+	var odd *azcore.ResponseError
+	if errors.As(err, &odd) && odd.StatusCode < 300 {
+		// The SDK expects 200 and quotes the whole answer, with the secret.
+		return Value{}, fmt.Errorf("Azure answered %d %s", odd.StatusCode, http.StatusText(odd.StatusCode))
+	}
+	return newValue(value(got.Value)), err
 }
 
 type KeyInfo struct {
@@ -228,12 +247,12 @@ func (c *Client) KeyDetails(ctx context.Context, vault, name, version string) (K
 		return KeyInfo{}, err
 	}
 	k := value(got.Key)
-	info := KeyInfo{Type: strings.TrimSuffix(string(value(k.Kty)), "-HSM"), Operations: []string{}}
+	info := KeyInfo{Type: string(value(k.Kty)), Operations: []string{}}
 	for _, op := range k.KeyOps {
 		info.Operations = append(info.Operations, string(value(op)))
 	}
 	var public any
-	switch info.Type {
+	switch strings.TrimSuffix(info.Type, "-HSM") {
 	case "RSA":
 		public = &rsa.PublicKey{N: new(big.Int).SetBytes(k.N), E: int(new(big.Int).SetBytes(k.E).Int64())}
 		info.Type += fmt.Sprintf(" %d", len(k.N)*8)
@@ -257,7 +276,7 @@ func (c *Client) KeyDetails(ctx context.Context, vault, name, version string) (K
 
 type CertificateInfo struct {
 	Subject     string    `json:"subject"`
-	Issuer      string    `json:"issuer"`
+	Issuer      string    `json:"issuer"` // may be empty, like Serial
 	Names       []string  `json:"names"`
 	Serial      string    `json:"serial"`
 	Thumbprint  string    `json:"thumbprint"` // SHA-1, as Azure and Windows show it
@@ -280,18 +299,32 @@ func (c *Client) CertificateDetails(ctx context.Context, vault, name, version st
 	if err != nil {
 		return CertificateInfo{}, err
 	}
-	x, err := x509.ParseCertificate(got.CER)
-	if err != nil {
-		return CertificateInfo{}, fmt.Errorf("could not read the certificate: %w", err)
-	}
 	info := CertificateInfo{
-		Subject: x.Subject.String(), Issuer: x.Issuer.String(), Names: append([]string{}, x.DNSNames...),
-		Serial: hex.EncodeToString(x.SerialNumber.Bytes()), Thumbprint: strings.ToUpper(hex.EncodeToString(got.X509Thumbprint)),
-		NotBefore: x.NotBefore, NotAfter: x.NotAfter,
+		Names: []string{}, Thumbprint: strings.ToUpper(hex.EncodeToString(got.X509Thumbprint)),
 		PEM: string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: got.CER})),
 	}
-	if p := got.Policy; p != nil && p.SecretProperties != nil {
-		info.ContentType = value(p.SecretProperties.ContentType)
+	policy := value(got.Policy)
+	info.ContentType = value(value(policy.SecretProperties).ContentType)
+	x, err := x509.ParseCertificate(got.CER)
+	if err != nil {
+		// Go does not know every kind of key, such as secp256k1. Key Vault can
+		// tell the most important parts.
+		a, props := value(got.Attributes), value(policy.X509CertificateProperties)
+		info.Subject, info.NotBefore, info.NotAfter = value(props.Subject), value(a.NotBefore), value(a.Expires)
+		for _, name := range value(props.SubjectAlternativeNames).DNSNames {
+			info.Names = append(info.Names, value(name))
+		}
+		return info, nil
+	}
+	info.Subject, info.Issuer, info.Serial = x.Subject.String(), x.Issuer.String(), hex.EncodeToString(x.SerialNumber.Bytes())
+	info.NotBefore, info.NotAfter = x.NotBefore, x.NotAfter
+	info.Names = append(info.Names, x.DNSNames...)
+	for _, ip := range x.IPAddresses {
+		info.Names = append(info.Names, ip.String())
+	}
+	info.Names = append(info.Names, x.EmailAddresses...)
+	for _, u := range x.URIs {
+		info.Names = append(info.Names, u.String())
 	}
 	return info, nil
 }
