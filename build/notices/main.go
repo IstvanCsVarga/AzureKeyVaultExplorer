@@ -45,7 +45,7 @@ func main() {
 func goParts(goos string) ([]part, error) {
 	texts := map[string][]string{}
 	for _, arch := range []string{"amd64", "arm64"} {
-		cmd := exec.Command("go", "list", "-e", "-deps", "-tags=production", "-json=Dir,ImportPath,Module,Standard", app)
+		cmd := exec.Command("go", "list", "-e", "-deps", "-tags=production", "-json=Dir,ImportPath,Module,Standard,Root", app)
 		cmd.Env = append(os.Environ(), "GOOS="+goos, "GOARCH="+arch, "CGO_ENABLED=1")
 		cmd.Stderr = os.Stderr
 		found, err := cmd.Output()
@@ -54,9 +54,9 @@ func goParts(goos string) ([]part, error) {
 		}
 		for list := json.NewDecoder(strings.NewReader(string(found))); list.More(); {
 			var p struct {
-				Dir, ImportPath string
-				Standard        bool
-				Module          *struct {
+				Dir, ImportPath, Root string
+				Standard              bool
+				Module                *struct {
 					Path, Version, Dir string
 					Replace            *struct{ Version string }
 				}
@@ -64,7 +64,7 @@ func goParts(goos string) ([]part, error) {
 			if err := list.Decode(&p); err != nil {
 				return nil, err
 			}
-			name, dir, top := "Go "+runtime.Version(), runtime.GOROOT(), runtime.GOROOT()
+			name, dir, top := "Go "+runtime.Version(), p.Root, p.Root
 			switch {
 			case p.Standard:
 			case p.Module == nil:
