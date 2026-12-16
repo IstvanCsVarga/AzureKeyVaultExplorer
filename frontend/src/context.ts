@@ -28,6 +28,10 @@ export type App = {
   /** enter shows the session that Go has changed to, unless there is a newer one. */
   enter: (s: State) => void;
   copy: (s: Secret) => void;
+  /** copyPassword copies the password of the file that was saved last. */
+  copyPassword: (file: string) => void;
+  /** holdsPassword says that Go has put it on the clipboard, for some seconds or for good. */
+  holdsPassword: (file: string, seconds: number) => void;
   /** fail shows a problem that belongs to no place in particular. */
   fail: (e: unknown) => void;
   /** save waits for a setting to be saved and shows it. It throws a Problem. */

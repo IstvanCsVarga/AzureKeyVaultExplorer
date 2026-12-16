@@ -1,13 +1,18 @@
+import type { CancellablePromise } from "@wailsio/runtime";
 import { useContext, useEffect, useMemo, useRef, useState, type KeyboardEvent } from "react";
-import { Kind, service, type Vault } from "./api";
+import { Kind, Reason, service, type Item, type Vault } from "./api";
 import { AppContext } from "./context";
 import { Details } from "./Details";
 import { enter, shortcut, useKeys, useSearch, useWhen } from "./hooks";
 import * as Icon from "./icons";
 import { id, kinds, plural, sorted, together, useItems, type Order } from "./items";
+import { SecretDialog } from "./SecretDialog";
 import { typed } from "./Sidebar";
 import { Table, type TableHandle } from "./Table";
 import { capital, help, Trouble } from "./Trouble";
+
+const pause = 10_000; // between two looks at whether a vault lets the user in by now
+const patience = 600_000; // which is what Azure says that new roles can take
 
 type Props = {
   name: string;
@@ -19,13 +24,15 @@ type Props = {
 /** VaultView is an open vault. While another tab is active it stays, but hidden. */
 export function VaultView({ name, vault, active, visits }: Props) {
   const app = useContext(AppContext);
-  const { lists, again, refresh } = useItems(name, app.session.connection);
+  const { lists, again, refresh, changed } = useItems(name, app.session.connection);
   const [kind, setKind] = useState(Kind.$zero);
   const [query, setQuery] = useState("");
   const [regex, setRegex] = useState(false);
   const [caseSensitive, setCaseSensitive] = useState(false);
   const [order, setOrder] = useState<Order>({ by: "name", down: false });
   const [selected, select] = useState("");
+  const [creating, setCreating] = useState(false);
+  const [saved, setSaved] = useState<Item>();
   const search = useRef<HTMLInputElement>(null);
   const reload = useRef<HTMLButtonElement>(null);
   const table = useRef<TableHandle>(null);
@@ -45,7 +52,42 @@ export function VaultView({ name, vault, active, visits }: Props) {
   // Nothing to show, for one reason: say that instead of an empty table.
   const refused = broken.length === wanted.length && reasons.size === 1 && !wanted.some((k) => lists[k].items.length) && lists[broken[0]].problem;
 
-  const nothing = !!refused && !kind; // also nothing to search in
+  // What the user has just changed about the vault takes Azure a while.
+  const [allowed, setAllowed] = useState<{ reason: Reason; until: number } | null>(null);
+  const waiting = allowed && Date.now() < allowed.until && (refused ? refused.reason === allowed.reason : busy && !wanted.some((k) => lists[k].items.length)) ? allowed.reason : null;
+  useEffect(() => {
+    if (!waiting || busy) return;
+    const timer = setTimeout(refresh, pause);
+    return () => clearTimeout(timer);
+  }, [waiting, busy]);
+  const [allowing, setAllowing] = useState(false);
+  const allow = (label: string, reason: Reason, change: (vault: string) => CancellablePromise<boolean>) => ({
+    label: allowing ? "Asking Azure…" : label,
+    run: () => {
+      if (allowing) return;
+      setAllowing(true);
+      const done = (yes?: boolean) => {
+        setAllowing(false);
+        if (!yes) return;
+        setAllowed({ reason, until: Date.now() + patience });
+        refresh();
+      };
+      change(name).then(done, (e) => {
+        done();
+        app.fail(e);
+      });
+    },
+  });
+  // Only a vault that Azure lists can be changed, and firewalls only know IPv4.
+  const fix = !vault
+    ? undefined
+    : refused && refused.reason === Reason.NoRole
+      ? allow("Give yourself access", Reason.NoRole, service.GrantAccess)
+      : refused && refused.reason === Reason.Firewall && /^[\d.]+$/.test(refused.address)
+        ? allow("Let this address through", Reason.Firewall, service.AllowAddress)
+        : undefined;
+
+  const nothing = (waiting || !!refused) && !kind; // also nothing to search in
   useEffect(() => {
     if (active) (nothing ? reload : search).current?.focus();
   }, [active, visits]);
@@ -63,9 +105,23 @@ export function VaultView({ name, vault, active, visits }: Props) {
     setQuery("");
     search.current?.focus();
   };
+  const create = () => nothing || setCreating(true);
+  const save = (secret?: Item, older?: boolean) => {
+    setSaved(secret);
+    changed(older ? undefined : secret);
+  };
+  const created = (secret?: Item) => {
+    save(secret);
+    if (!secret) return;
+    // Nothing that the user was looking for before may hide it.
+    setQuery("");
+    if (kind !== Kind.Secret) setKind(Kind.$zero);
+    select(id(secret));
+  };
   useKeys(
     active
       ? {
+          "mod+n": create,
           "mod+f": () => enter(search.current),
           "mod+r": refresh,
           f5: refresh,
@@ -92,6 +148,12 @@ export function VaultView({ name, vault, active, visits }: Props) {
             {vault === null && "Opened by name. Azure does not list it for you in this tenant."}
           </p>
         </div>
+        {!nothing && (
+          <button title={`New secret (${shortcut("mod", "N")})`} onClick={create}>
+            <Icon.Plus />
+            New secret
+          </button>
+        )}
         <button ref={reload} className="quiet" aria-label="Refresh" title={`Refresh (${shortcut("mod", "R")})`} data-busy={busy} onClick={refresh}>
           <Icon.Refresh />
         </button>
@@ -126,8 +188,15 @@ export function VaultView({ name, vault, active, visits }: Props) {
         </label>
       </div>
       <div role="status" aria-atomic="false">
+        {waiting && <p className="unseen">Waiting for Azure to let you in</p>}
+        {saved && (
+          <p key={saved.updated} className="unseen">
+            {saved.name} was saved
+          </p>
+        )}
         {problem ? <p className="partly">{capital(problem.message)}</p> : found && settled && <p className="unseen">{shown.length || "Nothing"} found</p>}
         {!refused &&
+          !waiting &&
           [...reasons].map((reason) => {
             const these = broken.filter((k) => lists[k].problem!.reason === reason);
             const some = these.some((k) => lists[k].items.length);
@@ -142,9 +211,19 @@ export function VaultView({ name, vault, active, visits }: Props) {
             );
           })}
       </div>
-      {refused ? (
+      {waiting ? (
         <div className="refused">
-          <Trouble problem={refused} vault={name} retry={refresh} />
+          <h2>Waiting for Azure to let you in</h2>
+          <p>
+            {waiting === Reason.Firewall
+              ? "The firewall has its new rule. It can take a few minutes until it works."
+              : "You have the roles now. It can take up to ten minutes until they work."}{" "}
+            The vault opens here by itself.
+          </p>
+        </div>
+      ) : refused ? (
+        <div className="refused">
+          <Trouble problem={refused} vault={name} fix={fix} retry={refresh} />
         </div>
       ) : (
         <div className="contents">
@@ -170,9 +249,10 @@ export function VaultView({ name, vault, active, visits }: Props) {
               )
             )}
           </Table>
-          {active && item && <Details key={selected} vault={name} item={item} again={again} close={() => select("")} />}
+          {active && item && <Details key={selected} vault={name} item={item} again={again} changed={save} close={() => select("")} />}
         </div>
       )}
+      {active && creating && <SecretDialog vault={name} saved={created} close={() => setCreating(false)} />}
     </section>
   );
 }

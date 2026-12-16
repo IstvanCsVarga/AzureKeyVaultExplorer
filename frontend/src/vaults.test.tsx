@@ -72,26 +72,34 @@ test("searching and opening a vault takes only the keyboard", async () => {
   expect(document.activeElement).toBe(screen.getByRole("searchbox", { name: "Find in payments-prod" }));
 });
 
-const slowly = <T,>(value: T) => new Promise<T>((resolve) => setTimeout(() => resolve(value), 200));
-
 // Opening or copying from the list that was there before would be the wrong one.
 test("Enter waits for the answer to what was typed", async () => {
-  go.FindVaults.mockImplementation(async (query) => slowly(["payments-prod", "web-prod", "sandbox"].filter((name) => name.includes(query))));
+  let asked = "";
+  let answer!: () => void;
+  const hold = (query: string, found: string[]) =>
+    new Promise<string[]>((resolve) => {
+      asked = query;
+      answer = () => resolve(found);
+    });
+  const arrives = async (query: string) => {
+    await waitFor(() => expect(asked).toBe(query));
+    await act(async () => answer());
+  };
+  go.FindVaults.mockImplementation((query) => hold(query, ["payments-prod", "web-prod", "sandbox"].filter((name) => name.includes(query))));
   const user = start();
   await screen.findByRole("button", { name: "payments-prod" });
-  await user.keyboard("{Control>}k{/Control}web{Enter}");
-  expect(screen.queryByRole("tab")).toBeNull();
-  expect(await screen.findByRole("tab", { name: "web-prod" })).toBeTruthy();
-  await user.keyboard("{Control>}k{/Control}build-agents{Enter}");
-  expect(await screen.findByRole("tab", { name: "build-agents" })).toBeTruthy();
-  await user.keyboard("{Control>}k{/Control}pay{Enter}");
-  expect(await screen.findByRole("tab", { name: "payments-prod" })).toBeTruthy();
-  expect(screen.getAllByRole("tab")).toHaveLength(3);
+  for (const [i, [query, opened]] of [["web", "web-prod"], ["build-agents", "build-agents"], ["pay", "payments-prod"]].entries()) {
+    await user.keyboard(`{Control>}k{/Control}${query}{Enter}`);
+    expect(screen.queryAllByRole("tab")).toHaveLength(i);
+    await arrives(query);
+    expect(await screen.findByRole("tab", { name: opened, selected: true })).toBeTruthy();
+  }
 
   await waitFor(() => expect(rows()).toHaveLength(5));
-  go.FindItems.mockImplementation(async () => slowly(["secret/old-token"]));
+  go.FindItems.mockImplementation((_, query) => hold(query, ["secret/old-token"]));
   await user.keyboard("old{Enter}{Control>}{Shift>}c{/Shift}{/Control}");
   expect(go.Copy).not.toHaveBeenCalled();
+  await arrives("old");
   expect((await screen.findByRole("row", { selected: true })).textContent).toContain("old-token");
 });
 
@@ -192,7 +200,9 @@ test("a vault is not called unlisted before the list is there", async () => {
 });
 
 test("a list of vaults that fails says why and can be tried again", async () => {
-  go.Vaults.mockRejectedValueOnce(trouble(Reason.Unreachable)).mockReturnValueOnce(new Promise(() => {})).mockImplementationOnce(() => slowly([vault("payments-prod", "Production")]));
+  go.Vaults.mockRejectedValueOnce(trouble(Reason.Unreachable))
+    .mockReturnValueOnce(new Promise(() => {}))
+    .mockImplementationOnce(() => new Promise((resolve) => setTimeout(() => resolve([vault("payments-prod", "Production")]), 200)));
   const user = start();
   expect(await screen.findByText("No answer from Azure")).toBeTruthy();
   await user.click(screen.getByRole("button", { name: "Try again" }));

@@ -2,6 +2,9 @@ import type { CancellablePromise } from "@wailsio/runtime";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { problem, until, type Problem } from "./api";
 
+/** visible is how long a secret is shown, in milliseconds. */
+export const visible = 30_000;
+
 export type Loaded<T> = { value?: T; problem?: Problem; busy: boolean; reload: () => void };
 
 type Answer<T> = { key: string; again: string; value?: T; problem?: Problem; busy: boolean };
@@ -83,13 +86,16 @@ export function useWhen(ready: boolean, about: string, act: () => void) {
 
 /**
  * useNearbyFocus gives the keyboard to something nearby when what has it goes
- * away. Without a mouse, people would be back at the start of the window.
+ * away, if possible to what says the same. Without a mouse, people would be back
+ * at the start of the window.
  */
 export function useNearbyFocus() {
   useEffect(() => {
     let last: Element[] = []; // what the user has used last, and everything around it
+    let moving = false; // that is not the user's doing
     const there = (e: Element) => e.isConnected && !e.closest("[hidden]");
     const note = (e: Event) => {
+      if (moving) return;
       const around: Element[] = [];
       for (let at = e.target as Element | null; at; at = at.parentElement) around.push(at);
       if (!around.some((e) => e.matches("dialog"))) last = around; // dialogs hand it back themselves
@@ -98,8 +104,13 @@ export function useNearbyFocus() {
       const now = document.activeElement;
       if ((now && now !== document.body && there(now)) || !last.length || there(last[0])) return;
       for (const part of last) {
-        const next = [part, ...part.querySelectorAll("*")].find((e) => there(e) && (e as HTMLElement).tabIndex >= 0);
-        if (next) return (next as HTMLElement).focus();
+        const near = [part, ...part.querySelectorAll("*")].filter((e) => there(e) && (e as HTMLElement).tabIndex >= 0);
+        const next = near.find((e) => e.textContent && e.textContent === last[0].textContent) ?? near[0];
+        if (!next) continue;
+        moving = true;
+        (next as HTMLElement).focus();
+        moving = false;
+        return;
       }
     };
     const changes = new MutationObserver(look);

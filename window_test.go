@@ -5,13 +5,14 @@ package main
 import (
 	"bufio"
 	"bytes"
-	_ "embed"
+	"embed"
 	"fmt"
 	"io/fs"
 	"net"
 	"os"
 	"os/exec"
 	"path"
+	"path/filepath"
 	"runtime"
 	"strings"
 	"sync"
@@ -20,55 +21,49 @@ import (
 	"time"
 
 	"github.com/wailsapp/wails/v3/pkg/application"
+	"software.sslmate.com/src/go-pkcs12"
 
 	"github.com/IstvanCsVarga/strongroom/internal/pressing"
 )
 
 var (
-	//go:embed testdata/hostile.js
-	hostile []byte
-	//go:embed testdata/user.js
-	user []byte
-	//go:embed testdata/theme.js
-	theme []byte
+	//go:embed testdata
+	scripts embed.FS
 )
 
-// Started with these variables, the test is the app: with a hostile page that
-// tries to reach the target, with its own page and somebody who uses it, or
-// with one that says how the system looks.
+// Started with these variables, the test is the app: with its own page and
+// somebody who looks around in it or changes things, with a hostile page that
+// tries to reach the target, or with one that says how the system looks.
 const (
-	testPage   = "STRONGROOM_TEST_PAGE"
+	testPage   = "STRONGROOM_TEST_PAGE" // a file in testdata, without .js
 	testTarget = "STRONGROOM_TEST_TARGET"
+	testFolder = "STRONGROOM_TEST_FOLDER" // for files that the app saves
 )
 
 func TestMain(m *testing.M) {
-	target := os.Getenv(testTarget)
-	var page fstest.MapFS
-	switch os.Getenv(testPage) {
-	case "hostile":
-		page = fstest.MapFS{
-			"index.html": {Data: []byte(`<!doctype html><meta name="target" content="` + target + `"><body><script type="module" src="/hostile.js"></script>`)},
-			"hostile.js": {Data: hostile},
-		}
-	case "own":
-		page = ownPage()
-	case "theme":
-		page = fstest.MapFS{
-			"index.html": {Data: []byte(`<!doctype html><body><script type="module" src="/theme.js"></script>`)},
-			"theme.js":   {Data: theme},
-		}
-	default:
+	name, target := os.Getenv(testPage), os.Getenv(testTarget)
+	if name == "" {
 		os.Exit(m.Run())
 	}
+	page := fstest.MapFS{"index.html": {Data: []byte(`<!doctype html><head><meta name="target" content="` + target + `"></head><body>`)}}
+	if name == "user" || name == "changes" {
+		page = ownPage()
+	}
+	for _, file := range []string{"person.js", name + ".js"} {
+		b, _ := scripts.ReadFile("testdata/" + file)
+		page[file] = &fstest.MapFile{Data: b}
+	}
+	index := page["index.html"]
+	index.Data = bytes.Replace(index.Data, []byte("<head>"), []byte(`<head><script type="module" src="/`+name+`.js"></script>`), 1)
 	if err := show(page, target); err != nil {
 		fmt.Println("failed:", err)
 		os.Exit(1)
 	}
 }
 
-// ownPage is the app's page with testdata/user.js in it.
+// ownPage is the app's page, as it was built.
 func ownPage() fstest.MapFS {
-	page := fstest.MapFS{"user.js": {Data: user}}
+	page := fstest.MapFS{}
 	_ = fs.WalkDir(files, ".", func(name string, d fs.DirEntry, err error) error {
 		if err == nil && !d.IsDir() {
 			b, _ := files.ReadFile(name)
@@ -76,8 +71,6 @@ func ownPage() fstest.MapFS {
 		}
 		return err
 	})
-	index := page["index.html"]
-	index.Data = bytes.Replace(index.Data, []byte("<head>"), []byte(`<head><script type="module" src="/user.js"></script>`), 1)
 	return page
 }
 
@@ -85,6 +78,9 @@ func show(page fstest.MapFS, target string) error {
 	o, err := backend()
 	if err != nil {
 		return err
+	}
+	if folder := os.Getenv(testFolder); folder != "" {
+		pressing.SaveIn(folder)
 	}
 	go func() { // the test wants the app to quit
 		_, _ = bufio.NewReader(os.Stdin).ReadString('\n')
@@ -102,6 +98,10 @@ func (r reports) Open(name string) (fs.File, error) {
 	if text, ok := strings.CutPrefix(name, "report/"); ok && path.Ext(text) != ".html" {
 		if button, ok := strings.CutPrefix(text, "press "); ok {
 			text = "asked before " + button + ": " + press(button)
+		}
+		if text == "save" {
+			said, err := pressing.Save(true)
+			text = fmt.Sprintf("asked where to save: %s %v", said, err)
 		}
 		if text == "offers" {
 			text += ": " + pressing.Offers()
@@ -237,7 +237,7 @@ func watch(t *testing.T, page, target string, each func(name string)) (said map[
 func TestTheAppInItsWindow(t *testing.T) {
 	needClipboard(t)
 	target := fmt.Sprintf("own-%d", os.Getpid())
-	said, quit := watch(t, "own", target, func(name string) {
+	said, quit := watch(t, "user", target, func(name string) {
 		if text := selectedText(); name == "selected" && strings.Contains(text, "demo-") {
 			t.Errorf("another app can paste what is selected: %q", text)
 		}
@@ -265,6 +265,43 @@ func TestTheAppInItsWindow(t *testing.T) {
 	}
 	if text := clipboardText(t, target); !strings.HasPrefix(text, "demo-") {
 		t.Errorf("another app would paste %q, want the copied secret", text)
+	}
+}
+
+// Only a yes to a question of the system changes something in Azure, and a
+// private key only leaves it for a file with a password.
+func TestChangesInTheWindow(t *testing.T) {
+	needClipboard(t)
+	folder := t.TempDir()
+	t.Setenv(testFolder, folder)
+	target := fmt.Sprintf("changes-%d", os.Getpid())
+	said, quit := watch(t, "changes", target, func(string) {})
+	for name, want := range map[string]string{
+		"broken": "", "goes to what is missing": "true", "pasted": "true", "hidden": "disc", "after no": "true",
+		"created": "smtp-login", "left in the page": "false", "shown": "true",
+	} {
+		if said[name] != want {
+			t.Errorf("%s: %q, want %q", name, said[name], want)
+		}
+	}
+	for _, button := range []string{"Cancel", "Create"} {
+		if asked, want := said["asked before "+button], "Create smtp-login? In payments-prod, with a value of 17 characters."; !strings.HasPrefix(asked, want) {
+			t.Errorf("before %s the question was %q, want %q", button, asked, want)
+		}
+	}
+	password := clipboardText(t, target)
+	logs := quit()
+	file, err := os.ReadFile(filepath.Join(folder, "pay-contoso-example.pfx"))
+	if err != nil {
+		t.Fatalf("%v, after %q", err, said["asked where to save"])
+	}
+	if _, certificate, _, err := pkcs12.DecodeChain(file, password); err != nil || certificate.Subject.CommonName != "pay.contoso.example" {
+		t.Errorf("the saved file with the password from the clipboard: %v, %v", certificate, err)
+	}
+	for _, secret := range []string{"typed by", password} {
+		if strings.Contains(logs, secret) {
+			t.Errorf("the secret %q is in the app's log", secret)
+		}
 	}
 }
 

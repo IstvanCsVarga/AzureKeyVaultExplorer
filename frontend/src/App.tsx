@@ -43,7 +43,7 @@ export default function App() {
   const [askingCLI, setAskingCLI] = useState(false);
   const [trouble, setTrouble] = useState<Problem | null>(null);
   const [read, setRead] = useState(false); // the notice
-  const { copy, ...clipboard } = useClipboard();
+  const { copy, copyPassword, holdsPassword, ...clipboard } = useClipboard();
   const newest = useRef(-1);
   useTheme(settings?.theme);
   useNoGestures();
@@ -86,6 +86,8 @@ export default function App() {
     askingCLI,
     enter,
     copy,
+    copyPassword,
+    holdsPassword,
     fail,
     save: (call) =>
       call.then(

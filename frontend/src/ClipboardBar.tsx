@@ -2,7 +2,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { problem, service, type Problem } from "./api";
 import type { Secret } from "./context";
 import { Copy } from "./icons";
-import { Trouble } from "./Trouble";
+import { capital, Trouble } from "./Trouble";
 
 type Copied = {
   /** there is the secret on the clipboard. Its time is up at until, or never if that is Infinity. */
@@ -11,29 +11,37 @@ type Copied = {
   last?: { name: string; problem?: Problem };
 };
 
+const password = (file: string) => `the password for ${file}`;
+
 /** useClipboard copies secrets and knows what has become of them. */
 export function useClipboard() {
   const [copied, setCopied] = useState<Copied>({});
   const tries = useRef({ last: 0, there: 0 });
   /** gone is for what is not there any more, whatever may have come after it. */
   const gone = useCallback((what: Copied["there"]) => setCopied((old) => (old.there === what ? { last: old.last } : old)), []);
+  const put = (mine: number, what: string, seconds: number) => {
+    if (mine < tries.current.there) return; // a later one has replaced it
+    tries.current.there = mine;
+    const there = { what, until: seconds ? Date.now() + seconds * 1000 : Infinity };
+    setCopied(({ last }) => ({ there, last: mine === tries.current.last ? undefined : last }));
+  };
+  const take = (name: string, what: string, call: PromiseLike<number>) => {
+    const mine = ++tries.current.last;
+    setCopied(({ there }) => ({ there, last: { name } }));
+    call.then(
+      (seconds) => put(mine, what, seconds),
+      // Go leaves what is on the clipboard there.
+      (e) => mine === tries.current.last && setCopied(({ there }) => ({ there, last: { name, problem: problem(e) } })),
+    );
+  };
   return {
     copied,
     copy: ({ vault, name, version = "", older, part = "" }: Secret) => {
-      const mine = ++tries.current.last;
-      setCopied(({ there }) => ({ there, last: { name } }));
-      service.Copy(vault, name, version, part).then(
-        (seconds) => {
-          if (mine < tries.current.there) return; // a later one has replaced it
-          tries.current.there = mine;
-          const only = [part && "a part", older && "an older version"].filter(Boolean).join(" of ");
-          const there = { what: `${name} from ${vault}${only && ` (only ${only})`}`, until: seconds ? Date.now() + seconds * 1000 : Infinity };
-          setCopied(({ last }) => ({ there, last: mine === tries.current.last ? undefined : last }));
-        },
-        // Go leaves what is on the clipboard there.
-        (e) => mine === tries.current.last && setCopied(({ there }) => ({ there, last: { name, problem: problem(e) } })),
-      );
+      const only = [part && "a part", older && "an older version"].filter(Boolean).join(" of ");
+      take(name, `${name} from ${vault}${only && ` (only ${only})`}`, service.Copy(vault, name, version, part));
     },
+    copyPassword: (file: string) => take(password(file), capital(password(file)), service.CopyPassword()),
+    holdsPassword: (file: string, seconds: number) => put(++tries.current.last, capital(password(file)), seconds),
     clear: () =>
       void service.ClearClipboard().then(
         () => gone(copied.there),
@@ -48,7 +56,7 @@ export function useClipboard() {
   };
 }
 
-export function ClipboardBar({ copied: { there, last }, clear, gone, forget }: Omit<ReturnType<typeof useClipboard>, "copy">) {
+export function ClipboardBar({ copied: { there, last }, clear, gone, forget }: Pick<ReturnType<typeof useClipboard>, "copied" | "clear" | "gone" | "forget">) {
   const [now, setNow] = useState(Date.now());
   const [seen, setSeen] = useState(0); // when Go has last said that it is still there
   // The buttons go away once they have done their job. Then the keyboard goes

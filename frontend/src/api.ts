@@ -4,10 +4,10 @@ import type { Problem } from "../bindings/github.com/IstvanCsVarga/strongroom/in
 import { Reason } from "../bindings/github.com/IstvanCsVarga/strongroom/internal/azure/models";
 
 export * as service from "../bindings/github.com/IstvanCsVarga/strongroom/internal/app/service";
-export type { Problem, Settings, State } from "../bindings/github.com/IstvanCsVarga/strongroom/internal/app/models";
+export type { Exported, Problem, Settings, State } from "../bindings/github.com/IstvanCsVarga/strongroom/internal/app/models";
 export { Method, type Tenant } from "../bindings/github.com/IstvanCsVarga/strongroom/internal/auth/models";
 export { Kind, Reason } from "../bindings/github.com/IstvanCsVarga/strongroom/internal/azure/models";
-export type { CertificateInfo, Item, KeyInfo, Vault } from "../bindings/github.com/IstvanCsVarga/strongroom/internal/azure/models";
+export type { CertificateInfo, Item, KeyInfo, Properties, Vault } from "../bindings/github.com/IstvanCsVarga/strongroom/internal/azure/models";
 
 /**
  * problem turns whatever was thrown into something to explain. The service's

@@ -45,5 +45,26 @@ export function validity(item: Pick<Item, "expires" | "notBefore">, now = Date.n
   return { text: date(item.expires), level: "" };
 }
 
+// What date fields take: after 1970 has begun for Azure, and before years have
+// five digits, wherever the user is.
+export const first = "1970-01-02T00:00";
+export const last = "9999-12-30T23:59";
+
+/** local is how date fields want a time: in the user's time zone, without its seconds, and not before first or after last. */
+export function local(time: string | null): string {
+  const at = known(time);
+  if (isNaN(at)) return "";
+  const here = at - new Date(at).getTimezoneOffset() * minute;
+  return new Date(Math.min(Math.max(here, Date.parse(`${first}Z`)), Date.parse(`${last}Z`))).toISOString().slice(0, 16);
+}
+
+/** ends says which spaces and line breaks a value has at its ends, where nobody sees them. */
+export function ends(value: string): string {
+  const kind = (blank: string) => (/[\r\n]/.test(blank) ? "a line break" : "a space");
+  const before = value.slice(0, value.length - value.trimStart().length);
+  const after = value.slice(value.trimEnd().length);
+  return [before && `begins with ${kind(before)}`, after && `ends with ${kind(after)}`].filter(Boolean).join(" and ");
+}
+
 /** tenantName includes the domain, because anybody can call their tenant "Contoso". */
 export const tenantName = (t: Tenant) => (t.name && t.domain ? `${t.name} (${t.domain})` : t.name || t.domain || t.id);

@@ -173,6 +173,7 @@ button:active {
   background: var(--selected);
 }
 button:disabled,
+button[aria-disabled="true"],
 select:disabled {
   opacity: 0.55;
 }
@@ -242,7 +243,7 @@ button.quiet:hover {
   -webkit-appearance: none;
   --default-contextmenu: auto;
 }
-.search input::placeholder {
+::placeholder {
   color: var(--muted);
   opacity: 1;
 }
@@ -341,6 +342,12 @@ button.quiet:hover {
 .hint {
   font-size: 12px;
   color: var(--muted);
+}
+.hint button {
+  height: 20px;
+  padding: 0 8px;
+  margin-left: 4px;
+  color: var(--text);
 }
 
 /* The frame */
@@ -682,6 +689,9 @@ button.quiet:hover {
   flex: 1;
   min-width: 0;
 }
+.open-vault > header .quiet {
+  margin-top: 1px;
+}
 .open-vault > header p {
   display: flex;
   flex-wrap: wrap;
@@ -907,6 +917,19 @@ button.quiet:hover {
 .details h3 {
   margin-top: 8px;
 }
+.titled {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-top: 8px;
+}
+.titled h3 {
+  margin: 0;
+}
+.titled button {
+  height: 24px;
+  padding: 0 10px;
+}
 .details dl > div {
   display: grid;
   grid-template-columns: 92px minmax(0, 1fr);
@@ -1035,6 +1058,132 @@ dialog > .buttons {
 dialog > .buttons small {
   margin-right: auto;
 }
+
+/* Fields in dialogs */
+dialog form {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  margin-top: 16px;
+}
+.field,
+fieldset {
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 4px;
+  min-width: 0;
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+.field label,
+legend {
+  padding: 0;
+  font-weight: 500;
+}
+legend {
+  margin-bottom: 4px;
+}
+.field input,
+.field textarea,
+.moment > input,
+.tag input {
+  width: 100%;
+  min-width: 0;
+  height: 28px;
+  margin: 0;
+  padding: 0 8px;
+  border: 1px solid var(--strong);
+  border-radius: 6px;
+  background: var(--bg);
+}
+.field input:focus,
+.field textarea:focus,
+.moment > input:focus,
+.tag input:focus {
+  outline: 2px solid var(--accent);
+  outline-offset: -1px;
+}
+.field input:user-invalid,
+.field textarea:user-invalid,
+.moment > input:user-invalid,
+.tag input:user-invalid {
+  border-color: var(--danger);
+}
+.check {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: fit-content;
+  height: 28px;
+}
+.check input {
+  margin: 0;
+}
+.moment {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  align-items: center;
+}
+.checks {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.typed {
+  position: relative;
+}
+.typed input,
+.typed textarea {
+  padding-right: 34px;
+  font: 12px/18px var(--mono);
+}
+.typed textarea {
+  display: block;
+  height: auto;
+  padding-block: 4px;
+  resize: vertical;
+}
+.typed textarea[data-hidden="true"] {
+  -webkit-text-security: disc;
+}
+.typed ::-ms-reveal {
+  display: none; /* Windows would add a button of its own */
+}
+.typed button {
+  position: absolute;
+  top: 1px;
+  right: 1px;
+}
+.tag {
+  display: grid;
+  grid-template-columns: minmax(0, 2fr) minmax(0, 3fr) auto;
+  align-items: center;
+  gap: 4px;
+}
+fieldset > button {
+  align-self: flex-start;
+}
+/* The buttons stay in view while the fields scroll. */
+dialog:has(form) {
+  padding-bottom: 0;
+  scroll-padding-bottom: 68px; /* so that they never cover what has the focus */
+}
+form > .buttons {
+  position: sticky;
+  bottom: 0;
+  justify-content: flex-end;
+  margin: 0 -20px;
+  padding: 12px 20px;
+  border-top: 1px solid var(--line);
+  background: var(--bg);
+}
+form > .buttons p {
+  margin-right: auto;
+  color: var(--muted);
+}
+
 .choices {
   margin: 12px -12px 0; /* the names line up with the title */
   padding: 0;

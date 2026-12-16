@@ -1,24 +1,27 @@
 import { useContext, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
-import { Kind, problem, service, until, type Item, type Problem } from "./api";
+import type { CancellablePromise } from "@wailsio/runtime";
+import { Kind, problem, service, until, type Exported, type Item, type Problem } from "./api";
 import { AppContext } from "./context";
-import { away, moment, validity } from "./format";
-import { shortcut, useKeys, useLoad } from "./hooks";
+import { away, ends, moment, validity } from "./format";
+import { shortcut, useKeys, useLoad, visible } from "./hooks";
 import * as Icon from "./icons";
+import { SecretDialog } from "./SecretDialog";
 import { typed } from "./Sidebar";
 import { Trouble } from "./Trouble";
 
-const visible = 30_000; // how long a secret is shown
 const pause = 150; // before loading, for people who hold an arrow key down
 
 type Props = {
   vault: string;
   item: Item;
   again: string; // what was loaded is out of date when this changes
+  /** changed is told what Azure has saved, if that is known, and whether that is an older version. */
+  changed: (secret?: Item, older?: boolean) => void;
   close: () => void;
 };
 
 /** Details is the panel about one item. Its value is hidden, and gone with it. */
-export function Details({ vault, item, again, close }: Props) {
+export function Details({ vault, item, again, changed, close }: Props) {
   const app = useContext(AppContext);
   const versions = useLoad("versions", () => service.Versions(vault, item.kind, item.name), { again, wait: pause });
   const [chosen, choose] = useState<Item | null>(null); // a version, or null for the current one
@@ -28,7 +31,15 @@ export function Details({ vault, item, again, close }: Props) {
   const current = all[0] && !(Date.parse(item.updated!) > Date.parse(all[0].updated!)) ? all[0] : item;
   const shown = chosen ? (all.find((v) => v.version === chosen.version) ?? chosen) : current;
   const version = chosen?.version ?? "";
+  const older = !!chosen && version !== all[0]?.version;
   const limit = validity(shown);
+  // Azure itself looks after the secrets that belong to certificates.
+  const own = item.kind === Kind.Secret && !item.managed;
+  const [dialog, setDialog] = useState<"edit" | "version" | null>(null);
+  const saved = (secret?: Item) => {
+    if (secret && dialog === "version") choose(null);
+    changed(secret, dialog === "edit" && older);
+  };
 
   return (
     <section className="details" aria-label={item.name}>
@@ -48,9 +59,15 @@ export function Details({ vault, item, again, close }: Props) {
         </p>
       )}
       {item.kind === Kind.Secret && (
-        <Value key={`${app.session.connection} ${version || current.created}`} vault={vault} name={item.name} version={version} older={!!chosen && version !== all[0]?.version} />
+        <Value key={`${app.session.connection} ${version || current.created}`} vault={vault} name={item.name} version={version} older={older} />
       )}
       {versions.problem && <Trouble problem={versions.problem} vault={vault} retry={versions.reload} />}
+      {own && (
+        <div className="titled">
+          <h3>Properties</h3>
+          {shown.version && <button onClick={() => setDialog("edit")}>Edit</button>}
+        </div>
+      )}
       <dl>
         <Fact name="Content type">{shown.contentType}</Fact>
         <Fact name="Expires">{moment(shown.expires)}</Fact>
@@ -73,19 +90,25 @@ export function Details({ vault, item, again, close }: Props) {
       )}
       {item.kind === Kind.Key && <KeyPart vault={vault} name={item.name} version={version} again={again} />}
       {item.kind === Kind.Certificate && <CertificatePart vault={vault} name={item.name} version={version} again={again} />}
-      {all.length > 0 && (
+      {(own || all.length > 0) && (
         <>
-          <h3 id="versions">Versions</h3>
-          <div className="versions" role="group" aria-labelledby="versions">
-            {all.map((v, i) => (
-              <button key={v.version} aria-pressed={chosen ? version === v.version : i === 0} onClick={() => choose(v)} title={v.version}>
-                <span>{moment(v.created)}</span>
-                <small>{[i === 0 ? "Current" : away(v.created), !v.enabled && "disabled"].filter(Boolean).join(", ")}</small>
-              </button>
-            ))}
+          <div className="titled">
+            <h3 id="versions">Versions</h3>
+            {own && <button onClick={() => setDialog("version")}>New version</button>}
           </div>
+          {all.length > 0 && (
+            <div className="versions" role="group" aria-labelledby="versions">
+              {all.map((v, i) => (
+                <button key={v.version} aria-pressed={chosen ? version === v.version : i === 0} onClick={() => choose(v)} title={v.version}>
+                  <span>{moment(v.created)}</span>
+                  <small>{[i === 0 ? "Current" : away(v.created), !v.enabled && "disabled"].filter(Boolean).join(", ")}</small>
+                </button>
+              ))}
+            </div>
+          )}
         </>
       )}
+      {dialog && <SecretDialog vault={vault} item={dialog === "edit" ? shown : current} edit={dialog === "edit"} older={dialog === "edit" && older} saved={saved} close={() => setDialog(null)} />}
     </section>
   );
 }
@@ -183,11 +206,7 @@ function Value({ vault, name, version, older }: { vault: string; name: string; v
           {value}
         </pre>
       )}
-      {value !== null && /^\s|\s$/.test(value) && (
-        <p className="hint">
-          This value {/^\s/.test(value) ? "begins" : "ends"} with a {/^[^\S\r\n]|[^\S\r\n]$/.test(value) ? "space" : "line break"}. Copying keeps it.
-        </p>
-      )}
+      {value && ends(value) && <p className="hint">This value {ends(value)}. Copying keeps that.</p>}
       {value === "" && <p className="hint">This value is empty.</p>}
       {trouble && <Trouble problem={trouble} vault={vault} />}
       <div className="buttons">
@@ -207,6 +226,7 @@ function Value({ vault, name, version, older }: { vault: string; name: string; v
 type PartProps = { vault: string; name: string; version: string; again: string };
 
 function KeyPart({ vault, name, version, again }: PartProps) {
+  const { session } = useContext(AppContext);
   const key = useLoad(version || "current", () => service.KeyDetails(vault, name, version), { again, wait: pause });
   return (
     <>
@@ -219,6 +239,7 @@ function KeyPart({ vault, name, version, again }: PartProps) {
             <Fact name="Used to">{key.value.operations?.join(", ")}</Fact>
           </dl>
           <PEM label="Public key" text={key.value.publicKey} />
+          {key.value.publicKey && <Files key={session.connection} vault={vault} files={[{ label: "Save public key", save: () => service.ExportKey(vault, name, version) }]} />}
         </>
       )}
     </>
@@ -226,6 +247,7 @@ function KeyPart({ vault, name, version, again }: PartProps) {
 }
 
 function CertificatePart({ vault, name, version, again }: PartProps) {
+  const { session } = useContext(AppContext);
   const { value, problem, reload } = useLoad(version || "current", () => service.CertificateDetails(vault, name, version), { again, wait: pause });
   return (
     <>
@@ -242,6 +264,14 @@ function CertificatePart({ vault, name, version, again }: PartProps) {
             <Fact name="Format">{value.contentType}</Fact>
           </dl>
           <PEM label="Certificate, without its private key" text={value.pem} />
+          <Files
+            key={session.connection}
+            vault={vault}
+            files={[
+              { label: "Save certificate", save: () => service.ExportCertificate(vault, name, version, false) },
+              ...(value.exportable ? [{ label: "Save with private key", save: () => service.ExportCertificate(vault, name, version, true), password: true }] : []),
+            ]}
+          />
         </>
       )}
     </>
@@ -250,3 +280,64 @@ function CertificatePart({ vault, name, version, again }: PartProps) {
 
 const PEM = ({ label, text }: { label: string; text: string }) =>
   text ? <textarea readOnly {...typed} aria-label={label} title={label} rows={6} value={text} onFocus={(e) => e.target.select()} /> : null;
+
+/**
+ * Files offers to save something where the user wants it. A file with a private
+ * key gets a password, which Go forgets with the session.
+ */
+function Files({ vault, files }: { vault: string; files: { label: string; save: () => CancellablePromise<Exported | null>; password?: boolean }[] }) {
+  const app = useContext(AppContext);
+  const [done, setDone] = useState<{ file: string; password?: boolean } | null>(null);
+  const [trouble, setTrouble] = useState<Problem | null>(null);
+  const [busy, setBusy] = useState(false);
+  const asking = useRef<AbortController>(null);
+  useEffect(() => () => asking.current?.abort(), []);
+
+  const start = ({ save, password }: (typeof files)[number]) => {
+    if (busy) return;
+    setBusy(true);
+    setDone(null);
+    setTrouble(null);
+    const stop = (asking.current = new AbortController());
+    until(stop.signal, save()).then(
+      (saved) => {
+        setBusy(false);
+        if (!saved) return; // the user has changed their mind
+        setDone({ file: saved.file, password });
+        if (password) app.holdsPassword(saved.file, saved.seconds);
+      },
+      (e) => {
+        if (stop.signal.aborted) return;
+        setBusy(false);
+        setTrouble(problem(e));
+      },
+    );
+  };
+  return (
+    <>
+      <div className="buttons">
+        {files.map((f) => (
+          <button key={f.label} aria-disabled={busy} onClick={() => start(f)}>
+            {f.label}
+          </button>
+        ))}
+      </div>
+      {trouble && <Trouble problem={trouble} vault={vault} />}
+      <div role="status">
+        {done && (
+          <p>
+            Saved as <bdi>{done.file}</bdi>. {done.password && "Its password has been copied. Put that somewhere safe now, because Strongroom does not keep it."}
+          </p>
+        )}
+      </div>
+      {done?.password && (
+        <div className="buttons">
+          <button onClick={() => app.copyPassword(done.file)}>
+            <Icon.Copy />
+            Copy its password
+          </button>
+        </div>
+      )}
+    </>
+  );
+}

@@ -14,7 +14,7 @@ export type List = { items: Item[]; problem?: Problem; busy: boolean };
  * when again changes. The first time, every page shows up as soon as it arrives.
  * After that, the old list stays until the new one is complete.
  */
-function useList(vault: string, kind: Kind, again: string): List {
+function useList(vault: string, kind: Kind, again: string) {
   const [list, setList] = useState<List>({ items: [], busy: true });
   const whole = useRef(false); // whether list is a complete one
   useEffect(() => {
@@ -42,7 +42,7 @@ function useList(vault: string, kind: Kind, again: string): List {
     void read();
     return () => stop.abort();
   }, [vault, kind, again]);
-  return list;
+  return [list, setList] as const;
 }
 
 /**
@@ -52,12 +52,23 @@ function useList(vault: string, kind: Kind, again: string): List {
 export function useItems(vault: string, connection: number) {
   const [tries, setTries] = useState(0);
   const again = `${connection} ${tries}`;
+  const [secrets, setSecrets] = useList(vault, Kind.Secret, again);
   const lists: Record<string, List> = {
-    [Kind.Secret]: useList(vault, Kind.Secret, again),
-    [Kind.Key]: useList(vault, Kind.Key, again),
-    [Kind.Certificate]: useList(vault, Kind.Certificate, again),
+    [Kind.Secret]: secrets,
+    [Kind.Key]: useList(vault, Kind.Key, again)[0],
+    [Kind.Certificate]: useList(vault, Kind.Certificate, again)[0],
   };
-  return { lists, again, refresh: useCallback(() => setTries((n) => n + 1), []) };
+  const refresh = useCallback(() => setTries((n) => n + 1), []);
+  return {
+    lists,
+    again,
+    refresh,
+    /** changed shows a secret as Azure has just saved it, if that is known, and reads everything again. */
+    changed: (secret?: Item) => {
+      if (secret) setSecrets((old) => ({ ...old, items: [...old.items.filter((i) => i.name !== secret.name), secret] }));
+      refresh();
+    },
+  };
 }
 
 /** together leaves out the secret and the key that Azure keeps for each certificate. */

@@ -550,8 +550,10 @@ test("opening the portal", async () => {
 test("no field keeps or checks what is typed", async () => {
   const user = await open("payments-prod", "signing");
   await screen.findByDisplayValue(/BEGIN PUBLIC KEY/);
-  const fields = [...document.querySelectorAll("input, textarea")];
-  expect(fields.length).toBeGreaterThanOrEqual(3);
+  await user.click(screen.getByRole("button", { name: "New secret" }));
+  await user.click(screen.getByRole("button", { name: "Add a tag" }));
+  const fields = [...document.querySelectorAll("input:not([type=checkbox], [type=datetime-local]), textarea")];
+  expect(fields.length).toBeGreaterThanOrEqual(8);
   for (const field of fields) {
     expect(["autocomplete", "autocorrect", "autocapitalize", "spellcheck"].map((a) => field.getAttribute(a)), field.outerHTML).toEqual(["off", "off", "off", "false"]);
   }

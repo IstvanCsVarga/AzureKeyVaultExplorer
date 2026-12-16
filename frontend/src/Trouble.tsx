@@ -4,18 +4,29 @@ import { AppContext, type App } from "./context";
 import { tenantName } from "./format";
 import * as Icon from "./icons";
 
-type Help = { title: string; text: string; action?: { label: string; run: () => void } };
+export type Action = { label: string; run: () => void };
+type Help = { title: string; text: string; action?: Action };
 
-/** help says what a problem means and what the user can do about it. */
-export function help(p: Problem, vault: string, app: App): Help {
+/** help says what a problem means, also for saving something, and what the user can do about it. */
+export function help(p: Problem, vault: string, app: App, saving = false): Help {
   const signIn = (label: string) => ({ label, run: () => app.signIn(p.signIn) });
   switch (p.reason) {
     case Reason.NoRole:
+      if (saving)
+        return {
+          title: "You may not change secrets here",
+          text: "The vault uses Azure roles, and none of yours allows this. Ask someone who manages it for the role Key Vault Secrets Officer.",
+        };
       return {
         title: "You don't have access to this",
         text: "The vault uses Azure roles, and none of yours allows this. Ask someone who manages it for the role Key Vault Secrets User, or Key Vault Reader if you only need the names.",
       };
     case Reason.NoPolicy:
+      if (saving)
+        return {
+          title: "You may not change secrets here",
+          text: "The vault uses access policies, and they do not allow you this. Ask someone who manages it for the permission Set.",
+        };
       return {
         title: "You don't have access to this",
         text: "The vault uses access policies, and you are not in them. Ask someone who manages it to add you with the permissions Get and List.",
@@ -41,6 +52,11 @@ export function help(p: Problem, vault: string, app: App): Help {
       };
     }
     case Reason.Unreachable:
+      if (saving)
+        return {
+          title: "Azure did not answer",
+          text: "The secret may have been saved all the same. Cancel to see what the vault has now, or try again.",
+        };
       return {
         title: vault ? `No answer from ${vault}` : "No answer from Azure",
         text: vault
@@ -54,6 +70,16 @@ export function help(p: Problem, vault: string, app: App): Help {
       };
     case Reason.NotFound:
       return { title: "It is not there any more", text: "Somebody may have deleted it. Refresh the vault to see what is left." };
+    case Reason.Exists:
+      return {
+        title: "There is a secret with this name already",
+        text: "Choose another name. To change the one that is there, open it and add a version.",
+      };
+    case Reason.NotAllowed:
+      return {
+        title: "You may not change who can use this vault",
+        text: "That takes a role such as Owner. Ask someone who manages the vault.",
+      };
     case Reason.Disabled:
       return { title: "This version is disabled", text: "Azure only gives out values that are enabled." };
     case Reason.Throttled:
@@ -75,14 +101,26 @@ export function help(p: Problem, vault: string, app: App): Help {
 
 export const capital = (s: string) => s.charAt(0).toUpperCase() + s.slice(1);
 
-export function Trouble({ problem, vault = "", retry }: { problem: Problem; vault?: string; retry?: () => void }) {
-  const { title, text, action } = help(problem, vault, useContext(AppContext));
+type TroubleProps = {
+  problem: Problem;
+  vault?: string;
+  saving?: boolean;
+  /** fix is something that Strongroom can do about it here. */
+  fix?: Action;
+  retry?: () => void;
+};
+
+export function Trouble({ problem, vault = "", saving, fix, retry }: TroubleProps) {
+  const { title, text, action = fix } = help(problem, vault, useContext(AppContext), saving);
   return (
     <div className="trouble" role="alert">
       <Icon.Warning />
       <div>
         <strong>{title}</strong>
-        <p>{text}</p>
+        <p>
+          {text}
+          {fix && " If you manage it yourself, you can do that here."}
+        </p>
         {(action || retry) && (
           <div className="buttons">
             {action && (

@@ -1,28 +1,13 @@
-// Uses the app's own page the way a person does, and notes what Go sends to it.
-const wait = (ms) => new Promise((done) => setTimeout(done, ms));
-const load = window.fetch;
-const report = (text) => load("/report/" + encodeURIComponent(text)).catch(() => {});
+// Looks around in the app's own page, copies a secret, and notes what Go sends.
+import { click, find, report, run, wait } from "/person.js";
 
 const sent = [];
+const load = window.fetch;
 window.fetch = async (...args) => {
   const answer = await load(...args);
   sent.push(await answer.clone().text());
   return answer;
 };
-for (const event of ["error", "unhandledrejection", "securitypolicyviolation"]) {
-  addEventListener(event, (e) => report(`broken: ${event} ${e.message ?? e.reason ?? e.violatedDirective}`));
-}
-
-const find = async (selector, text) => {
-  for (let i = 0; i < 200; i++, await wait(50)) {
-    const found = [...document.querySelectorAll(selector)].find(
-      (e) => e.getClientRects().length && (!text || e.getAttribute("aria-label") === text || e.textContent.trim() === text),
-    );
-    if (found) return found;
-  }
-  throw new Error(`there is no ${selector} ${text ?? ""}`);
-};
-const click = async (selector, text) => (await find(selector, text)).click();
 
 // key presses a real key. What becomes of it is also up to the system and to
 // the web view, which have their own ideas about Tab and some shortcuts.
@@ -38,7 +23,7 @@ const look = async (theme) => {
   return `${document.documentElement.dataset.theme}, dark system: ${matchMedia("(prefers-color-scheme: dark)").matches}`;
 };
 
-const use = async () => {
+run(async () => {
   await click("nav button", "payments-prod");
   const row = await find("[role=gridcell].name", "smtp-password");
   await report(`row: ${row.parentElement.getBoundingClientRect().height}`);
@@ -90,5 +75,4 @@ const use = async () => {
   await report(`tab goes round: ${stops > 0 && document.activeElement === field}`);
   await key("mod+w");
   await report(`left open: ${document.querySelectorAll("[role=tab]").length}`);
-};
-use().catch((e) => report(`broken: ${e}`)).then(() => report("done"));
+});

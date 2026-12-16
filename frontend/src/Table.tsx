@@ -55,7 +55,8 @@ export function Table({ vault, items, busy, asked, order, sort, selected, select
   const reveal = (row: number) => {
     const from = box.current!.scrollTop;
     // The head covers the first line of what can be seen.
-    scroll(Math.min(row * height, Math.max(from, (row + 2) * height - view.height)));
+    const to = Math.min(row * height, Math.max(from, (row + 2) * height - view.height));
+    if (to !== from) scroll(to);
   };
   const go = (to: number) => {
     if (!items.length) return;
@@ -74,10 +75,12 @@ export function Table({ vault, items, busy, asked, order, sort, selected, select
   // The list changes when the user wants to see something else, and when more
   // of it arrives. That must not push away what they are looking at: somebody
   // about to click would click, and copy, something else.
-  const before = useRef({ items, asked });
+  const before = useRef({ items, asked, selected });
   useLayoutEffect(() => {
     const old = before.current;
-    before.current = { items, asked };
+    const coming = selected && at < 0;
+    before.current = { items, asked, selected: coming ? old.selected : selected };
+    if (at >= 0 && old.selected !== selected) return reveal(at); // also if it was not selected here
     if (old.asked !== asked) {
       pointed.current = "";
       if (at >= 0) return reveal(at);
@@ -92,7 +95,7 @@ export function Table({ vault, items, busy, asked, order, sort, selected, select
       const to = find(items, it);
       if (to >= 0 && from >= first && (from + 2) * height <= top + view.height) return scroll(top + (to - from) * height);
     }
-  }, [items, asked]);
+  }, [items, asked, selected]);
 
   const keys = (e: KeyboardEvent) => {
     const page = Math.max(1, Math.floor(view.height / height) - 2);
