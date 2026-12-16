@@ -2,7 +2,7 @@
 
 After each step, independent reviewers try to break the change. A finding counts only if a run proves it. Each entry records what was found and what happened to it.
 
-## Steps 1 to 3: scaffold, search, settings, clipboard, sign-in (f11d896)
+## Steps 1 to 3: scaffold, search, settings, clipboard, sign-in
 
 Two reviewers, working separately. They found 15 and 26 problems, 12 of them the same. Four controls that the threat model called done did not hold: S3, S6, L4 and R2.
 
@@ -47,7 +47,7 @@ Afterwards 32 lines of these fixes were broken one at a time. The tests missed f
 
 - *Programs that the user's shell starts in its startup files stay running.* As with any terminal, and stopping them could hit something the user wants.
 
-## Step 4: vault discovery, items, errors (985a6c3)
+## Step 4: vault discovery, items, errors
 
 Two reviewers, working separately. Together 19 findings, 7 of them reported by both. All were rerun before anything was changed.
 
@@ -78,7 +78,7 @@ While fixing this, the service turned out to remember only the last sign-in Azur
 - *The SDK crashes if a vault's sign-in challenge names no tenant.* Key Vault always names one. Wails turns the crash into an error for that one call.
 - *Certificates that are still being issued are not listed.* Deliberate: there is nothing in them to read yet.
 
-## Step 5: the window (2b1a03d..879b1b3)
+## Step 5: the window
 
 Two reviewers, working separately. The first found 13 problems, the second 29, among them all of the first one's. All were rerun before anything was changed, and none was dropped.
 
@@ -127,7 +127,7 @@ Two reviewers, working separately. The first found 13 problems, the second 29, a
 
 **What held.** No data race. A value is gone from the page after hiding it or changing tabs. The page calls nothing but its own address. 10,000 secrets stay quick. Nothing runs over the edge at 820 × 520.
 
-## Step 6: changes to Azure, files, access (8088789, 77fb438)
+## Step 6: changes to Azure, files, access
 
 Two reviewers, working separately. The first found 11 problems, the second 17, and 7 of them are the same. All were rerun before anything was changed.
 

@@ -23,7 +23,7 @@ Fixes #
 ## Checklist
 
 - [ ] Tests added/updated (TDD: failing test first, then implementation)
-- [ ] All tests pass locally (`dotnet test src/avalonia/KeyVaultExplorer.Tests/`)
+- [ ] All tests pass locally (`go test ./...`, and `npm test` in `frontend/`)
 - [ ] No unrelated changes included
 - [ ] Commit messages follow [conventional commits](https://www.conventionalcommits.org/) (`feat:`, `fix:`, `docs:`, etc.)
 - [ ] UI changes: screenshots/recording attached below

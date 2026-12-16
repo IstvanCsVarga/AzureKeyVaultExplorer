@@ -1,4 +1,4 @@
-# Contributing to Azure Key Vault Explorer
+# Contributing to Strongroom
 
 Thank you for your interest in contributing! This guide covers everything you need to get started.
 
@@ -10,42 +10,17 @@ Thank you for your interest in contributing! This guide covers everything you ne
 
 ## Development Setup
 
-### Prerequisites
-
-- [.NET 10 SDK](https://dotnet.microsoft.com/download)
-- [Azure CLI](https://aka.ms/installazurecli) (`az login` for auth)
-- Git
-
-### Building
-
-```bash
-# Clone your fork
-git clone https://github.com/<your-username>/AzureKeyVaultExplorer.git
-cd AzureKeyVaultExplorer
-
-# Build
-dotnet build src/avalonia/kv.sln
-
-# Run (must specify framework)
-cd src/avalonia/Desktop
-dotnet run --framework net10.0
-```
+[Building Strongroom](docs/BUILDING.md) has the steps. You need Go, Node and a C compiler, but no Azure account: the demo and all tests use a made-up Azure.
 
 ### Running Tests
 
-```bash
-dotnet test src/avalonia/KeyVaultExplorer.Tests/
-```
+| What | Command | Notes |
+|------|---------|-------|
+| Go | `go test ./...` | Fast. Always run |
+| The page | `npm test` in `frontend/` | Fast. Always run |
+| The app in its window | `go test -tags "demo production" .` | Opens windows on your screen for a minute |
 
-Tests are organized in three tiers:
-
-| Tier | Directory | Requirements | Speed |
-|------|-----------|-------------|-------|
-| Unit | `Tests/Unit/` | None | Fast |
-| Smoke | `Tests/Smoke/` | Azure CLI installed | Medium |
-| E2E | `Tests/E2E/` | Azure CLI + active `az login` session | Slow |
-
-Smoke and E2E tests skip gracefully when prerequisites aren't met.
+CI runs all of them on macOS, Windows and Linux, also as finished packages.
 
 ## Development Workflow (TDD Required)
 
@@ -94,7 +69,7 @@ Keep commits atomic -- one logical change per commit.
 1. **Fork** the repo and create a branch from `master`
    - Branch naming: `feat/description`, `fix/description`, `docs/description`
 2. **Write tests first**, then implement your change
-3. **Run the full test suite** locally: `dotnet test src/avalonia/KeyVaultExplorer.Tests/`
+3. **Run the tests** locally: `go test ./...`, and `npm test` in `frontend/`
 4. **Push** your branch and open a PR against `master`
 5. Fill out the PR template (summary, testing, breaking changes)
 6. Wait for CI to pass and a maintainer review
@@ -109,21 +84,34 @@ Keep commits atomic -- one logical change per commit.
 
 ## Code Style
 
-- Follow the `.editorconfig` in the repo root (enforced by IDE)
-- Use file-scoped namespaces (`namespace Foo;` not `namespace Foo { }`)
-- MVVM pattern with `CommunityToolkit.Mvvm` (`[ObservableProperty]`, `[RelayCommand]`)
-- Private fields: `_camelCase`
-- Properties/Methods: `PascalCase`
-- No `var` for built-in types; `var` is acceptable when the type is obvious
+- Go: `gofmt` and `go vet ./...` have nothing to say
+- TypeScript: `npx tsc --noEmit` in `frontend/` has nothing to say
+- The simplest code that solves the problem. No settings, layers or dependencies for later
+- Comments say why, in plain words
+- Errors are shown to people, so write them for people
 
 ## Architecture Notes
 
-This is an **Avalonia UI** desktop app. Key things to know:
+Strongroom is a Go program with a [Wails](https://wails.io) window that shows a React page.
 
-- **We only modify `src/avalonia/`**. The `src/uno/` directory is the upstream alternative -- don't touch it.
-- **Auth goes through Azure CLI** (`AzureCliCredential`), not MSAL. No app registrations.
-- **All `az` CLI calls** must go through `/bin/bash -l -c` on macOS (login shell for PATH). Use `ProcessStartInfo.ArgumentList`, never `Arguments`.
-- See `CLAUDE.md` for detailed technical decisions and pitfalls.
+| Folder | What it does |
+|--------|--------------|
+| `internal/auth` | Sign-in with the browser and through `az`, tenants |
+| `internal/azure` | Vaults, their contents, changes, exports, and what Azure's errors mean |
+| `internal/egress` | The only way to the network |
+| `internal/clipboard`, `internal/store`, `internal/search` | Copying and clearing, settings, finding |
+| `internal/app` | What the window can ask for |
+| `internal/fakeazure`, `internal/demo` | The made-up Azure for the tests and the demo |
+| `frontend` | The page |
+| `src` | The C# app of version 1. It gets no changes any more |
+
+Things to keep in mind:
+
+- **The window is not trusted.** It shows text that other people wrote. `internal/app` checks everything that it sends, and secrets only go there when somebody wants to see them.
+- **Nothing changes in Azure without a question** in a dialog of the system.
+- `internal/` knows nothing about Wails. Only `internal/pressing` does, which presses keys and buttons for the tests.
+- The [threat model](docs/threat-model.md) lists every protection with the test that proves it. If your change touches one, update both.
+- Decisions and their reasons are in the [log](docs/dev/log.md).
 
 ## Reporting Issues
 
