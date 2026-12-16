@@ -1,7 +1,6 @@
 package auth
 
 import (
-	"context"
 	"os"
 	"path/filepath"
 )
@@ -15,4 +14,6 @@ func tokenDir() (string, error) {
 }
 
 // deleteSecret has nothing to do: the tokens are in an encrypted file.
-func deleteSecret(context.Context, string) error { return nil }
+func deleteSecret(string) error { return nil }
+
+func isForeign(string) bool { return false }

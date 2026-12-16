@@ -156,7 +156,7 @@ func newBrowser(t *testing.T, e *entra) *Browser {
 		t.Skip("no protected storage here:", err)
 	}
 	t.Cleanup(func() {
-		if err := deleteTokens(context.Background(), name); err != nil {
+		if err := deleteTokens(name); err != nil {
 			t.Error(err)
 		}
 	})

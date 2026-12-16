@@ -125,7 +125,7 @@ func (b *Browser) Resume(ctx context.Context, account json.RawMessage, tenant Te
 // SignOut deletes the stored tokens of every browser sign-in and ends their
 // sessions. Token requests in progress are cancelled and waited for first,
 // because one that finished later would put its tokens back.
-func (b *Browser) SignOut(ctx context.Context) error {
+func (b *Browser) SignOut(context.Context) error {
 	b.mu.Lock()
 	end := b.signOut
 	b.signedIn, b.signOut = context.WithCancel(context.Background())
@@ -134,20 +134,24 @@ func (b *Browser) SignOut(ctx context.Context) error {
 
 	b.storing.Lock()
 	defer b.storing.Unlock()
-	return deleteTokens(ctx, b.store)
+	return deleteTokens(b.store)
 }
 
 // discard deletes stored tokens that cannot be read, such as a file that was cut
-// short when the disk was full. Microsoft's library would fail at it in every
-// sign-in, and delete nothing.
-func (b *Browser) discard(ctx context.Context) {
+// short when the disk was full, or what another version has stored. Microsoft's
+// library would fail at it in every sign-in, and delete nothing.
+func (b *Browser) discard() {
 	b.storing.Lock()
 	defer b.storing.Unlock()
-	_ = deleteTokens(context.WithoutCancel(ctx), b.store)
+	_ = deleteTokens(b.store)
 }
 
 // credential reports whether the tokens it gets will be stored.
 func (b *Browser) credential(record azidentity.AuthenticationRecord, hint string) (*browserCredential, bool, error) {
+	updated := areForeign(b.store)
+	if updated {
+		b.discard()
+	}
 	store, storeErr := cache.New(&cache.Options{Name: b.store})
 	azure, err := azidentity.NewInteractiveBrowserCredential(&azidentity.InteractiveBrowserCredentialOptions{
 		// Naming the cloud keeps AZURE_AUTHORITY_HOST from choosing the login page.
@@ -167,13 +171,14 @@ func (b *Browser) credential(record azidentity.AuthenticationRecord, hint string
 	}
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	return &browserCredential{azure, b, b.signedIn}, storeErr == nil, nil
+	return &browserCredential{azure, b, b.signedIn, updated}, storeErr == nil, nil
 }
 
 type browserCredential struct {
 	azure    *azidentity.InteractiveBrowserCredential
 	browser  *Browser
 	signedIn context.Context
+	updated  bool // what was stored was for another version of the app
 }
 
 func (c *browserCredential) GetToken(ctx context.Context, o policy.TokenRequestOptions) (azcore.AccessToken, error) {
@@ -214,13 +219,16 @@ func (c *browserCredential) use(ctx context.Context, request policy.TokenRequest
 	case state.refused:
 		return readable(err)
 	case state.storing && silent:
-		c.browser.discard(ctx)
+		c.browser.discard()
 		return &SignInRequiredError{request, errors.New("your sign-in could not be saved on this computer, its disk may be full")}
 	case state.storing:
-		c.browser.discard(ctx)
+		c.browser.discard()
 		return fmt.Errorf("the sign-in could not be saved on this computer: %w", readable(err))
 	case silent: // Azure was not even asked
-		c.browser.discard(ctx)
+		c.browser.discard()
+		if c.updated {
+			return &SignInRequiredError{request, errors.New("your sign-in was saved by another version of Strongroom, and macOS only hands it over for your password")}
+		}
 		return &SignInRequiredError{request, errors.New("there is no saved sign-in")}
 	case strings.Contains(err.Error(), "could not open the browser"):
 		return errors.New("could not open the browser")
