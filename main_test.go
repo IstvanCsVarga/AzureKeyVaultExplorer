@@ -3,6 +3,7 @@ package main
 import (
 	"os"
 	"os/exec"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -14,6 +15,25 @@ func TestServerModeNeedsTheDemo(t *testing.T) {
 	out, err := exec.Command("go", "build", "-tags", "server", "-o", os.DevNull, ".").CombinedOutput()
 	if err == nil || !strings.Contains(string(out), "the_server_tag_needs_the_demo_tag") {
 		t.Errorf("building with the server tag gave %v and\n%s", err, out)
+	}
+}
+
+// What the web view of Windows leaves behind must not follow the user around,
+// and whoever removes the app has to find it.
+func TestWhereTheWebViewKeepsItsFiles(t *testing.T) {
+	dir, err := os.UserCacheDir()
+	if err != nil {
+		t.Skip(err)
+	}
+	own, demo := webData(false), webData(true)
+	if own != filepath.Join(dir, "Strongroom", "WebView2") || demo != filepath.Join(dir, "Strongroom demo", "WebView2") {
+		t.Errorf("got %q and %q", own, demo)
+	}
+	for _, name := range []string{"HOME", "XDG_CACHE_HOME", "LocalAppData"} {
+		t.Setenv(name, "")
+	}
+	if got := webData(false); got != "" {
+		t.Errorf("without a place for it: %q, want Wails' own choice", got)
 	}
 }
 

@@ -13,7 +13,7 @@ export function Welcome({ notices }: { notices: ReactNode }) {
     <main className="welcome">
       <div className="notices">{notices}</div>
       <section>
-        <Icon.Vault />
+        <Icon.Mark />
         <h1>Strongroom</h1>
         <p>Find, read and copy what your Azure key vaults hold.</p>
         <button className="primary" autoFocus onClick={() => app.signIn()}>

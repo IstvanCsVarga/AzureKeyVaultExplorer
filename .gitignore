@@ -464,3 +464,4 @@ $RECYCLE.BIN/
 /bin/
 /frontend/dist/
 /frontend/bindings/
+*.syso

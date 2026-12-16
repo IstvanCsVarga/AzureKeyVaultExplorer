@@ -5,6 +5,7 @@ package main
 import (
 	"os"
 	"os/exec"
+	"path/filepath"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -28,6 +29,18 @@ func clipboardText(*testing.T, string) string {
 	time.Sleep(time.Second) // for a desktop that brings the last text back
 	out, _ := exec.Command("xclip", "-selection", "clipboard", "-out").Output()
 	return string(out)
+}
+
+// webFolders is where the web view keeps its files.
+func webFolders() []string {
+	const name = "io.github.istvancsvarga.strongroom.demo"
+	cache, _ := os.UserCacheDir()
+	data := os.Getenv("XDG_DATA_HOME")
+	if data == "" {
+		home, _ := os.UserHomeDir()
+		data = filepath.Join(home, ".local/share")
+	}
+	return []string{filepath.Join(cache, name), filepath.Join(data, name)}
 }
 
 // selectedText is what a click with the middle button would paste.
@@ -59,7 +72,8 @@ func (d *desktop) set(t *testing.T, look uint32) {
 	}
 }
 
-// Neither GTK nor WebKit asks the desktop whether it is dark.
+// Older versions of GTK do not ask the desktop whether it is dark. Newer ones do,
+// also if the user has chosen something else for this app.
 func TestTheWindowFollowsTheDesktop(t *testing.T) {
 	skip := t.Skipf
 	if os.Getenv("CI") != "" {
@@ -80,14 +94,18 @@ func TestTheWindowFollowsTheDesktop(t *testing.T) {
 	}
 	said, quit := watch(t, "theme", "", func(name string) {
 		switch name {
-		case "look 1":
+		case "look 1", "look 4":
 			d.set(t, light)
 		case "look 2":
 			d.set(t, dark)
 		}
 	})
 	defer quit()
-	for name, want := range map[string]string{"look 1": "dark", "look 2": "light", "look 3": "dark"} {
+	for name, want := range map[string]string{
+		"look 1": "dark", "look 2": "light", "look 3": "dark",
+		"look 4": "light", // chosen on a dark desktop
+		"look 5": "dark",  // chosen on a light one
+	} {
 		if said[name] != want {
 			t.Errorf("%s: %q, want %q", name, said[name], want)
 		}

@@ -7,6 +7,7 @@ import (
 	"log"
 	"log/slog"
 	"os"
+	"path/filepath"
 	"runtime"
 	"sync"
 
@@ -79,7 +80,9 @@ func run(o app.Options, page fs.FS, board clipboard.Board) error {
 		},
 		OnShutdown: func() { _ = o.Clipboard.Close() },
 		Mac:        application.MacOptions{ApplicationShouldTerminateAfterLastWindowClosed: true},
+		Linux:      application.LinuxOptions{ApplicationID: id}, // also the name of its icon
 		Windows: application.WindowsOptions{
+			WebviewUserDataPath: webData(o.Demo),
 			// The page and its calls never leave the app, so the web view needs
 			// no address. Without any, it cannot leave for another page either.
 			AdditionalBrowserArgs: []string{`--host-resolver-rules="MAP * ~NOTFOUND"`},
@@ -98,6 +101,19 @@ func run(o app.Options, page fs.FS, board clipboard.Board) error {
 	})
 	wails.Event.OnApplicationEvent(events.Common.ThemeChanged, func(*application.ApplicationEvent) { showTheme() })
 	return wails.Run()
+}
+
+// webData is where the web view of Windows keeps its files. Its usual place
+// would follow the user to other computers.
+func webData(demo bool) string {
+	dir, err := os.UserCacheDir()
+	if err != nil {
+		return ""
+	}
+	if demo {
+		return filepath.Join(dir, "Strongroom demo", "WebView2")
+	}
+	return filepath.Join(dir, "Strongroom", "WebView2")
 }
 
 // isDark takes the user's theme and whether the system is dark.

@@ -33,6 +33,9 @@ func TestADoubleClickIsNoAnswer(t *testing.T) {
 	said, quit := watch(t, "double", "", func(name string) {
 		switch name {
 		case "click on yes": // it is on the right of the two in the middle of the last line
+			if title, err := exec.Command("xdotool", "getactivewindow", "getwindowname").Output(); string(title) != "Strongroom\n" {
+				t.Errorf("the question's window is called %q, %v", title, err)
+			}
 			xdotool(t, `w=$(xdotool getactivewindow) && eval "$(xdotool getwindowgeometry --shell $w)" &&
 				xdotool mousemove --window $w $((WIDTH / 2 + 42)) $((HEIGHT - 40)) sleep 0.2 click 1`)
 		case "double click": // nobody holds the mouse quite still

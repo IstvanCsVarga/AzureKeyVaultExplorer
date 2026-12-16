@@ -88,7 +88,8 @@ static void keepText(void) {
 	SEL serve = @selector(setURLSchemeHandler:forURLScheme:);
 	void (*served)(id, SEL, id, id) = (void *)class_getMethodImplementation(settings, serve);
 	class_replaceMethod(settings, serve, imp_implementationWithBlock(^(WKWebViewConfiguration *c, id handler, id scheme) {
-		if (@available(macOS 15, *)) c.writingToolsBehavior = NSWritingToolsBehaviorNone;
+		// By name, because the header hides it from apps that run on older systems as well.
+		if (@available(macOS 15, *)) [c setValue:@(NSWritingToolsBehaviorNone) forKey:@"writingToolsBehavior"];
 		served(c, serve, handler, scheme);
 	}), "v@:@@");
 

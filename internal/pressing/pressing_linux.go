@@ -83,6 +83,10 @@ static WebKitWebView *web_view(void) {
 	return found;
 }
 
+static bool inspector(void) {
+	return webkit_settings_get_enable_developer_extras(webkit_web_view_get_settings(web_view()));
+}
+
 static void paste(const char *text) {
 	WebKitWebView *view = web_view();
 	gdk_clipboard_set_text(gtk_widget_get_clipboard(GTK_WIDGET(view)), text);
@@ -124,6 +128,11 @@ func saveIn(to string) { folder = to }
 
 // offers knows of nothing here. The test asks the clipboards instead.
 func offers() string { return "" }
+
+func inspector() (found bool) {
+	application.InvokeSync(func() { found = bool(C.inspector()) })
+	return found
+}
 
 func paste(text string) bool {
 	t := C.CString(text)

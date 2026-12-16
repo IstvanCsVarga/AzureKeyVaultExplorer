@@ -1,0 +1,5 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32">
+  <!-- The plan of a strongroom: a round room with a way out through a thick wall. -->
+  <rect width="32" height="32" rx="7" fill="#0a3a40"/>
+  <path fill="#5cc3cc" d="M6 4h20a2 2 0 0 1 2 2v20a2 2 0 0 1-2 2h-6l-2-9.417a5 5 0 1 0-4 0L12 28H6a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2z"/>
+</svg>

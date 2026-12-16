@@ -11,5 +11,7 @@ func clipboardText(t *testing.T, _ string) string {
 	return text
 }
 
+func webFolders() []string { return []string{webData(true)} }
+
 // selectedText is empty because selecting is not copying here.
 func selectedText() string { return "" }

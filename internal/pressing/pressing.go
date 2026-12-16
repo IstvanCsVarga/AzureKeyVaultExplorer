@@ -68,6 +68,10 @@ func Paste(text string) error {
 // because it is selected in the window.
 func Offers() string { return offers() }
 
+// Inspector tells whether the window has developer tools. They show everything
+// that is in the page.
+func Inspector() bool { return inspector() }
+
 func wait(what string, try func() (string, bool)) (string, error) {
 	for range 200 {
 		if text, ok := try(); ok {

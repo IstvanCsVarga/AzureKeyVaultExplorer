@@ -1260,11 +1260,9 @@ form > .buttons p {
   flex-direction: column;
   gap: 8px;
 }
-.welcome section > .icon {
-  width: 40px;
-  height: 40px;
-  stroke-width: 0.9;
-  color: var(--accent);
+.welcome .mark {
+  width: 48px;
+  margin-bottom: 4px;
 }
 .welcome section p {
   margin-bottom: 12px;

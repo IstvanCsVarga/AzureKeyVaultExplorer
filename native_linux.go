@@ -117,6 +117,7 @@ static void setTheme(gboolean dark) {
 import "C"
 
 import (
+	"syscall"
 	"unsafe"
 
 	"github.com/wailsapp/wails/v3/pkg/application"
@@ -127,6 +128,14 @@ import (
 type board = *linux.Board
 
 func newBoard() board { return new(linux.Board) }
+
+func init() {
+	// Many distributions keep the memory of a program that has crashed. Here it
+	// can hold secrets, so they get none, of the web view's processes either.
+	_ = syscall.Setrlimit(syscall.RLIMIT_CORE, &syscall.Rlimit{})
+	// What the title bar of a question says.
+	C.g_set_application_name(C.CString("Strongroom"))
+}
 
 // refuseNavigation keeps the window on the app's own pages. Wails would follow
 // any link. It has to run on GTK's thread before the window is made.

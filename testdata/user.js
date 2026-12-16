@@ -75,4 +75,5 @@ run(async () => {
   await report(`tab goes round: ${stops > 0 && document.activeElement === field}`);
   await key("mod+w");
   await report(`left open: ${document.querySelectorAll("[role=tab]").length}`);
+  await report("inspector");
 });

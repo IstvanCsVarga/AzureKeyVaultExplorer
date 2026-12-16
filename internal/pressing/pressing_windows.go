@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"strings"
 	"syscall"
+	"time"
 
 	"github.com/wailsapp/wails/v3/pkg/w32"
 )
@@ -29,6 +30,11 @@ var (
 		}
 		return 1
 	})
+	tools bool
+	find  = syscall.NewCallback(func(h w32.HWND, _ uintptr) uintptr {
+		tools = tools || strings.HasPrefix(w32.GetWindowText(h), "DevTools")
+		return 1
+	})
 )
 
 func key(name string) error {
@@ -36,7 +42,7 @@ func key(name string) error {
 		return errors.New("the keyboard belongs to another program")
 	}
 	plain, control := strings.CutPrefix(name, "mod+")
-	code, ok := map[string]byte{"a": 'A', "b": 'B', "v": 'V', "w": 'W', "BackSpace": w32.VK_BACK, "Tab": w32.VK_TAB}[plain]
+	code, ok := map[string]byte{"a": 'A', "b": 'B', "v": 'V', "w": 'W', "BackSpace": w32.VK_BACK, "Tab": w32.VK_TAB, "F12": w32.VK_F12}[plain]
 	if !ok {
 		return fmt.Errorf("there is no key %q", name)
 	}
@@ -99,6 +105,17 @@ func saveIn(to string) { folder = to }
 
 // offers knows of nothing here. The test asks the clipboards instead.
 func offers() string { return "" }
+
+// inspector presses the key for it. Another process shows the tools then.
+func inspector() bool {
+	if err := key("F12"); err != nil {
+		return true // nobody knows
+	}
+	time.Sleep(2 * time.Second)
+	tools = false
+	w32.EnumWindows(find, 0)
+	return tools
+}
 
 func save(yes bool) (string, bool) {
 	h, title := dialog(false)

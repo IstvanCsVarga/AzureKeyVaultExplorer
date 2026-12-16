@@ -107,6 +107,10 @@ func (r reports) Open(name string) (fs.File, error) {
 		if text == "offers" {
 			text += ": " + pressing.Offers()
 		}
+		if text == "inspector" {
+			development := application.Get().Env.Info().Debug
+			text += fmt.Sprint(": ", !development && pressing.Inspector())
+		}
 		if quoted, ok := strings.CutPrefix(text, "paste "); ok {
 			text = "paste"
 			if copied, err := strconv.Unquote(quoted); err != nil || pressing.Paste(copied) != nil {
@@ -201,6 +205,16 @@ func listen(t *testing.T) (address string, heard func() []string) {
 // once it is done. The app then runs until quit.
 func watch(t *testing.T, page, target string, each func(name string)) (said map[string]string, quit func() (logs string)) {
 	t.Helper()
+	for _, folder := range webFolders() { // what an earlier run has left there says nothing about this one
+		err := os.RemoveAll(folder)
+		for i := 0; err != nil && i < 100; i++ { // Windows waits for the last of its web view to end
+			time.Sleep(100 * time.Millisecond)
+			err = os.RemoveAll(folder)
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
 	app := exec.Command(os.Args[0])
 	app.Env = append(os.Environ(), testPage+"="+page, testTarget+"="+target)
 	var logs strings.Builder
@@ -243,6 +257,35 @@ func watch(t *testing.T, page, target string, each func(name string)) (said map[
 	}
 }
 
+// nothingKept looks for secrets in what the web view has written to the disk.
+func nothingKept(t *testing.T, secrets ...string) {
+	t.Helper()
+	const mark = "kept by the web view"
+	marked := false
+	for _, folder := range webFolders() {
+		_ = filepath.WalkDir(folder, func(path string, d fs.DirEntry, err error) error {
+			if err != nil || d.IsDir() {
+				return nil
+			}
+			b, err := os.ReadFile(path)
+			if err != nil {
+				t.Errorf("nobody knows what is in this file: %v", err)
+			}
+			b = bytes.ReplaceAll(b, []byte{0}, nil) // databases may use two bytes for a letter
+			marked = marked || bytes.Contains(b, []byte(mark))
+			for _, secret := range secrets {
+				if bytes.Contains(b, []byte(secret)) {
+					t.Errorf("the secret %q is in %s", secret, path)
+				}
+			}
+			return nil
+		})
+	}
+	if !marked {
+		t.Errorf("the web view keeps its files somewhere else than in %q", webFolders())
+	}
+}
+
 // The built page has to work in each system's own web view. No token may reach
 // it, and a secret only when the user asks to see it, not for copying.
 func TestTheAppInItsWindow(t *testing.T) {
@@ -253,12 +296,11 @@ func TestTheAppInItsWindow(t *testing.T) {
 			t.Errorf("another app can paste what is selected: %q", text)
 		}
 	})
-	defer quit()
 	want := map[string]string{
 		"broken": "", "row": "32", "shown": "demo-", "selected": "true", "still selected": "true", "offers": "", "the browser copies it": "false", "hidden": "true", "fits": "true",
 		"answers with the value": "1", "answers with a token": "0",
 		"without a theme": "normal rgba(0, 0, 0, 0)", "dark": "dark, dark system: true", "light": "light, dark system: false",
-		"typed": "a", "tab goes round": "true", "left open": "0",
+		"typed": "a", "tab goes round": "true", "left open": "0", "inspector": "false",
 	}
 	if runtime.GOOS == "windows" { // there the web view always follows the system
 		delete(want, "dark")
@@ -277,6 +319,8 @@ func TestTheAppInItsWindow(t *testing.T) {
 	if text := clipboardText(t, target); !strings.HasPrefix(text, "demo-") {
 		t.Errorf("another app would paste %q, want the copied secret", text)
 	}
+	quit()
+	nothingKept(t, "demo-", "eyJ")
 }
 
 // Only a yes to a question of the system changes something in Azure, and a
@@ -314,6 +358,7 @@ func TestChangesInTheWindow(t *testing.T) {
 			t.Errorf("the secret %q is in the app's log", secret)
 		}
 	}
+	nothingKept(t, "typed by", password)
 }
 
 // A script that gets into the page must not be able to send anything anywhere.

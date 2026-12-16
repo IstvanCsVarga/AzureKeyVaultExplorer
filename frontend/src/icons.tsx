@@ -8,6 +8,14 @@ const icon = (drawing: ReactNode) => () => (
   </svg>
 );
 
+/** Mark is the app's own icon, build/icon.svg. */
+export const Mark = () => (
+  <svg className="mark" viewBox="0 0 32 32" aria-hidden="true">
+    <rect width="32" height="32" rx="7" fill="#0a3a40" />
+    <path fill="#5cc3cc" d="M6 4h20a2 2 0 0 1 2 2v20a2 2 0 0 1-2 2h-6l-2-9.417a5 5 0 1 0-4 0L12 28H6a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2z" />
+  </svg>
+);
+
 export const Secret = icon(
   <>
     <rect x="1.75" y="4.25" width="12.5" height="7.5" rx="2" />

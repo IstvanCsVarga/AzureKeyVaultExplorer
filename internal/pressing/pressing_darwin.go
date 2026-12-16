@@ -127,7 +127,7 @@ static char *offers(void) {
 		}
 		[own releaseGlobally];
 		if (@available(macOS 15, *))
-			if (view.configuration.writingToolsBehavior != NSWritingToolsBehaviorNone) [found appendString:@"Writing Tools work in fields. "];
+			if ([[view.configuration valueForKey:@"writingToolsBehavior"] integerValue] != NSWritingToolsBehaviorNone) [found appendString:@"Writing Tools work in fields. "];
 		for (NSMenuItem *menu in NSApp.mainMenu.itemArray)
 			for (NSMenuItem *item in menu.submenu.itemArray) {
 				if (![item.title isEqualToString:@"Writing Tools"]) continue;
@@ -137,6 +137,19 @@ static char *offers(void) {
 			}
 	});
 	return strdup(found.UTF8String);
+}
+
+static bool inspector(void) {
+	__block bool found = false;
+	dispatch_sync(dispatch_get_main_queue(), ^{
+		for (NSWindow *window in NSApp.windows) {
+			WKWebView *view = webView(window.contentView);
+			if ([[view.configuration.preferences valueForKey:@"developerExtrasEnabled"] boolValue]) found = true;
+			if (@available(macOS 13.3, *))
+				if (view.inspectable) found = true;
+		}
+	});
+	return found;
 }
 */
 import "C"
@@ -180,6 +193,8 @@ func offers() string {
 	text, _ := take(C.offers())
 	return text
 }
+
+func inspector() bool { return bool(C.inspector()) }
 
 func saveIn(folder string) {
 	f := C.CString(folder)

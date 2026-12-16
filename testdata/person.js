@@ -24,4 +24,7 @@ export const find = async (selector, text) => {
 };
 export const click = async (selector, text) => (await find(selector, text)).click();
 
-export const run = (script) => script().catch((e) => report(`broken: ${e}`)).then(() => report("done"));
+export const run = (script) => {
+  localStorage.setItem("test", "kept by the web view"); // for the test to find, so that it looks in the right place
+  return script().catch((e) => report(`broken: ${e}`)).then(() => report("done"));
+};

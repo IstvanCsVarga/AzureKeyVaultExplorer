@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=Strongroom
+Comment=Find and use what is in Azure Key Vault
+Exec=strongroom
+Icon=io.github.istvancsvarga.strongroom
+Terminal=false
+Categories=Development;
+Keywords=azure;key vault;secrets;passwords;certificates;
+StartupWMClass=io.github.istvancsvarga.strongroom
