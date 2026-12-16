@@ -32,21 +32,21 @@ The window is a web view. Treat it as the least trusted part of the app: it rend
 
 | ID | Control | Against | Status |
 |---|---|---|---|
-| W1 | Text is always escaped. No raw HTML anywhere in the frontend | A | planned |
+| W1 | Text is always escaped. No raw HTML anywhere in the frontend | A | done: "text from a vault is never markup" and "messages are never markup either" in `frontend/src/secrets.test.tsx` |
 | W2 | A content security policy allows only the app's own files: no inline scripts, no outside connections, no text turned into markup or code | A | done: `TestPagesAreLockedDown`, `TestNothingLeavesTheWindow` on macOS and Linux |
 | W2a | What gets past such a policy is switched off as well: WebRTC, early connections and name lookups | A | macOS and Linux done: `TestNothingLeavesTheWindow`; a name server saw lookups without this and none with it. Windows uses a browser argument that is not tested yet |
 | W3 | The window may call only the app's own service. Wails' clipboard, browser, dialog, event and window calls are refused in Go | A | done: `TestTheWindowCallsOnlyTheService`, `TestOtherWailsAddressesAreClosed`, `TestNothingLeavesTheWindow` |
 | W4 | The window sends names, never URLs or file paths. Go checks each name and builds the address itself | A | partial: `TestNamesAreChecked`. File paths come with exports |
 | W5 | The window cannot navigate away from the app | A | macOS and Linux done: `TestNothingLeavesTheWindow`. Windows: the same test in CI |
 | W6 | Developer tools are not compiled into release builds | A, D | partial: Wails leaves them out of builds with the `production` tag. To be checked on the packaged app |
-| W7 | A secret value reaches the window only on Reveal. It is hidden again after a while and when the selection changes | A, D | planned |
-| W8 | Autofill, spellcheck and autocorrect are off for secret fields | D | planned |
+| W7 | A secret value reaches the window only on Reveal. It is hidden again after a while and when the selection changes | A, D | done: hidden after 30 seconds, when another item, version or tab is chosen, and when the window is hidden, also if the value is still on its way: `frontend/src/secrets.test.tsx`, `TestTheAppInItsWindow` |
+| W8 | Autofill, spellcheck and autocorrect are off for secret fields | D | done: "no field keeps or checks what is typed" in `frontend/src/secrets.test.tsx` |
 
 ### Sign-in and tokens
 
 | ID | Control | Against | Status |
 |---|---|---|---|
-| S1 | Tokens never leave Go | A | partial: the window has no call that returns one. To be checked on everything the finished window receives |
+| S1 | Tokens never leave Go | A | done: the window has no call that returns one. `TestTheAppInItsWindow` uses the finished page and finds none in anything it receives |
 | S2 | Browser sign-in tokens are stored only in the operating system's protected store. If there is none, they stay in memory | D | done: `TestBrowserResume`, run on macOS and Linux. Windows in CI (R4) |
 | S3 | Signing out deletes the stored tokens. Only one copy of the app runs, so no other one can bring them back | D | done: `TestSignOut`, `TestSignOutDuringARefresh`, `TestSignOutWaitsForWritesInProgress`. On macOS and Linux a second copy ends and the first one comes forward |
 | S4 | A browser opens only when the user asks to sign in | B | done: `TestExpiredSignIn`, `TestStart` |
@@ -69,6 +69,7 @@ The window is a web view. Treat it as the least trusted part of the app: it rend
 | ID | Control | Against | Status |
 |---|---|---|---|
 | L1 | Copied secrets are marked as sensitive so clipboard managers skip them, are not synced to other devices, and are cleared after a timeout and on quit | D | macOS and Windows done: `TestSecretsAreMarkedOnTheClipboard`, `TestClearLeavesLaterCopiesAlone`, `TestClipboardInUse`, `TestNothingLeavesTheWindow`. Linux partial: KDE's history does not see the mark |
+| L1a | Copying does not bring a secret into the window. A part of a shown secret is copied by Go as well, and only if the secret contains it. Of several copies, the last one wins | D, mistakes | done: `TestCopyNeverShowsTheValue`, `TestCopyAPart`, `TestTheLastCopyWins`, `frontend/src/secrets.test.tsx` |
 | L2 | Wails logs every call with its arguments and result at debug level. Strongroom never enables that level | D | done: `TestNothingLeavesTheWindow` looks for a revealed secret in the log |
 | L3 | Exports go to a place the user picks in a native dialog, readable only by them | D | planned |
 | L4 | The settings file holds no secrets and is readable only by the user | D | done: `TestUpdatePersists`, `TestSavingLeavesOneFile` |
@@ -91,7 +92,7 @@ The window is a web view. Treat it as the least trusted part of the app: it rend
 - **Sign-in can be disrupted, not hijacked.** While the browser is open, the sign-in library listens on a random local port. A website that finds the port can make the sign-in fail, but it cannot finish one: that needs a random value only the real login page receives.
 - **Crashes.** If the app crashes or is forced to quit, a copied secret stays on the clipboard until something else is copied.
 - **Full disk.** The measures of W2a need a small file. If it cannot be written, the app starts without it and says so in its log. Then a script in the window could still make the computer look up a name, if it got past W2.
-- **Memory.** Go cannot reliably wipe a string. A value that was shown or copied can stay in the app's memory until it exits.
+- **Memory.** Neither Go nor the web view can reliably wipe a string. A value that was shown or copied can stay in the app's memory until it exits.
 - **Token reach.** Browser sign-in uses the Azure CLI's public client ID, so its tokens can do whatever `az` could do for that user. Key Vault has no narrower option that works without an app registration.
 - **Unsigned macOS builds.** Until the app is notarized, macOS cannot vouch for who built it. Checksums and provenance (R5) are the substitute.
 - **Linux sign-in.** The SDK keeps its encryption key in the kernel keyring, so users sign in again after a reboot.

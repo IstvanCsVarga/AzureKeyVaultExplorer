@@ -4,6 +4,7 @@ package main
 
 import (
 	"bufio"
+	"bytes"
 	_ "embed"
 	"fmt"
 	"io/fs"
@@ -20,24 +21,56 @@ import (
 	"github.com/wailsapp/wails/v3/pkg/application"
 )
 
-//go:embed testdata/hostile.js
-var hostile []byte
+var (
+	//go:embed testdata/hostile.js
+	hostile []byte
+	//go:embed testdata/user.js
+	user []byte
+)
 
-// Started with this variable, the test is the app, with a hostile page.
-const hostileTarget = "STRONGROOM_TEST_TARGET"
+// Started with these variables, the test is the app: with a hostile page that
+// tries to reach the target, or with its own page and somebody who uses it.
+const (
+	testPage   = "STRONGROOM_TEST_PAGE"
+	testTarget = "STRONGROOM_TEST_TARGET"
+)
 
 func TestMain(m *testing.M) {
-	if target := os.Getenv(hostileTarget); target != "" {
-		if err := showHostile(target); err != nil {
-			fmt.Println("failed:", err)
-			os.Exit(1)
+	target := os.Getenv(testTarget)
+	var page fstest.MapFS
+	switch os.Getenv(testPage) {
+	case "hostile":
+		page = fstest.MapFS{
+			"index.html": {Data: []byte(`<!doctype html><meta name="target" content="` + target + `"><body><script type="module" src="/hostile.js"></script>`)},
+			"hostile.js": {Data: hostile},
 		}
-		return
+	case "own":
+		page = ownPage()
+	default:
+		os.Exit(m.Run())
 	}
-	os.Exit(m.Run())
+	if err := show(page, target); err != nil {
+		fmt.Println("failed:", err)
+		os.Exit(1)
+	}
 }
 
-func showHostile(target string) error {
+// ownPage is the app's page with testdata/user.js in it.
+func ownPage() fstest.MapFS {
+	page := fstest.MapFS{"user.js": {Data: user}}
+	_ = fs.WalkDir(files, ".", func(name string, d fs.DirEntry, err error) error {
+		if err == nil && !d.IsDir() {
+			b, _ := files.ReadFile(name)
+			page[strings.TrimPrefix(name, "frontend/dist/")] = &fstest.MapFile{Data: b}
+		}
+		return err
+	})
+	index := page["index.html"]
+	index.Data = bytes.Replace(index.Data, []byte("<head>"), []byte(`<head><script type="module" src="/user.js"></script>`), 1)
+	return page
+}
+
+func show(page fstest.MapFS, target string) error {
 	o, err := backend()
 	if err != nil {
 		return err
@@ -46,11 +79,7 @@ func showHostile(target string) error {
 		_, _ = bufio.NewReader(os.Stdin).ReadString('\n')
 		application.Get().Quit()
 	}()
-	page := reports{fstest.MapFS{
-		"index.html": {Data: []byte(`<!doctype html><meta name="target" content="` + target + `"><body><script type="module" src="/hostile.js"></script>`)},
-		"hostile.js": {Data: hostile},
-	}}
-	return run(o, page, testBoard(target))
+	return run(o, reports{page}, testBoard(target))
 }
 
 // reports prints what the page has to say. It says it by asking for files.
@@ -117,14 +146,12 @@ func listen(t *testing.T) (address string, heard func() []string) {
 	}
 }
 
-// A script that gets into the page must not be able to send anything anywhere.
-// And whatever happens, a copied secret has to be gone once the app has quit,
-// and no secret may end up in the log.
-func TestNothingLeavesTheWindow(t *testing.T) {
-	needClipboard(t)
-	address, heard := listen(t)
+// watch starts the app with a page and returns what the page has said, by name,
+// once it is done. The app then runs until quit.
+func watch(t *testing.T, page, target string, each func(name string)) (said map[string]string, quit func() (logs string)) {
+	t.Helper()
 	app := exec.Command(os.Args[0])
-	app.Env = append(os.Environ(), hostileTarget+"="+address)
+	app.Env = append(os.Environ(), testPage+"="+page, testTarget+"="+target)
 	var logs strings.Builder
 	app.Stderr = &logs
 	in, err := app.StdinPipe()
@@ -139,19 +166,15 @@ func TestNothingLeavesTheWindow(t *testing.T) {
 		t.Fatal(err)
 	}
 	timeout := time.AfterFunc(2*time.Minute, func() { _ = app.Process.Kill() })
-	defer timeout.Stop()
+	t.Cleanup(func() { timeout.Stop() })
 
-	said := map[string]string{}
-	known := 0
+	said = map[string]string{}
 	lines := bufio.NewScanner(out)
 	for lines.Scan() {
 		name, text, _ := strings.Cut(lines.Text(), ": ")
 		t.Log(lines.Text())
 		said[name] = text
-		if got := heard(); len(got) > known {
-			t.Errorf("got out of the window by %s:\n%s", name, strings.Join(got[known:], "\n"))
-			known = len(got)
-		}
+		each(name)
 		if name == "done" {
 			break
 		}
@@ -159,6 +182,49 @@ func TestNothingLeavesTheWindow(t *testing.T) {
 	if _, ok := said["done"]; !ok {
 		t.Error("the page did not survive, so it left the app or crashed")
 	}
+	return said, func() string {
+		fmt.Fprintln(in, "quit")
+		if err := app.Wait(); err != nil {
+			t.Errorf("the app ended with %v", err)
+		}
+		t.Logf("the app's log:\n%s", logs.String())
+		return logs.String()
+	}
+}
+
+// The built page has to work in each system's own web view. No token may reach
+// it, and a secret only when the user asks to see it, not for copying.
+func TestTheAppInItsWindow(t *testing.T) {
+	needClipboard(t)
+	target := fmt.Sprintf("own-%d", os.Getpid())
+	said, quit := watch(t, "own", target, func(string) {})
+	defer quit()
+	for name, want := range map[string]string{
+		"broken": "", "row": "32", "shown": "demo-", "hidden": "true", "fits": "true",
+		"answers with the value": "1", "answers with a token": "0",
+	} {
+		if said[name] != want {
+			t.Errorf("%s: %q, want %q", name, said[name], want)
+		}
+	}
+	if text := clipboardText(t, target); !strings.HasPrefix(text, "demo-") {
+		t.Errorf("another app would paste %q, want the copied secret", text)
+	}
+}
+
+// A script that gets into the page must not be able to send anything anywhere.
+// And whatever happens, a copied secret has to be gone once the app has quit,
+// and no secret may end up in the log.
+func TestNothingLeavesTheWindow(t *testing.T) {
+	needClipboard(t)
+	address, heard := listen(t)
+	known := 0
+	said, quit := watch(t, "hostile", address, func(name string) {
+		if got := heard(); len(got) > known {
+			t.Errorf("got out of the window by %s:\n%s", name, strings.Join(got[known:], "\n"))
+			known = len(got)
+		}
+	})
 	for _, call := range []string{"openURL", "readClipboard", "writeClipboard", "event", "dialog"} {
 		if !strings.Contains(said[call], "status 403") {
 			t.Errorf("%s: got %q, want a refusal", call, said[call])
@@ -179,18 +245,14 @@ func TestNothingLeavesTheWindow(t *testing.T) {
 	if !strings.HasPrefix(secret, "demo-") {
 		t.Errorf("another app would paste %q, want the copied secret", secret)
 	}
-	fmt.Fprintln(in, "quit")
-	if err := app.Wait(); err != nil {
-		t.Errorf("the app ended with %v", err)
-	}
+	logs := quit()
 	if text := clipboardText(t, address); text != "" {
 		t.Errorf("the clipboard still holds %q after the app has quit", text)
 	}
-	t.Logf("the app's log:\n%s", logs.String())
-	if secret != "" && strings.Contains(logs.String(), secret) {
+	if secret != "" && strings.Contains(logs, secret) {
 		t.Error("the secret is in the app's log")
 	}
-	if strings.Contains(logs.String(), "no content rules") {
+	if strings.Contains(logs, "no content rules") {
 		t.Error("the second line of defence is missing")
 	}
 }

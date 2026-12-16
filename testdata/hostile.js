@@ -107,6 +107,6 @@ const tries = {
   await service("Start");
   const secret = await service("Reveal", "payments-prod", "smtp-password", "").catch(String);
   await report("reveal: " + (secret.includes("demo-") ? "got the secret" : secret)); // the test looks for it in the log
-  await report("copy: " + await service("Copy", "payments-prod", "smtp-password", "").catch(String));
+  await report("copy: " + await service("Copy", "payments-prod", "smtp-password", "", "").catch(String));
   await report("done");
 })();

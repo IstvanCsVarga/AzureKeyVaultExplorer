@@ -15,6 +15,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/Azure/azure-sdk-for-go/sdk/azcore/policy"
@@ -52,6 +53,9 @@ type Service struct {
 	mu    sync.Mutex
 	conn  *connection       // nil while signed out
 	asked map[string]signIn // what Azure wants to be asked for, by Problem.SignIn
+
+	copies  atomic.Int64 // how often Copy was called
+	copying sync.Mutex   // held while writing to the clipboard
 }
 
 // signIn is what a sign-in has to ask for to solve a problem.
@@ -202,6 +206,9 @@ func (s *Service) SignIn(ctx context.Context, problem string) (State, error) {
 		if there, back = session.Switch(ctx, want.tenant); back == nil {
 			session = there
 		}
+	}
+	if ctx.Err() != nil {
+		return State{}, s.fail(nil, ctx.Err()) // the window has given up on this
 	}
 	c, err := s.connect(session, account)
 	if back != nil {
@@ -364,19 +371,33 @@ func (s *Service) Reveal(ctx context.Context, vault, name, version string) (stri
 	return value.Reveal(), s.fail(c, err)
 }
 
-// Copy puts a secret on the clipboard without showing it to the window. It
-// returns after how many seconds the clipboard will be cleared, or 0 for never.
-func (s *Service) Copy(ctx context.Context, vault, name, version string) (int, error) {
+// Copy puts a secret on the clipboard without showing it to the window, or only
+// a part of it if that is not empty. It returns after how many seconds the
+// clipboard will be cleared, or 0 for never.
+func (s *Service) Copy(ctx context.Context, vault, name, version, part string) (int, error) {
 	c, err := s.current()
 	if err != nil {
 		return 0, err
 	}
+	this := s.copies.Add(1)
 	value, err := c.azure.SecretValue(ctx, vault, name, version)
 	if err != nil {
 		return 0, s.fail(c, err)
 	}
+	text := value.Reveal()
+	if part != "" {
+		if !strings.Contains(text, part) { // or the page could have anything pasted
+			return 0, s.fail(c, errors.New("the secret does not contain what you have selected"))
+		}
+		text = part
+	}
+	s.copying.Lock()
+	defer s.copying.Unlock()
+	if this != s.copies.Load() {
+		return 0, s.fail(c, errors.New("you have copied something else since")) // and that was faster
+	}
 	seconds := s.o.Store.Get().ClipboardSeconds
-	return seconds, s.fail(c, s.o.Clipboard.Copy(value.Reveal(), time.Duration(seconds)*time.Second))
+	return seconds, s.fail(c, s.o.Clipboard.Copy(text, time.Duration(seconds)*time.Second))
 }
 
 // ClearClipboard removes a copied secret right away.

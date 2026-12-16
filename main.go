@@ -77,12 +77,18 @@ func run(o app.Options, page fs.FS, board clipboard.Board) error {
 		if err := application.InvokeSyncWithError(refuseNavigation); err != nil {
 			log.Fatal(err)
 		}
-		window = wails.Window.NewWithOptions(windowOptions())
+		window = wails.Window.NewWithOptions(windowOptions(o.Store.Get().Theme, wails.Env.IsDarkMode()))
 	})
 	return wails.Run()
 }
 
-func windowOptions() application.WebviewWindowOptions {
+// windowOptions takes the user's theme and whether the system is dark.
+func windowOptions(theme string, dark bool) application.WebviewWindowOptions {
+	// Seen until the page has drawn itself, so the same as --bg in its style.
+	background := application.NewRGB(0xff, 0xff, 0xff)
+	if theme == "dark" || theme == "system" && dark {
+		background = application.NewRGB(0x15, 0x19, 0x1a)
+	}
 	denied := map[application.PermissionType]application.Permission{}
 	for p := application.PermissionMicrophone; p <= application.PermissionClipboardRead; p++ {
 		denied[p] = application.PermissionDeny
@@ -93,11 +99,10 @@ func windowOptions() application.WebviewWindowOptions {
 		Height:    780,
 		MinWidth:  820,
 		MinHeight: 520,
-		Mac: application.MacWindow{
-			InvisibleTitleBarHeight: 44,
-			TitleBar:                application.MacTitleBarHiddenInset,
-		},
-		Permissions: denied,
+		// The page says where the window can be dragged.
+		Mac:              application.MacWindow{TitleBar: application.MacTitleBarHiddenInset},
+		BackgroundColour: background,
+		Permissions:      denied,
 		// macOS has its own shortcuts for this in the menu.
 		KeyBindings: map[string]func(application.Window){
 			"Ctrl+=": func(w application.Window) { w.ZoomIn() },

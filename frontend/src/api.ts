@@ -1,0 +1,30 @@
+// The app's Go service, and one shape for everything that goes wrong.
+import type { CancellablePromise } from "@wailsio/runtime";
+import type { Problem } from "../bindings/github.com/IstvanCsVarga/strongroom/internal/app/models";
+import { Reason } from "../bindings/github.com/IstvanCsVarga/strongroom/internal/azure/models";
+
+export * as service from "../bindings/github.com/IstvanCsVarga/strongroom/internal/app/service";
+export type { Problem, Settings, State } from "../bindings/github.com/IstvanCsVarga/strongroom/internal/app/models";
+export { Method, type Tenant } from "../bindings/github.com/IstvanCsVarga/strongroom/internal/auth/models";
+export { Kind, Reason } from "../bindings/github.com/IstvanCsVarga/strongroom/internal/azure/models";
+export type { CertificateInfo, Item, KeyInfo, Vault } from "../bindings/github.com/IstvanCsVarga/strongroom/internal/azure/models";
+
+/**
+ * problem turns whatever was thrown into something to explain. The service's
+ * own errors carry a Problem. Others, such as a crash in Go, do not.
+ */
+export function problem(e: unknown): Problem {
+  return {
+    reason: Reason.Other,
+    message: e instanceof Error ? e.message : String(e),
+    address: "",
+    tenant: "",
+    signIn: "",
+    ...(e as { cause?: Partial<Problem> } | undefined)?.cause,
+  };
+}
+
+/** until gives up on a call as soon as signal says so. */
+export function until<T>(signal: AbortSignal, call: CancellablePromise<T>): Promise<T> {
+  return call.cancelOn(signal);
+}
