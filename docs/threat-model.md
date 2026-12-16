@@ -68,7 +68,7 @@ The window is a web view. Treat it as the least trusted part of the app: it rend
 
 | ID | Control | Against | Status |
 |---|---|---|---|
-| L1 | Copied secrets are marked as sensitive so clipboard managers skip them, are not synced to other devices, and are cleared after a timeout and on quit | D | macOS and Windows done: `TestSecretsAreMarkedOnTheClipboard`, `TestClearLeavesLaterCopiesAlone`, `TestClipboardInUse`, `TestNothingLeavesTheWindow`. Linux partial: KDE's history does not see the mark |
+| L1 | Copied secrets are marked as sensitive so clipboard managers skip them, are not synced to other devices, and are cleared after a timeout and on quit. Where Strongroom could not clear a secret again, it does not copy it | D | done: `TestSecretsAreMarkedOnTheClipboard`, `TestClearLeavesLaterCopiesAlone`, `TestClipboardInUse`, `TestASecretStaysAwayAfterQuitting`, `TestNothingLeavesTheWindow`. On Linux this takes a clipboard of our own, because GTK's can neither carry the mark nor be cleared in the background: `internal/clipboard/linux` |
 | L1a | Copying does not bring a secret into the window. A part of a shown secret is copied by Go as well, and only if the secret contains it. Of several copies, the last one wins | D, mistakes | done: `TestCopyNeverShowsTheValue`, `TestCopyAPart`, `TestTheLastCopyWins`, `frontend/src/secrets.test.tsx` |
 | L2 | Wails logs every call with its arguments and result at debug level. Strongroom never enables that level | D | done: `TestNothingLeavesTheWindow` looks for a revealed secret in the log |
 | L3 | Exports go to a place the user picks in a native dialog, readable only by them | D | planned |

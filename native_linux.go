@@ -4,38 +4,8 @@ package main
 
 /*
 #cgo pkg-config: gtk4 webkitgtk-6.0
-#include <stdint.h>
 #include <gtk/gtk.h>
 #include <webkit/webkit.h>
-
-static GdkContentProvider *copied; // what Strongroom put on the clipboard last
-static int64_t copies;
-
-static gboolean offer(const char *text) {
-	GdkContentProvider *parts[2];
-	parts[0] = gdk_content_provider_new_typed(G_TYPE_STRING, text);
-	// Clipboard managers skip what carries this. KDE came up with it.
-	GBytes *hint = g_bytes_new_static("secret", 6);
-	parts[1] = gdk_content_provider_new_for_bytes("x-kde-passwordManagerHint", hint);
-	g_bytes_unref(hint);
-	GdkContentProvider *all = gdk_content_provider_new_union(parts, 2);
-	gboolean ok = gdk_clipboard_set_content(gdk_display_get_clipboard(gdk_display_get_default()), all);
-	if (ok) g_set_object(&copied, all); // else the last one is still there
-	g_object_unref(all);
-	return ok;
-}
-
-static int64_t putSecret(const char *secret) {
-	return offer(secret) ? ++copies : -1;
-}
-
-static void clearSecret(int64_t mark) {
-	GdkClipboard *c = gdk_display_get_clipboard(gdk_display_get_default());
-	if (mark != copies || !copied || gdk_clipboard_get_content(c) != copied) return;
-	// GNOME brings the last text back if the clipboard is emptied or the app
-	// quits, so leave it nothing but an empty one.
-	offer("");
-}
 
 static void addRules(GObject *store, GAsyncResult *result, gpointer decision) {
 	GError *e = NULL;
@@ -97,50 +67,11 @@ static void refuseOtherPages(void) {
 */
 import "C"
 
-import (
-	"errors"
-	"strings"
-	"unsafe"
+import "github.com/IstvanCsVarga/strongroom/internal/clipboard/linux"
 
-	"github.com/wailsapp/wails/v3/pkg/application"
-)
+type board = *linux.Board
 
-// board is the clipboard. GTK wants to be called on its own thread. Nothing
-// here waits for that thread once the app is closing, because it may then be
-// waiting for the clipboard in turn.
-type board struct{}
-
-func newBoard() board { return board{} }
-
-func (board) Put(secret string) (int64, error) {
-	if strings.ContainsRune(secret, 0) {
-		return 0, errors.New("the secret contains a zero character, which other apps could not paste")
-	}
-	closing := application.Get().Context()
-	mark := make(chan int64, 1)
-	application.InvokeAsync(func() {
-		if closing.Err() != nil {
-			return
-		}
-		text := C.CString(secret)
-		defer C.free(unsafe.Pointer(text))
-		mark <- int64(C.putSecret(text))
-	})
-	select {
-	case m := <-mark:
-		if m < 0 {
-			return 0, errors.New("could not write to the clipboard")
-		}
-		return m, nil
-	case <-closing.Done():
-		return 0, errors.New("Strongroom is closing")
-	}
-}
-
-func (board) Clear(mark int64) error {
-	application.InvokeAsync(func() { C.clearSecret(C.int64_t(mark)) })
-	return nil
-}
+func newBoard() board { return new(linux.Board) }
 
 // refuseNavigation keeps the window on the app's own pages. Wails would follow
 // any link. It has to run on GTK's thread before the window is made.
