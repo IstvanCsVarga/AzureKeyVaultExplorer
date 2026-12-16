@@ -197,10 +197,14 @@ func watch(t *testing.T, page, target string, each func(name string)) (said map[
 func TestTheAppInItsWindow(t *testing.T) {
 	needClipboard(t)
 	target := fmt.Sprintf("own-%d", os.Getpid())
-	said, quit := watch(t, "own", target, func(string) {})
+	said, quit := watch(t, "own", target, func(name string) {
+		if text := selectedText(); name == "selected" && strings.Contains(text, "demo-") {
+			t.Errorf("another app can paste what is selected: %q", text)
+		}
+	})
 	defer quit()
 	for name, want := range map[string]string{
-		"broken": "", "row": "32", "shown": "demo-", "hidden": "true", "fits": "true",
+		"broken": "", "row": "32", "shown": "demo-", "selected": "true", "the browser copies it": "false", "hidden": "true", "fits": "true",
 		"answers with the value": "1", "answers with a token": "0",
 	} {
 		if said[name] != want {

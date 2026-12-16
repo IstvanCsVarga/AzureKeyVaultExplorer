@@ -64,6 +64,18 @@ static void refuseOtherPages(void) {
 	WebKitWebViewClass *class = g_type_class_ref(WEBKIT_TYPE_WEB_VIEW); // kept, so the change stays
 	class->decide_policy = decide;
 }
+
+static void withdraw(GdkClipboard *primary, gpointer unused) {
+	if (gdk_clipboard_is_local(primary)) gdk_clipboard_set_content(primary, NULL);
+}
+
+// keepSelections stops WebKit from handing out whatever is selected. A click
+// with the middle button would paste it in any app, also a secret that is shown
+// here: without the mark for clipboard managers, and long after it is hidden.
+// GTK tells us before it answers another app, so nobody gets to see it.
+static void keepSelections(void) {
+	g_signal_connect(gdk_display_get_primary_clipboard(gdk_display_get_default()), "changed", G_CALLBACK(withdraw), NULL);
+}
 */
 import "C"
 
@@ -77,5 +89,6 @@ func newBoard() board { return new(linux.Board) }
 // any link. It has to run on GTK's thread before the window is made.
 func refuseNavigation() error {
 	C.refuseOtherPages()
+	C.keepSelections()
 	return nil
 }

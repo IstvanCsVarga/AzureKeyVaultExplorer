@@ -32,6 +32,13 @@ const use = async () => {
   await click("button", "Show value");
   const value = (await find("pre")).textContent;
   await report(`shown: ${value.slice(0, 5)}`);
+  // Whoever selects everything selects the value, too. Only Go may copy it.
+  getSelection().selectAllChildren(document.body);
+  const copy = new ClipboardEvent("copy", { bubbles: true, cancelable: true });
+  getSelection().anchorNode.dispatchEvent(copy);
+  await report(`selected: ${getSelection().toString().includes(value)}`);
+  await report(`the browser copies it: ${!copy.defaultPrevented}`);
+  await wait(1000); // for the test to look at what Linux makes of a selection
   await click("button", "Hide value");
   await wait(100);
   await report(`hidden: ${!document.documentElement.outerHTML.includes(value)}`);

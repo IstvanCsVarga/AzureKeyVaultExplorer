@@ -21,8 +21,14 @@ type Clipboard struct {
 	board Board
 	mu    sync.Mutex
 	timer *time.Timer // set while a secret waits to be cleared
+	end   time.Time   // when to clear it
 	mark  int64       // of the last copy
 }
+
+// wall is the time that the user sees. Tests replace it.
+var wall = clock
+
+func clock() time.Time { return time.Now().Round(0) }
 
 func New(b Board) *Clipboard { return &Clipboard{board: b} }
 
@@ -40,7 +46,8 @@ func (c *Clipboard) Copy(secret string, clearAfter time.Duration) error {
 	}
 	c.timer, c.mark = nil, mark
 	if clearAfter > 0 {
-		c.timer = time.AfterFunc(clearAfter, func() { c.expire(mark) })
+		c.end = time.Now().Add(clearAfter)
+		c.timer = time.AfterFunc(min(clearAfter, time.Second), c.expire)
 	}
 	return nil
 }
@@ -58,10 +65,17 @@ func (c *Clipboard) Flush() error {
 	}
 }
 
-func (c *Clipboard) expire(mark int64) {
+// expire looks every second whether the time is up. A single timer would stand
+// still while the computer sleeps, and the user can set the clock back.
+func (c *Clipboard) expire() {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	if c.mark == mark && c.clear() != nil { // else a newer copy took over just now
+	if c.timer == nil {
+		return // cleared just now
+	}
+	if left := min(time.Until(c.end), c.end.Round(0).Sub(wall())); left > 0 {
+		c.timer.Reset(min(left, time.Second))
+	} else if c.clear() != nil {
 		c.timer.Reset(time.Second)
 	}
 }

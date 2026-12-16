@@ -1,8 +1,8 @@
-import { useContext, useEffect, useRef, useState, type ClipboardEvent, type ReactNode } from "react";
+import { useContext, useEffect, useRef, useState, type ReactNode } from "react";
 import { Kind, problem, service, until, type Item, type Problem } from "./api";
 import { AppContext } from "./context";
 import { away, moment, validity } from "./format";
-import { shortcut, useLoad } from "./hooks";
+import { shortcut, useKeys, useLoad } from "./hooks";
 import * as Icon from "./icons";
 import { typed } from "./Sidebar";
 import { Trouble } from "./Trouble";
@@ -13,7 +13,8 @@ const pause = 150; // before loading, for people who hold an arrow key down
 /** Details is the panel about one item. Its value is hidden, and gone with it. */
 export function Details({ vault, item, close }: { vault: string; item: Item; close: () => void }) {
   const app = useContext(AppContext);
-  const versions = useLoad(`${app.connection}`, () => service.Versions(vault, item.kind, item.name), pause);
+  const { connection } = app.session;
+  const versions = useLoad(`${connection}`, () => service.Versions(vault, item.kind, item.name), pause);
   const [version, setVersion] = useState(""); // empty means the current one
   const all = versions.value ?? [];
   const shown = all.find((v) => v.version === version) ?? all[0] ?? item;
@@ -36,7 +37,7 @@ export function Details({ vault, item, close }: { vault: string; item: Item; clo
           {[!shown.enabled && "Disabled", limit?.level && limit.text].filter(Boolean).join(". ")}
         </p>
       )}
-      {item.kind === Kind.Secret && <Value key={version} vault={vault} name={item.name} version={version} />}
+      {item.kind === Kind.Secret && <Value key={`${connection} ${version}`} vault={vault} name={item.name} version={version} />}
       {versions.problem && <Trouble problem={versions.problem} vault={vault} retry={versions.reload} />}
       <dl>
         <Fact name="Content type">{shown.contentType}</Fact>
@@ -90,12 +91,25 @@ function Fact({ name, code, children }: { name: string; code?: boolean; children
   );
 }
 
+/** selectedIn returns what is selected of an element's text. The selection can start and end outside of it. */
+function selectedIn(e: Element): string {
+  const selection = getSelection();
+  const all = selection?.rangeCount ? selection.getRangeAt(0) : null;
+  if (!all?.intersectsNode(e)) return "";
+  const part = document.createRange();
+  part.selectNodeContents(e);
+  if (all.compareBoundaryPoints(Range.START_TO_START, part) > 0) part.setStart(all.startContainer, all.startOffset);
+  if (all.compareBoundaryPoints(Range.END_TO_END, part) < 0) part.setEnd(all.endContainer, all.endOffset);
+  return part.toString();
+}
+
 /** Value shows a secret when asked, for a short time. */
 function Value({ vault, name, version }: { vault: string; name: string; version: string }) {
   const app = useContext(AppContext);
   const [value, setValue] = useState<string | null>(null);
   const [trouble, setTrouble] = useState<Problem | null>(null);
   const asking = useRef<AbortController>(null);
+  const text = useRef<HTMLPreElement>(null);
 
   const hide = () => {
     asking.current?.abort();
@@ -124,13 +138,25 @@ function Value({ vault, name, version }: { vault: string; name: string; version:
     return () => clearTimeout(timer);
   }, [value]);
 
-  // The browser would put it on the clipboard unmarked and for good.
-  const copy = (e: ClipboardEvent) => {
-    e.preventDefault();
-    const part = getSelection()?.toString() ?? "";
-    app.copy(vault, name, version, part === value ? "" : part);
-  };
-  const refuse = (e: { preventDefault: () => void }) => e.preventDefault();
+  // The browser would put it on the clipboard unmarked and for good. It asks
+  // where the selection starts, so that can be anywhere in the window.
+  useEffect(() => {
+    if (value === null) return;
+    const copy = (e: Event) => {
+      const part = selectedIn(text.current!);
+      if (!part && document.activeElement !== text.current) return; // it is about something else
+      e.preventDefault();
+      app.copy(vault, name, version, part === value ? "" : part);
+    };
+    document.addEventListener("copy", copy);
+    document.addEventListener("cut", copy);
+    return () => {
+      document.removeEventListener("copy", copy);
+      document.removeEventListener("cut", copy);
+    };
+  }, [value]);
+  const copy = () => app.copy(vault, name, version);
+  useKeys({ "mod+shift+c": copy });
 
   return (
     <div className="value">
@@ -140,7 +166,7 @@ function Value({ vault, name, version }: { vault: string; name: string; version:
         </p>
       ) : (
         // macOS offers to search the web for selected text, and to translate it.
-        <pre tabIndex={0} onCopy={copy} onCut={copy} onContextMenu={refuse} onDragStart={refuse}>
+        <pre ref={text} tabIndex={0} onContextMenu={(e) => e.preventDefault()}>
           {value}
         </pre>
       )}
@@ -152,7 +178,7 @@ function Value({ vault, name, version }: { vault: string; name: string; version:
       {value === "" && <p className="hint">This value is empty.</p>}
       {trouble && <Trouble problem={trouble} vault={vault} />}
       <div className="buttons">
-        <button className="primary" title={`Copy (${shortcut("mod", "shift", "C")})`} onClick={() => app.copy(vault, name, version)}>
+        <button className="primary" title={`Copy (${shortcut("mod", "shift", "C")})`} onClick={copy}>
           <Icon.Copy />
           Copy value
         </button>
@@ -166,7 +192,7 @@ function Value({ vault, name, version }: { vault: string; name: string; version:
 }
 
 function KeyPart({ vault, name, version }: { vault: string; name: string; version: string }) {
-  const { connection } = useContext(AppContext);
+  const { connection } = useContext(AppContext).session;
   const key = useLoad(`${connection} ${version}`, () => service.KeyDetails(vault, name, version), pause);
   return (
     <>
@@ -186,7 +212,7 @@ function KeyPart({ vault, name, version }: { vault: string; name: string; versio
 }
 
 function CertificatePart({ vault, name, version }: { vault: string; name: string; version: string }) {
-  const { connection } = useContext(AppContext);
+  const { connection } = useContext(AppContext).session;
   const { value, problem, reload } = useLoad(`${connection} ${version}`, () => service.CertificateDetails(vault, name, version), pause);
   return (
     <>

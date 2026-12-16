@@ -50,9 +50,11 @@ type Options struct {
 type Service struct {
 	o Options
 
-	mu    sync.Mutex
-	conn  *connection       // nil while signed out
-	asked map[string]signIn // what Azure wants to be asked for, by Problem.SignIn
+	mu      sync.Mutex
+	conn    *connection       // nil while signed out
+	changes int               // how often conn has changed
+	wishes  int               // how often the user wanted it to
+	asked   map[string]signIn // what Azure wants to be asked for, by Problem.SignIn
 
 	copies  atomic.Int64 // how often Copy was called
 	copying sync.Mutex   // held while writing to the clipboard
@@ -68,11 +70,14 @@ func New(o Options) *Service { return &Service{o: o, asked: map[string]signIn{}}
 
 // State is who is signed in, and what went wrong if it should be someone.
 type State struct {
-	SignedIn bool          `json:"signedIn"`
-	Method   auth.Method   `json:"method"`
-	Account  string        `json:"account"`
-	Tenant   auth.TenantID `json:"tenant"`
-	Problem  *Problem      `json:"problem"`
+	// Connection grows with every change. Everything that was listed or asked
+	// for before starts over then.
+	Connection int           `json:"connection"`
+	SignedIn   bool          `json:"signedIn"`
+	Method     auth.Method   `json:"method"`
+	Account    string        `json:"account"`
+	Tenant     auth.TenantID `json:"tenant"`
+	Problem    *Problem      `json:"problem"`
 }
 
 // Problem tells the window what went wrong and what can be done about it.
@@ -137,28 +142,60 @@ func (s *Service) current() (*connection, error) {
 }
 
 func (s *Service) state(p *Problem) State {
-	c, err := s.current()
-	if err != nil {
-		return State{Problem: p}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.conn == nil {
+		return State{Connection: s.changes, Problem: p}
 	}
-	now := c.session
-	return State{SignedIn: true, Method: now.Method, Account: now.Account.Name, Tenant: now.Tenant, Problem: p}
+	now := s.conn.session
+	return State{Connection: s.changes, SignedIn: true, Method: now.Method, Account: now.Account.Name, Tenant: now.Tenant, Problem: p}
 }
 
-// connect makes session the current one and remembers how to get back to it.
-func (s *Service) connect(session *auth.Session, account json.RawMessage) (*connection, error) {
-	c := newConnection(session, s.o.HTTP)
+// wish notes that the user wants another session, or none. That can take a
+// while, and only the last wish counts.
+func (s *Service) wish() int {
 	s.mu.Lock()
-	s.conn = c
-	clear(s.asked)
-	s.mu.Unlock()
-	return c, s.o.Store.Update(func(v *store.Settings) {
+	defer s.mu.Unlock()
+	s.wishes++
+	return s.wishes
+}
+
+// grant makes session the current one and remembers how to get back to it. If
+// the user has wanted something else since, it does nothing and returns nil.
+func (s *Service) grant(wish int, session *auth.Session, account json.RawMessage) (*connection, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if wish != s.wishes {
+		return nil, nil
+	}
+	s.change(newConnection(session, s.o.HTTP))
+	return s.conn, s.o.Store.Update(func(v *store.Settings) {
 		v.SignIn, v.TenantID, v.Account = string(session.Method), string(session.Tenant), account
 	})
 }
 
+// refuse tells the user why they did not get what they wanted, unless that was
+// something else since.
+func (s *Service) refuse(wish int, p *Problem) (State, error) {
+	s.mu.Lock()
+	last := wish == s.wishes
+	s.mu.Unlock()
+	if !last {
+		return s.state(nil), nil
+	}
+	return State{}, failure{p}
+}
+
+// change needs s.mu.
+func (s *Service) change(c *connection) {
+	s.conn = c
+	s.changes++
+	clear(s.asked)
+}
+
 // Start picks up the last session without asking the user anything.
 func (s *Service) Start(ctx context.Context) State {
+	wish := s.wish()
 	saved := s.o.Store.Get()
 	tenant, _ := auth.ParseTenantID(saved.TenantID) // or the account's own
 	var session *auth.Session
@@ -177,13 +214,14 @@ func (s *Service) Start(ctx context.Context) State {
 	if err != nil {
 		return s.state(s.explain(nil, err, tenant))
 	}
-	c, err := s.connect(session, saved.Account)
+	c, err := s.grant(wish, session, saved.Account)
 	return s.state(s.explain(c, err, ""))
 }
 
 // SignIn opens the browser and waits for the user. To solve a problem, pass its
-// SignIn. Anything else starts afresh, in the account's own tenant.
+// SignIn. To start afresh, in the account's own tenant, pass nothing.
 func (s *Service) SignIn(ctx context.Context, problem string) (State, error) {
+	wish := s.wish()
 	var saved struct {
 		Username string `json:"username"`
 	}
@@ -193,12 +231,15 @@ func (s *Service) SignIn(ctx context.Context, problem string) (State, error) {
 		hint = c.session.Account.Name
 	}
 	s.mu.Lock()
-	want := s.asked[problem]
+	want, known := s.asked[problem]
 	s.mu.Unlock()
+	if problem != "" && !known {
+		return State{}, s.fail(nil, errors.New("you have signed in again since, or changed the tenant"))
+	}
 
 	session, account, err := s.o.Auth.SignIn(ctx, want.request, hint)
 	if err != nil {
-		return State{}, s.fail(nil, err)
+		return s.refuse(wish, s.explain(nil, err, ""))
 	}
 	var back error
 	if want.tenant != "" && session.Tenant != want.tenant {
@@ -208,10 +249,10 @@ func (s *Service) SignIn(ctx context.Context, problem string) (State, error) {
 		}
 	}
 	if ctx.Err() != nil {
-		return State{}, s.fail(nil, ctx.Err()) // the window has given up on this
+		return s.refuse(wish, s.explain(nil, ctx.Err(), "")) // the window has given up on this
 	}
-	c, err := s.connect(session, account)
-	if back != nil {
+	c, err := s.grant(wish, session, account)
+	if c != nil && back != nil {
 		return s.state(s.explain(c, back, want.tenant)), nil
 	}
 	return s.state(s.explain(c, err, "")), nil
@@ -219,27 +260,30 @@ func (s *Service) SignIn(ctx context.Context, problem string) (State, error) {
 
 // UseCLI signs in with the Azure CLI's session, in the CLI's own tenant.
 func (s *Service) UseCLI(ctx context.Context) (State, error) {
+	wish := s.wish()
 	session, err := s.o.Auth.FromCLI(ctx, "")
 	if err != nil {
-		return State{}, s.fail(nil, err)
+		return s.refuse(wish, s.explain(nil, err, ""))
 	}
-	// Don't leave tokens behind that are no longer used.
-	left := s.o.Auth.SignOut(ctx)
-	c, err := s.connect(session, nil)
-	return s.state(s.explain(c, errors.Join(left, err), "")), nil
+	c, err := s.grant(wish, session, nil)
+	if c != nil {
+		// Don't leave tokens behind that are no longer used.
+		err = errors.Join(s.o.Auth.SignOut(ctx), err)
+	}
+	return s.state(s.explain(c, err, "")), nil
 }
 
 // SignOut forgets the session and deletes its tokens. The Azure CLI's own
 // session is left alone.
 func (s *Service) SignOut(ctx context.Context) State {
 	s.mu.Lock()
-	s.conn = nil
-	clear(s.asked)
-	s.mu.Unlock()
-	err := errors.Join(s.o.Auth.SignOut(ctx), s.o.Store.Update(func(v *store.Settings) {
+	s.wishes++
+	s.change(nil)
+	err := s.o.Store.Update(func(v *store.Settings) {
 		v.SignIn, v.TenantID, v.Account = store.SignedOut, "", nil
-	}))
-	return s.state(s.explain(nil, err, ""))
+	})
+	s.mu.Unlock()
+	return s.state(s.explain(nil, errors.Join(s.o.Auth.SignOut(ctx), err), ""))
 }
 
 // Tenants lists the tenants the user can switch to.
@@ -253,6 +297,7 @@ func (s *Service) Tenants(ctx context.Context) ([]auth.Tenant, error) {
 }
 
 func (s *Service) SwitchTenant(ctx context.Context, id string) (State, error) {
+	wish := s.wish() // before looking at what is there, or signing out could come in between
 	c, err := s.current()
 	if err != nil {
 		return State{}, err
@@ -263,9 +308,9 @@ func (s *Service) SwitchTenant(ctx context.Context, id string) (State, error) {
 	}
 	session, err := c.session.Switch(ctx, tenant)
 	if err != nil {
-		return State{}, failure{s.explain(c, err, tenant)}
+		return s.refuse(wish, s.explain(c, err, tenant))
 	}
-	c, err = s.connect(session, s.o.Store.Get().Account)
+	c, err = s.grant(wish, session, s.o.Store.Get().Account)
 	return s.state(s.explain(c, err, "")), nil
 }
 
@@ -395,6 +440,9 @@ func (s *Service) Copy(ctx context.Context, vault, name, version, part string) (
 	defer s.copying.Unlock()
 	if this != s.copies.Load() {
 		return 0, s.fail(c, errors.New("you have copied something else since")) // and that was faster
+	}
+	if now, _ := s.current(); now != c {
+		return 0, s.fail(c, errors.New("you have signed out since, or changed the tenant"))
 	}
 	seconds := s.o.Store.Get().ClipboardSeconds
 	return seconds, s.fail(c, s.o.Clipboard.Copy(text, time.Duration(seconds)*time.Second))

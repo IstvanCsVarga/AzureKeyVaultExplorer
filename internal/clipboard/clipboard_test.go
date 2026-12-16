@@ -3,6 +3,7 @@ package clipboard
 import (
 	"errors"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -75,6 +76,36 @@ func TestClearsAfterTimeout(t *testing.T) {
 		synctest.Wait()
 		b.holds(t, "", "after the timeout")
 	})
+}
+
+// While the computer sleeps, timers stand still and the clock goes on. The
+// window counts by the clock, so it already says that the secret is gone.
+func TestTimeAsleepCounts(t *testing.T) {
+	for _, tt := range []struct {
+		name     string
+		clock    time.Duration // how far it jumps
+		at, gone time.Duration
+	}{
+		{"asleep for an hour", time.Hour, 10 * time.Second, 12 * time.Second},
+		{"the clock is set back", -time.Hour, 10 * time.Second, 5*time.Minute + time.Second},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				var jumped atomic.Int64
+				wall = func() time.Time { return time.Now().Round(0).Add(time.Duration(jumped.Load())) }
+				defer func() { wall = clock }()
+				b := &fakeBoard{}
+				_ = New(b).Copy("s3cret", 5*time.Minute)
+				time.Sleep(tt.at)
+				synctest.Wait()
+				b.holds(t, "s3cret", "cleared too early")
+				jumped.Store(int64(tt.clock))
+				time.Sleep(tt.gone - tt.at)
+				synctest.Wait()
+				b.holds(t, "", "still there")
+			})
+		})
+	}
 }
 
 func TestLeavesOtherContentAlone(t *testing.T) {
@@ -178,5 +209,26 @@ func TestFlushClearsPendingSecretOnQuit(t *testing.T) {
 		b.userCopies("user text")
 		_ = c.Flush()
 		b.holds(t, "user text", "flush wiped unrelated text")
+	})
+}
+
+// A timer can go off in the moment in which something else takes over.
+func TestALateTimerDoesNothing(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		b := &fakeBoard{}
+		c := New(b)
+		_ = c.Copy("first", time.Second)
+		_ = c.Copy("second", time.Minute)
+		c.expire()
+		b.holds(t, "second", "cleared by the timer of the first one")
+		_ = c.Flush()
+		c.expire()
+		_ = c.Copy("third", time.Minute)
+		time.Sleep(59 * time.Second)
+		synctest.Wait()
+		b.holds(t, "third", "cleared too early")
+		time.Sleep(2 * time.Second)
+		synctest.Wait()
+		b.holds(t, "", "never cleared")
 	})
 }

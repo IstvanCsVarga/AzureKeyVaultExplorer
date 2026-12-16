@@ -16,3 +16,6 @@ func clipboardText(t *testing.T, address string) string {
 	}
 	return *got.Text
 }
+
+// selectedText is empty because selecting is not copying here.
+func selectedText() string { return "" }

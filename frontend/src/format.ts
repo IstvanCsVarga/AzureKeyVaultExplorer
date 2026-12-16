@@ -1,4 +1,4 @@
-import type { Item } from "./api";
+import type { Item, Tenant } from "./api";
 
 const minute = 60_000;
 const hour = 60 * minute;
@@ -44,3 +44,6 @@ export function validity(item: Pick<Item, "expires" | "notBefore">, now = Date.n
   if (until - now < 30 * day) return { text: `Expires ${away(item.expires, now)}`, level: "warn" };
   return { text: date(item.expires), level: "" };
 }
+
+/** tenantName includes the domain, because anybody can call their tenant "Contoso". */
+export const tenantName = (t: Tenant) => (t.name && t.domain ? `${t.name} (${t.domain})` : t.name || t.domain || t.id);

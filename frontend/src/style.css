@@ -365,6 +365,12 @@ button.quiet:hover {
   overflow: auto;
   padding: 0 8px 12px;
 }
+.vaults h3 .icon {
+  width: 12px;
+  height: 12px;
+  margin-right: 4px;
+  vertical-align: -1px;
+}
 .vaults h3 {
   position: sticky;
   top: 0;
@@ -435,10 +441,22 @@ button.quiet:hover {
 }
 .sidebar > footer {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: 8px;
   padding: 10px 12px;
   border-top: 1px solid var(--line);
+}
+.sidebar > footer .partly {
+  flex: 0 0 calc(100% + 24px);
+  flex-wrap: wrap;
+  margin: -10px -12px 2px;
+  padding: 6px 12px;
+  border-top: 0;
+  border-bottom: 1px solid var(--line);
+}
+.sidebar > footer .partly span {
+  flex: 1;
 }
 .sidebar > footer > div {
   flex: 1;
@@ -679,7 +697,6 @@ button.quiet:hover {
 }
 .bar .segments small {
   color: inherit;
-  opacity: 0.8;
 }
 .bar .segments .icon {
   width: 13px;
@@ -710,6 +727,7 @@ button.quiet:hover {
   flex-direction: column;
   overflow: auto;
   overscroll-behavior: contain;
+  overflow-anchor: none; /* the table sees to that itself */
   outline-offset: -2px;
   container-type: inline-size;
 }
@@ -760,9 +778,15 @@ button.quiet:hover {
 .row .name .icon {
   color: var(--muted);
 }
+.row {
+  --quiet: var(--muted);
+}
+.row[aria-selected="true"] {
+  --quiet: var(--text); /* muted is too faint on this */
+}
 .row .expires,
 .row .updated {
-  color: var(--muted);
+  color: var(--quiet);
 }
 .row .actions {
   padding-right: 8px;
@@ -952,21 +976,17 @@ button.quiet:hover {
   color: var(--accent);
 }
 .clipboard [role="status"] {
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  flex: 1;
+  overflow-wrap: anywhere;
 }
 .clipboard .countdown {
-  margin-left: auto;
   flex: none;
   color: var(--muted);
 }
 .clipboard.open button {
+  flex: none;
   height: 24px;
   padding: 0 10px;
-}
-.clipboard [role="status"] + button {
-  margin-left: auto;
 }
 
 /* Dialogs */

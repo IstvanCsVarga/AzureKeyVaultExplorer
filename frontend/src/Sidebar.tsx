@@ -1,9 +1,10 @@
 import { useContext, useState, type KeyboardEvent, type RefObject } from "react";
 import { service, type Vault } from "./api";
 import { AppContext } from "./context";
+import { tenantName } from "./format";
 import { mac, shortcut, useSearch, useWhen, type Loaded } from "./hooks";
 import * as Icon from "./icons";
-import { Trouble } from "./Trouble";
+import { help, Trouble } from "./Trouble";
 
 /** typed are the attributes of every field, so that nothing that is typed is kept, checked or changed. */
 export const typed = { autoComplete: "off", autoCorrect: "off", autoCapitalize: "off", spellCheck: false } as const;
@@ -29,18 +30,17 @@ export function Sidebar({ vaults, active, open, search, settings }: Props) {
   const pins = [...(app.settings.pins ?? [])].sort();
   const listed = (name: string) => all.some((v) => v.name.toLowerCase() === name.toLowerCase());
   const matches = all.filter((v) => !found || found.has(v.name));
-  const groups = new Map<string, string[]>();
   const pinned = found ? pins.filter((p) => !listed(p) && p.includes(wanted.toLowerCase())) : pins;
-  if (pinned.length) groups.set("Pinned", pinned);
   // Azure keeps some subscriptions' names to itself. Those go last, with their ID.
-  const unnamed = new Set(all.filter((v) => v.subscription === v.subscriptionId).map((v) => v.subscription));
-  const order = (a: string, b: string) => Number(unnamed.has(a)) - Number(unnamed.has(b)) || a.localeCompare(b);
-  for (const subscription of [...new Set(matches.map((v) => v.subscription))].sort(order)) {
-    const names = matches.filter((v) => v.subscription === subscription).map((v) => v.name);
-    groups.set(subscription, names.sort());
-  }
+  const subscriptions = [...new Map(matches.map((v) => [v.subscriptionId, v.subscription]))].sort(
+    ([a, nameA], [b, nameB]) => Number(a === nameA) - Number(b === nameB) || nameA.localeCompare(nameB) || a.localeCompare(b),
+  );
+  const groups = [
+    { id: "", name: "Pinned", vaults: pinned },
+    ...subscriptions.map(([id, name]) => ({ id, name, vaults: matches.filter((v) => v.subscriptionId === id).map((v) => v.name).sort() })),
+  ].filter((g) => g.vaults.length);
   const byName = possible(wanted) && !listed(wanted) && !pins.includes(wanted.toLowerCase());
-  const names = [...groups.values()].flat();
+  const names = groups.flatMap((g) => g.vaults);
   const first = wanted && (names.find((n) => n.toLowerCase() === wanted.toLowerCase()) ?? names[0] ?? (byName ? wanted : ""));
 
   const go = (name: string) => {
@@ -66,10 +66,13 @@ export function Sidebar({ vaults, active, open, search, settings }: Props) {
         </label>
       </header>
       <div className="vaults">
-        {[...groups].map(([group, names]) => (
-          <section key={group} role="group" aria-label={group}>
-            <h3 title={group}>{group}</h3>
-            {names.map((name) => (
+        {groups.map(({ id, name: group, vaults }) => (
+          <section key={id} role="group" aria-label={group}>
+            <h3 title={id ? `${group}, subscription ${id}` : undefined}>
+              {!id && <Icon.Pinned />}
+              {group}
+            </h3>
+            {vaults.map((name) => (
               <div key={name} className="vault" data-active={name.toLowerCase() === active}>
                 <button onClick={() => go(name)} title={name}>
                   <Icon.Vault />
@@ -93,7 +96,7 @@ export function Sidebar({ vaults, active, open, search, settings }: Props) {
             No vaults are listed for you in this tenant. You may still have access to one. If you know its name, type it above.
           </p>
         )}
-        {wanted && found && !groups.size && !byName && <p className="hint">No vault matches.</p>}
+        {wanted && found && !groups.length && !byName && <p className="hint">No vault matches.</p>}
       </div>
       <Account settings={settings} />
     </nav>
@@ -119,22 +122,28 @@ function Account({ settings }: { settings: () => void }) {
   const [going, setGoing] = useState("");
   const here = app.session.tenant;
   const tenants = app.tenants.value ?? [];
+  const missing = app.tenants.problem && help(app.tenants.problem, "", app);
+  const again = missing?.action ?? { label: "Try again", run: app.tenants.reload };
   const change = (id: string) => {
     setGoing(id);
-    service.SwitchTenant(id).then(app.enter, (e) => {
-      setGoing("");
-      app.fail(e);
-    });
+    void service.SwitchTenant(id).then(app.enter, app.fail).then(() => setGoing(""));
   };
   return (
     <footer>
+      {missing && (
+        <p className="partly">
+          <Icon.Warning />
+          <span>Your other tenants are missing. {missing.title}.</span>
+          <button onClick={again.run}>{again.label}</button>
+        </p>
+      )}
       <div>
         <label className="select">
           <select aria-label="Tenant" value={going || here} disabled={!!going} onChange={(e) => change(e.target.value)}>
             {!tenants.some((t) => t.id === here) && <option value={here}>{here}</option>}
             {tenants.map((t) => (
               <option key={t.id} value={t.id}>
-                {t.name || t.domain || t.id}
+                {tenantName(t)}
               </option>
             ))}
           </select>

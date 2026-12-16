@@ -1,4 +1,4 @@
-import { useContext, useEffect, useId, useImperativeHandle, useRef, useState, type KeyboardEvent, type ReactNode, type Ref } from "react";
+import { useContext, useEffect, useId, useImperativeHandle, useLayoutEffect, useRef, useState, type KeyboardEvent, type ReactNode, type Ref } from "react";
 import { Kind, type Item } from "./api";
 import { AppContext } from "./context";
 import { away, moment, validity } from "./format";
@@ -8,24 +8,36 @@ import { id, type Column, type Order } from "./items";
 const height = 32; // of a row, as in the style sheet
 const spare = 8; // rows above and below what can be seen
 
+export type TableHandle = {
+  focus: () => void;
+  /** enter also selects something, if nothing is. */
+  enter: () => void;
+};
+
 type Props = {
   vault: string;
   items: Item[];
+  asked: string; // what the user wants to see: a search, a kind, an order
   order: Order;
   sort: (o: Order) => void;
   selected: string;
   select: (item: string) => void;
-  handle: Ref<{ focus: () => void }>;
+  handle: Ref<TableHandle>;
   children: ReactNode; // what to show without any items
 };
 
+const find = (items: Item[], it: string) => (it ? items.findIndex((i) => id(i) === it) : -1);
+
 /** Table draws only the rows that can be seen, so that size does not matter. */
-export function Table({ vault, items, order, sort, selected, select, handle, children }: Props) {
+export function Table({ vault, items, asked, order, sort, selected, select, handle, children }: Props) {
   const app = useContext(AppContext);
   const box = useRef<HTMLDivElement>(null);
   const [view, setView] = useState({ top: 0, height: 800 });
   const rowId = useId();
-  const at = items.findIndex((i) => id(i) === selected);
+  const at = find(items, selected);
+  const place = useRef(-1); // the row to go on from, also after the details are closed
+  if (at >= 0) place.current = at;
+  const pointed = useRef(""); // the item under the pointer
 
   useEffect(() => {
     const measure = () => setView({ top: box.current!.scrollTop, height: box.current!.clientHeight });
@@ -34,27 +46,56 @@ export function Table({ vault, items, order, sort, selected, select, handle, chi
     return () => observer.disconnect();
   }, []);
 
+  const scroll = (top: number) => {
+    box.current!.scrollTop = top;
+    setView({ top: box.current!.scrollTop, height: view.height });
+  };
+  const reveal = (row: number) => {
+    const from = box.current!.scrollTop;
+    // The head covers the first line of what can be seen.
+    scroll(Math.min(row * height, Math.max(from, (row + 2) * height - view.height)));
+  };
   const go = (to: number) => {
     if (!items.length) return;
     const row = Math.max(0, Math.min(items.length - 1, to));
     select(id(items[row]));
-    const b = box.current!;
-    const top = row * height;
-    // The head covers the first line of what can be seen.
-    if (top < b.scrollTop) b.scrollTop = top;
-    else if (top + 2 * height > b.scrollTop + view.height) b.scrollTop = top + 2 * height - view.height;
-    setView({ top: b.scrollTop, height: view.height });
+    reveal(row);
   };
   useImperativeHandle(handle, () => ({
-    focus: () => {
+    focus: () => box.current!.focus(),
+    enter: () => {
       box.current!.focus();
       if (at < 0) go(0);
     },
   }));
 
+  // The list changes when the user wants to see something else, and when more
+  // of it arrives. That must not push away what they are looking at: somebody
+  // about to click would click, and copy, something else.
+  const before = useRef({ items, asked });
+  useLayoutEffect(() => {
+    const old = before.current;
+    before.current = { items, asked };
+    if (old.asked !== asked) {
+      pointed.current = "";
+      if (at >= 0) return reveal(at);
+      place.current = -1;
+      return scroll(0);
+    }
+    if (old.items === items) return;
+    const top = box.current!.scrollTop;
+    const first = Math.floor(top / height);
+    for (const it of [pointed.current, selected, first > 0 && old.items[first] ? id(old.items[first]) : ""]) {
+      const from = find(old.items, it);
+      const to = find(items, it);
+      if (to >= 0 && from >= first && (from + 2) * height <= top + view.height) return scroll(top + (to - from) * height);
+    }
+  }, [items, asked]);
+
   const keys = (e: KeyboardEvent) => {
     const page = Math.max(1, Math.floor(view.height / height) - 2);
-    const to = { ArrowDown: at + 1, ArrowUp: at - 1, PageDown: at + page, PageUp: at - page, Home: 0, End: items.length - 1 }[e.key];
+    const from = place.current;
+    const to = { ArrowDown: from + 1, ArrowUp: from - 1, PageDown: from + page, PageUp: from - page, Home: 0, End: items.length - 1 }[e.key];
     if (to === undefined || e.metaKey || e.ctrlKey || e.altKey) return;
     e.preventDefault();
     go(to);
@@ -67,7 +108,7 @@ export function Table({ vault, items, order, sort, selected, select, handle, chi
     const sortedBy = order.by === by;
     return (
       <div role="columnheader" className={by} aria-label={label} aria-sort={sortedBy ? (order.down ? "descending" : "ascending") : "none"}>
-        <button tabIndex={-1} onClick={() => sort({ by, down: sortedBy ? !order.down : firstDown })}>
+        <button onClick={() => sort({ by, down: sortedBy ? !order.down : firstDown })}>
           {label}
           {sortedBy && <Icon.Chevron />}
         </button>
@@ -108,6 +149,8 @@ export function Table({ vault, items, order, sort, selected, select, handle, chi
               aria-selected={row === at}
               style={{ transform: `translateY(${row * height}px)` }}
               onClick={() => go(row)}
+              onMouseEnter={() => (pointed.current = id(item))}
+              onMouseLeave={() => (pointed.current = "")}
             >
               <div role="gridcell" className="name" title={item.name}>
                 <Icon.KindIcon kind={item.kind} />

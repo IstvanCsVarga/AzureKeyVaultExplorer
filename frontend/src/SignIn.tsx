@@ -19,7 +19,7 @@ export function Welcome({ notices }: { notices: ReactNode }) {
         <button className="primary" autoFocus onClick={() => app.signIn()}>
           Sign in with your browser
         </button>
-        <button onClick={app.takeCLI}>Use the Azure CLI</button>
+        <button onClick={app.takeCLI}>{app.askingCLI ? "Asking the Azure CLI…" : "Use the Azure CLI"}</button>
         <small>
           The browser opens Microsoft's own sign-in page. If you have run “az login” on this computer, the Azure CLI's session works as well. Strongroom talks to
           Azure and to nobody else.
@@ -34,7 +34,9 @@ export function SignIn({ ask, close }: { ask: string; close: () => void }) {
   const app = useContext(AppContext);
   const { value, problem, busy, reload } = useLoad(`sign in ${ask}`, () => service.SignIn(ask));
   useEffect(() => {
-    if (value) app.enter(value);
+    if (!value) return;
+    app.enter(value);
+    close();
   }, [value]);
   const failed = !busy && problem;
   return (

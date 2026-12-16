@@ -1,7 +1,7 @@
 import { screen, waitFor, within } from "@testing-library/react";
 import { expect, test } from "vitest";
 import { Reason, type Problem } from "./api";
-import { ada, fabrikam, go, trouble } from "./test/go";
+import { ada, fabrikam, go, next, trouble } from "./test/go";
 import { open, start } from "./test/setup";
 
 const settings = { theme: "system", clipboardSeconds: 30, pins: [], version: "2.0.0", demo: false, notice: "" };
@@ -79,7 +79,7 @@ test("every reason gets its own explanation and a way out", async () => {
     [Reason.Firewall, { address: "203.0.113.7" }, /203\.0\.113\.7/, ["Try again"]],
     [Reason.Firewall, {}, /the address you connect from/, ["Try again"]],
     [Reason.PrivateOnly, {}, /network or VPN/, ["Try again"]],
-    [Reason.WrongTenant, { tenant: fabrikam, signIn: "x" }, /Fabrikam/, ["Sign in to Fabrikam", "Try again"]],
+    [Reason.WrongTenant, { tenant: fabrikam, signIn: "x" }, /Fabrikam/, ["Sign in there", "Try again"]],
     [Reason.WrongTenant, {}, /another tenant/, ["Try again"]],
     [Reason.Unreachable, {}, /No answer from payments-prod/, ["Try again"]],
     [Reason.Intercepted, {}, /proxy/, ["Try again"]],
@@ -116,7 +116,7 @@ test("an account that the Azure CLI has changed to", async () => {
   go.Items.mockRejectedValue(trouble(Reason.OtherUser));
   const user = await open("payments-prod");
   go.Items.mockResolvedValue({ items: null, next: "" });
-  go.UseCLI.mockResolvedValue({ ...ada, account: "grace@contoso.com" });
+  go.UseCLI.mockResolvedValue(next({ ...ada, account: "grace@contoso.com" }));
   await user.click(await screen.findByRole("button", { name: "Continue with that account" }));
   expect(await screen.findByText("grace@contoso.com")).toBeTruthy();
   expect(screen.queryByRole("tab")).toBeNull();

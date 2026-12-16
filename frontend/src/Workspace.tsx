@@ -1,4 +1,4 @@
-import { useContext, useRef, useState, type ReactNode } from "react";
+import { useContext, useEffect, useRef, useState, type ReactNode } from "react";
 import { service } from "./api";
 import { AppContext } from "./context";
 import { enter, shortcut, useKeys, useLoad } from "./hooks";
@@ -12,7 +12,7 @@ const show = (tab: HTMLElement | null) => tab?.scrollIntoView({ block: "nearest"
 /** Workspace is the window once somebody is signed in: vaults, and open ones in tabs. */
 export function Workspace({ notices }: { notices: ReactNode }) {
   const app = useContext(AppContext);
-  const vaults = useLoad(`${app.connection}`, service.Vaults);
+  const vaults = useLoad(`${app.session.connection}`, service.Vaults);
   const [tabs, setTabs] = useState<string[]>([]);
   const [active, setActive] = useState("");
   const [settings, setSettings] = useState(false);
@@ -30,6 +30,10 @@ export function Workspace({ notices }: { notices: ReactNode }) {
     setTabs(left);
     if (tab === active) setActive(left[Math.min(at, left.length - 1)] ?? "");
   };
+  // The first thing to do, also after the last tab is closed, is to open a vault.
+  useEffect(() => {
+    if (!active) search.current?.focus();
+  }, [active]);
   useKeys({
     "mod+k": () => enter(search.current),
     "mod+w": () => active && close(active),

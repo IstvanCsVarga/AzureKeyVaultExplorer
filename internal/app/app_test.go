@@ -44,7 +44,8 @@ type login struct {
 	// needs lists the tenants that want the user to sign in to them.
 	needs map[string]bool
 	user  string // if not the usual one
-	late  func() // runs when SignIn is done
+	// during runs once while somebody waits for a token.
+	during func()
 }
 
 func (l *login) note(format string, args ...any) {
@@ -55,8 +56,12 @@ func (l *login) note(format string, args ...any) {
 
 func (l *login) GetToken(ctx context.Context, o policy.TokenRequestOptions) (azcore.AccessToken, error) {
 	l.mu.Lock()
-	need, user := l.needs[o.TenantID], l.user
+	need, user, during := l.needs[o.TenantID], l.user, l.during
+	l.during = nil
 	l.mu.Unlock()
+	if during != nil {
+		during()
+	}
 	if need {
 		return azcore.AccessToken{}, &auth.SignInRequiredError{Request: o, Err: errors.New("Azure wants to check that it is still you")}
 	}
@@ -89,9 +94,6 @@ func (l *login) SignIn(ctx context.Context, request policy.TokenRequestOptions, 
 		return nil, nil, l.signIn
 	}
 	s, err := auth.Open(ctx, auth.MethodBrowser, l, auth.TenantID(request.TenantID))
-	if l.late != nil {
-		l.late()
-	}
 	return s, l.account, err
 }
 
@@ -341,14 +343,110 @@ func TestSignInSolvesAProblem(t *testing.T) {
 		if s, err := f.SignIn(t.Context(), vault.SignIn); err != nil || s.Tenant != home || f.login.asked[0].TenantID != string(home) {
 			t.Errorf("got %+v, %v after asking for %+v", s, err, f.login.asked)
 		}
-		// Whoever signs in without a problem wants to start afresh.
-		for _, unrelated := range []string{"", vault.SignIn, "made up"} {
-			f.login.asked = nil
-			if _, err := f.SignIn(t.Context(), unrelated); err != nil || f.login.asked[0].TenantID != "" || len(f.login.asked[0].Scopes) != 0 {
-				t.Errorf("%q: %v after asking for %+v", unrelated, err, f.login.asked)
+		// The vault's problem is solved. A button that is still there for it must
+		// not take the user to another tenant.
+		f.login.asked = nil
+		for _, old := range []string{vault.SignIn, "made up"} {
+			if s, err := f.SignIn(t.Context(), old); err == nil || f.login.asked != nil {
+				t.Errorf("%q: got %+v after asking for %+v", old, s, f.login.asked)
 			}
 		}
+		// Whoever signs in without a problem wants to start afresh.
+		if _, err := f.SignIn(t.Context(), ""); err != nil || f.login.asked[0].TenantID != "" || len(f.login.asked[0].Scopes) != 0 {
+			t.Errorf("%v after asking for %+v", err, f.login.asked)
+		}
 	})
+}
+
+// Getting a session can take a while. What counts is what the user wanted last,
+// not what Azure answers last.
+func TestTheLastWishCounts(t *testing.T) {
+	get := map[string]func(f *fixture, ctx context.Context) (State, error){
+		"Start":        func(f *fixture, ctx context.Context) (State, error) { return f.Start(ctx), nil },
+		"SignIn":       func(f *fixture, ctx context.Context) (State, error) { return f.SignIn(ctx, "") },
+		"UseCLI":       func(f *fixture, ctx context.Context) (State, error) { return f.UseCLI(ctx) },
+		"SwitchTenant": func(f *fixture, ctx context.Context) (State, error) { return f.SwitchTenant(ctx, string(other)) },
+	}
+	for name, get := range get {
+		t.Run("signing out during "+name, func(t *testing.T) {
+			f := signedIn(t)
+			var out State
+			f.login.during = func() { out = f.SignOut(t.Context()) }
+			s, err := get(f, t.Context())
+			if err != nil || s.SignedIn || s.Connection != out.Connection {
+				t.Errorf("got %+v, %v; want what signing out said: %+v", s, err, out)
+			}
+			if _, err := f.Vaults(t.Context()); reason(err) != azure.SignIn {
+				t.Errorf("signed in again: %v", err)
+			}
+			if got := f.saved(t); !strings.Contains(got, `"signIn": "none"`) || strings.Contains(got, string(home)) || strings.Contains(got, string(other)) {
+				t.Errorf("the next start would sign in again: %s", got)
+			}
+		})
+		// Signing out also makes what is under way fail. Nobody wants to know.
+		t.Run("a failure of "+name+" after signing out", func(t *testing.T) {
+			if name == "Start" {
+				t.Skip("never fails")
+			}
+			f := signedIn(t)
+			f.login.needs[""], f.login.needs[string(home)], f.login.needs[string(other)] = true, true, true
+			f.login.during = func() { f.SignOut(t.Context()) }
+			if s, err := get(f, t.Context()); err != nil || s.SignedIn || s.Problem != nil {
+				t.Errorf("got %+v, %v", s, err)
+			}
+		})
+	}
+	// The browser went to another tenant, for one of its vaults.
+	t.Run("signing out on the way back to the first tenant", func(t *testing.T) {
+		f := signedIn(t)
+		f.asked["shared"] = signIn{policy.TokenRequestOptions{TenantID: string(other)}, home}
+		f.login.needs[string(home)] = true
+		f.login.during = func() { f.SignOut(t.Context()) }
+		if s, err := f.SignIn(t.Context(), "shared"); err != nil || s.SignedIn || s.Problem != nil {
+			t.Errorf("got %+v, %v", s, err)
+		}
+	})
+	// az takes its time, so the user tries the browser.
+	t.Run("the browser during UseCLI", func(t *testing.T) {
+		f := start(t, `{"signIn":"none"}`)
+		f.Start(t.Context())
+		f.login.during = func() {
+			if _, err := f.SignIn(t.Context(), ""); err != nil {
+				t.Error(err)
+			}
+		}
+		if s, err := f.UseCLI(t.Context()); err != nil || s.Method != auth.MethodBrowser {
+			t.Errorf("got %+v, %v", s, err)
+		}
+		if slices.Contains(f.login.calls, "sign out") {
+			t.Error("deleted the tokens that the browser had just brought")
+		}
+	})
+}
+
+// The window keeps the state with the highest number, because answers can
+// arrive in any order.
+func TestEveryChangeHasItsNumber(t *testing.T) {
+	f := signedIn(t)
+	last := f.state(nil).Connection
+	for _, change := range []func() (State, error){
+		func() (State, error) { return f.SwitchTenant(t.Context(), string(other)) },
+		func() (State, error) { return f.SwitchTenant(t.Context(), string(other)) }, // starts over, too
+		func() (State, error) { return f.UseCLI(t.Context()) },
+		func() (State, error) { return f.SignOut(t.Context()), nil },
+		func() (State, error) { return f.SignIn(t.Context(), "") },
+	} {
+		s, err := change()
+		if err != nil || s.Connection <= last {
+			t.Errorf("number %d after %d: %+v, %v", s.Connection, last, s, err)
+		}
+		last = s.Connection
+	}
+	f.login.signIn = errors.New("no")
+	_, _ = f.SignIn(t.Context(), "")
+	if now := f.state(nil).Connection; now != last {
+		t.Errorf("a sign-in that failed changed the number from %d to %d", last, now)
+	}
 }
 
 func TestAFailedSignInChangesNothing(t *testing.T) {
@@ -367,7 +465,7 @@ func TestAFailedSignInChangesNothing(t *testing.T) {
 func TestACancelledSignInChangesNothing(t *testing.T) {
 	f := signedIn(t)
 	ctx, cancel := context.WithCancel(t.Context())
-	f.login.late = cancel
+	f.login.during = cancel
 	if s, err := f.SignIn(ctx, ""); err == nil {
 		t.Errorf("signed in: %+v", s)
 	}
@@ -680,6 +778,19 @@ func TestSettings(t *testing.T) {
 	f = start(t, `{"pins":["not a vault"]}`)
 	if err := f.SetPinned("not a vault", false); err != nil || len(f.Settings().Pins) != 0 {
 		t.Errorf("cannot unpin: %v, %v", err, f.Settings().Pins)
+	}
+}
+
+// A secret that arrives late must not land on the clipboard of somebody who has
+// signed out.
+func TestSigningOutEndsACopy(t *testing.T) {
+	f := signedIn(t)
+	f.login.during = func() { f.SignOut(t.Context()) }
+	if _, err := f.Copy(t.Context(), "payments-prod", "api-key-01", "", ""); err == nil {
+		t.Error("says that it is on the clipboard")
+	}
+	if f.board.text != "" {
+		t.Errorf("the clipboard holds %q", f.board.text)
 	}
 }
 

@@ -1,6 +1,7 @@
 import { useContext } from "react";
 import { Reason, type Problem } from "./api";
 import { AppContext, type App } from "./context";
+import { tenantName } from "./format";
 import * as Icon from "./icons";
 
 type Help = { title: string; text: string; action?: { label: string; run: () => void } };
@@ -30,13 +31,13 @@ export function help(p: Problem, vault: string, app: App): Help {
         text: "Connect to your company's network or VPN, then try again.",
       };
     case Reason.WrongTenant: {
-      const tenant = app.tenants.value?.find((t) => t.id === p.tenant)?.name || "another tenant";
+      const tenant = app.tenants.value?.find((t) => t.id === p.tenant);
       return {
-        title: `This vault belongs to ${tenant}`,
+        title: `This vault belongs to ${tenant ? tenantName(tenant) : "another tenant"}`,
         text: p.signIn
-          ? `${tenant === "another tenant" ? "That tenant" : tenant} wants you to sign in once. You stay in the tenant that you are in now.`
+          ? "That tenant wants you to sign in once. You stay in the tenant that you are in now."
           : "Switch to that tenant in the menu at the bottom left, then open the vault again.",
-        action: p.signIn ? signIn(tenant === "another tenant" ? "Sign in there" : `Sign in to ${tenant}`) : undefined,
+        action: p.signIn ? signIn("Sign in there") : undefined,
       };
     }
     case Reason.Unreachable:
@@ -65,7 +66,7 @@ export function help(p: Problem, vault: string, app: App): Help {
       return {
         title: "The Azure CLI has changed to another account",
         text: `${capital(p.message)}. Continue with that account, or change back with "az login".`,
-        action: { label: "Continue with that account", run: app.takeCLI },
+        action: { label: app.askingCLI ? "Asking the Azure CLI…" : "Continue with that account", run: app.takeCLI },
       };
     default:
       return { title: "That did not work", text: capital(p.message) };

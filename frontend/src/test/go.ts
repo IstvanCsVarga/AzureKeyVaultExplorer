@@ -12,8 +12,12 @@ type Service = {
 export const contoso = "11111111-1111-1111-1111-111111111111";
 export const fabrikam = "22222222-2222-2222-2222-222222222222";
 
-export const ada: State = { signedIn: true, method: Method.MethodCLI, account: "ada@contoso.com", tenant: contoso, problem: null };
-export const nobody: State = { signedIn: false, method: Method.$zero, account: "", tenant: "", problem: null };
+export const ada: State = { connection: 0, signedIn: true, method: Method.MethodCLI, account: "ada@contoso.com", tenant: contoso, problem: null };
+export const nobody: State = { connection: 0, signedIn: false, method: Method.$zero, account: "", tenant: "", problem: null };
+
+/** next is a state after all others so far, as Go numbers them. */
+let connection = 0;
+export const next = (s: State): State => ({ ...s, connection: ++connection });
 
 export const vault = (name: string, subscription: string): Vault => ({
   id: name, name, subscription, subscriptionId: subscription, resourceGroup: `rg-${name}`, location: "westeurope", rbac: true,
@@ -39,11 +43,11 @@ export const value = (name: string) => `value of ${name}`;
 
 const company: Service = {
   Settings: async () => ({ theme: "system", clipboardSeconds: 30, pins: [], version: "2.0.0", demo: false, notice: "" }),
-  Start: async () => ada,
-  SignIn: async () => ada,
-  UseCLI: async () => ada,
-  SignOut: async () => nobody,
-  SwitchTenant: async (id) => ({ ...ada, tenant: id }),
+  Start: async () => next(ada),
+  SignIn: async () => next(ada),
+  UseCLI: async () => next(ada),
+  SignOut: async () => next(nobody),
+  SwitchTenant: async (id) => next({ ...ada, tenant: id }),
   Tenants: async () => [
     { id: contoso, name: "Contoso", domain: "contoso.com" },
     { id: fabrikam, name: "Fabrikam", domain: "fabrikam.com" },

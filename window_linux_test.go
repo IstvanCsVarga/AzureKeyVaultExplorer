@@ -26,3 +26,9 @@ func clipboardText(*testing.T, string) string {
 	out, _ := exec.Command("xclip", "-selection", "clipboard", "-out").Output()
 	return string(out)
 }
+
+// selectedText is what a click with the middle button would paste.
+func selectedText() string {
+	out, _ := exec.Command("xclip", "-selection", "primary", "-out").Output()
+	return string(out)
+}

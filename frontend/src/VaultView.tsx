@@ -6,13 +6,13 @@ import { enter, shortcut, useKeys, useSearch, useWhen } from "./hooks";
 import * as Icon from "./icons";
 import { id, kinds, plural, sorted, together, useItems, type Order } from "./items";
 import { typed } from "./Sidebar";
-import { Table } from "./Table";
+import { Table, type TableHandle } from "./Table";
 import { capital, help, Trouble } from "./Trouble";
 
 /** VaultView is an open vault. While another tab is active it stays, but hidden. */
 export function VaultView({ name, vault, active }: { name: string; vault?: Vault; active: boolean }) {
   const app = useContext(AppContext);
-  const { lists, refresh } = useItems(name, app.connection);
+  const { lists, refresh } = useItems(name, app.session.connection);
   const [kind, setKind] = useState(Kind.$zero);
   const [query, setQuery] = useState("");
   const [regex, setRegex] = useState(false);
@@ -20,7 +20,7 @@ export function VaultView({ name, vault, active }: { name: string; vault?: Vault
   const [order, setOrder] = useState<Order>({ by: "name", down: false });
   const [selected, select] = useState("");
   const search = useRef<HTMLInputElement>(null);
-  const table = useRef<{ focus: () => void }>(null);
+  const table = useRef<TableHandle>(null);
 
   const everything = useMemo(() => together(lists), [lists[Kind.Secret], lists[Kind.Key], lists[Kind.Certificate]]);
   const { found, problem, settled } = useSearch(query, () => service.FindItems(name, query, { regex, caseSensitive }), [regex, caseSensitive, everything]);
@@ -40,6 +40,11 @@ export function VaultView({ name, vault, active }: { name: string; vault?: Vault
   useEffect(() => {
     if (active) search.current?.focus();
   }, [active]);
+  // The details had the keyboard, and now they are closed.
+  const closed = !item;
+  useEffect(() => {
+    if (active && closed && document.activeElement === document.body) table.current?.focus();
+  }, [closed]);
   // What was selected is not what the user is looking for now.
   const type = (text: string) => {
     setQuery(text);
@@ -55,12 +60,11 @@ export function VaultView({ name, vault, active }: { name: string; vault?: Vault
           "mod+f": () => enter(search.current),
           "mod+r": refresh,
           f5: refresh,
-          "mod+shift+c": () => item?.kind === Kind.Secret && app.copy(name, item.name, ""),
           escape: () => (selected ? select("") : setQuery("")),
         }
       : {},
   );
-  const toTable = useWhen(settled && (!busy || shown.length > 0), () => table.current?.focus());
+  const toTable = useWhen(settled && (!busy || shown.length > 0), () => table.current?.enter());
   const keys = (e: KeyboardEvent) => {
     if (e.key === "ArrowDown" || e.key === "Enter") {
       e.preventDefault();
@@ -132,7 +136,7 @@ export function VaultView({ name, vault, active }: { name: string; vault?: Vault
         </div>
       ) : (
         <div className="contents">
-          <Table vault={name} items={shown} order={order} sort={setOrder} selected={selected} select={select} handle={table}>
+          <Table vault={name} items={shown} asked={JSON.stringify([query, regex, caseSensitive, kind, order])} order={order} sort={setOrder} selected={selected} select={select} handle={table}>
             {busy ? (
               <div className="skeleton" aria-busy="true" aria-label={`Loading ${name}`}>
                 {[38, 52, 30, 44, 60, 36, 48].map((width, i) => (

@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { problem, service, until, type Problem, type Settings, type State } from "./api";
-import { ClipboardBar, type Copied } from "./ClipboardBar";
+import { ClipboardBar, useClipboard } from "./ClipboardBar";
 import { AppContext, type App as AppState } from "./context";
 import { useLoad } from "./hooks";
 import { SignIn, Welcome } from "./SignIn";
@@ -18,36 +18,40 @@ function useTheme(setting = "system") {
   }, [setting]);
 }
 
-/** Dropped files and links would otherwise open in place of the app. */
-function useNoDrops() {
+/**
+ * Dropped files and links would otherwise open in place of the app. And what is
+ * dragged away, such as a selection with a secret in it, would end up elsewhere.
+ */
+function useNoDrags() {
   useEffect(() => {
     const refuse = (e: Event) => e.preventDefault();
-    window.addEventListener("dragover", refuse);
-    window.addEventListener("drop", refuse);
-    return () => {
-      window.removeEventListener("dragover", refuse);
-      window.removeEventListener("drop", refuse);
-    };
+    const events = ["dragstart", "dragover", "drop"];
+    events.forEach((e) => window.addEventListener(e, refuse));
+    return () => events.forEach((e) => window.removeEventListener(e, refuse));
   }, []);
 }
 
 export default function App() {
   const [settings, setSettings] = useState<Settings>();
   const [session, setSession] = useState<State>();
-  const [connection, setConnection] = useState(0);
   const [asking, setAsking] = useState<string | null>(null); // what the browser is open for
+  const [askingCLI, setAskingCLI] = useState(false);
   const [trouble, setTrouble] = useState<Problem | null>(null);
-  const [copied, setCopied] = useState<Copied | null>(null);
-  const copies = useRef(0);
+  const { copy, ...clipboard } = useClipboard();
+  const newest = useRef(-1);
   useTheme(settings?.theme);
-  useNoDrops();
+  useNoDrags();
 
   const fail = useCallback((e: unknown) => setTrouble(problem(e)), []);
   const enter = useCallback((s: State) => {
-    setSession(s);
-    setConnection((n) => n + 1);
-    setAsking(null);
-    setTrouble(s.problem);
+    if (s.connection < newest.current) return; // it took longer than a later one
+    if (s.connection > newest.current) {
+      newest.current = s.connection;
+      setSession(s);
+      setTrouble(null); // Go has forgotten how to solve the old ones
+      clipboard.forget();
+    }
+    if (s.problem) setTrouble(s.problem);
   }, []);
 
   useEffect(() => {
@@ -58,27 +62,23 @@ export default function App() {
     return () => stop.abort();
   }, []);
 
-  const tenants = useLoad(session?.signedIn ? `${session.account} ${connection}` : "", service.Tenants);
+  const tenants = useLoad(session?.signedIn ? `${session.connection}` : "", service.Tenants);
 
   if (!settings || !session) return trouble ? <Trouble problem={trouble} /> : <Starting />;
 
   const app: AppState = {
     settings,
     session,
-    connection,
     tenants,
     signIn: (ask = "") => setAsking(ask),
-    takeCLI: () => void service.UseCLI().then(enter, fail),
-    enter,
-    copy: (vault, name, version, part = "") => {
-      const mine = ++copies.current;
-      const show = (c: Copied) => mine === copies.current && setCopied(c); // only the last one counts
-      show({ name });
-      service.Copy(vault, name, version, part).then(
-        (seconds) => show({ name, until: seconds ? Date.now() + seconds * 1000 : Infinity }),
-        (e) => show({ name, problem: problem(e) }),
-      );
+    takeCLI: () => {
+      if (askingCLI) return;
+      setAskingCLI(true);
+      void service.UseCLI().then(enter, fail).then(() => setAskingCLI(false));
     },
+    askingCLI,
+    enter,
+    copy,
     fail,
     save: (call) =>
       call.then(
@@ -98,7 +98,7 @@ export default function App() {
   return (
     <AppContext.Provider value={app}>
       {session.signedIn ? <Workspace key={`${session.tenant} ${session.account}`} notices={notices} /> : <Welcome notices={notices} />}
-      <ClipboardBar copied={copied} change={setCopied} />
+      <ClipboardBar {...clipboard} />
       {asking !== null && <SignIn ask={asking} close={() => setAsking(null)} />}
     </AppContext.Provider>
   );
