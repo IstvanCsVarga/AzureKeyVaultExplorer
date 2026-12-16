@@ -26,7 +26,11 @@ Nothing yet. Once the app is usable:
 
 1. Sign in with a real account, through the browser and through `az`.
 2. Work through a real vault (step 8). On macOS, also replace an exported file in the Documents folder.
-3. In the repository's settings for Actions, give workflows read-only rights and do not let them approve pull requests. Both are open now. The new workflows ask for what they need themselves.
+3. Change these settings of the repository on GitHub:
+   - Actions: give workflows read-only rights, and do not let them approve pull requests. Both are open now. The new workflows ask for what they need themselves.
+   - Releases: make them immutable. Then nobody can swap a file after it is published, not even with a stolen token. Drafts are not affected.
+   - Security: let people report vulnerabilities privately on GitHub, next to the address in `SECURITY.md`.
+   - About: the description, the topics (`dotnet`, `uno-platform`) and the link are still those of the old app. The link leads to the original app in the Microsoft Store, so whoever clicks it gets another program.
 4. Decide about Apple's developer program (99 US dollars a year). With it, macOS opens the app without a detour through the system settings, and keeps the sign-in over an update.
 
 Needs an explicit OK each time: pushing or opening a PR, creating the Homebrew tap, renaming the repository, tagging a release, submitting to winget.

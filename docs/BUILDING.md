@@ -66,3 +66,9 @@ This makes a `.dmg` on macOS, and a `.deb` and an `.rpm` on Linux, all in `bin`.
 `build/darwin/check.sh` and `build/linux/check.sh` start what was packaged and look at how it is protected. [build.yml](../.github/workflows/build.yml) shows how CI uses all of this.
 
 `build/icon.svg` is the icon. The ones for macOS and Windows were made from it by hand.
+
+## Release
+
+1. Push a tag with the version, such as `v2.0.0`. GitHub builds and tests everything, then makes a draft that only maintainers see.
+2. Try the files of the draft.
+3. Write in its notes what is new for people, and publish it.
