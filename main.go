@@ -94,6 +94,13 @@ func run(o app.Options, page fs.FS, board clipboard.Board) error {
 
 	// Wails would show windows made now in no particular order with the rest.
 	wails.Event.OnApplicationEvent(events.Common.ApplicationStarted, func(*application.ApplicationEvent) {
+		// Wails would only print that, where nobody sees it.
+		if runtime.GOOS == "windows" && wails.Env.Info().PlatformInfo["WebView2"] == "" {
+			wails.Dialog.Error().SetTitle("Strongroom cannot start").
+				SetMessage("It needs WebView2 from Microsoft, which is missing on this computer. Install Strongroom again to get it.").Show()
+			wails.Quit()
+			return
+		}
 		if err := application.InvokeSyncWithError(refuseNavigation); err != nil {
 			log.Fatal(err)
 		}
