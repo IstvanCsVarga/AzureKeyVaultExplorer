@@ -4,12 +4,8 @@ package main
 
 import (
 	"context"
-	"crypto/tls"
-	"net"
-	"net/http"
 	"os"
 	"path/filepath"
-	"time"
 
 	"github.com/IstvanCsVarga/strongroom/internal/app"
 	"github.com/IstvanCsVarga/strongroom/internal/auth"
@@ -35,14 +31,6 @@ func backend() (app.Options, error) {
 	if err != nil {
 		notice = err.Error()
 	}
-	client := egress.New(&http.Transport{
-		Proxy:                 http.ProxyFromEnvironment,
-		DialContext:           (&net.Dialer{Timeout: 10 * time.Second}).DialContext,
-		TLSClientConfig:       &tls.Config{MinVersion: tls.VersionTLS12},
-		TLSHandshakeTimeout:   10 * time.Second,
-		ResponseHeaderTimeout: time.Minute,
-		IdleConnTimeout:       90 * time.Second,
-		ForceAttemptHTTP2:     true,
-	})
+	client := egress.New(egress.Transport())
 	return app.Options{Auth: signIn{auth.NewBrowser(client)}, HTTP: client, Store: settings, Notice: notice}, nil
 }

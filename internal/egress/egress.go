@@ -4,13 +4,16 @@
 package egress
 
 import (
+	"context"
 	"crypto/tls"
 	"errors"
 	"fmt"
+	"net"
 	"net/http"
 	"net/url"
 	"regexp"
 	"strings"
+	"time"
 	"unicode"
 )
 
@@ -20,6 +23,28 @@ func New(base http.RoundTripper) *http.Client {
 		Transport: guard{base},
 		// Azure does not redirect, so a redirect is somebody else's doing.
 		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
+	}
+}
+
+// Transport reaches Azure, through a proxy where the user has to use one. The
+// proxy only learns which hosts are contacted, because the encrypted connection
+// goes through it to Azure.
+func Transport() *http.Transport {
+	return &http.Transport{
+		Proxy: func(r *http.Request) (*url.URL, error) { return system.pick(r) },
+		OnProxyConnectResponse: func(_ context.Context, proxy *url.URL, to *http.Request, resp *http.Response) error {
+			if resp.StatusCode == http.StatusOK {
+				return nil
+			}
+			host, _, _ := strings.Cut(to.Host, ":")
+			return &InterceptedError{host, fmt.Errorf("the proxy %s said %d %s", proxy.Host, resp.StatusCode, http.StatusText(resp.StatusCode))}
+		},
+		DialContext:           (&net.Dialer{Timeout: 10 * time.Second}).DialContext,
+		TLSClientConfig:       &tls.Config{MinVersion: tls.VersionTLS12},
+		TLSHandshakeTimeout:   10 * time.Second,
+		ResponseHeaderTimeout: time.Minute,
+		IdleConnTimeout:       90 * time.Second,
+		ForceAttemptHTTP2:     true,
 	}
 }
 
