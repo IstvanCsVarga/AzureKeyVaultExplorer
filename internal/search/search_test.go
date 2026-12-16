@@ -62,15 +62,17 @@ func TestMatch(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			match, err := Compile(tt.query, tt.opts)
+			var texts [][]string
+			for _, i := range sample {
+				texts = append(texts, i.texts())
+			}
+			found, err := Find(texts, tt.query, tt.opts)
 			if err != nil {
 				t.Fatal(err)
 			}
 			var got []string
-			for _, i := range sample {
-				if match(i.texts()...) {
-					got = append(got, i.name)
-				}
+			for _, n := range found {
+				got = append(got, sample[n].name)
 			}
 			if !slices.Equal(got, tt.want) {
 				t.Errorf("query %q: got %v, want %v", tt.query, got, tt.want)
@@ -82,7 +84,32 @@ func TestMatch(t *testing.T) {
 // The old app showed an empty list for a broken pattern, which looked like
 // "no results". Callers need to tell the two apart.
 func TestInvalidRegexIsAnError(t *testing.T) {
-	if _, err := Compile("[invalid(", Options{Regex: true}); err == nil {
-		t.Fatal("expected an error")
+	for query, want := range map[string]string{
+		"[invalid(": "missing closing ]: `[invalid(`",
+		"kafka)":    "unexpected ): `kafka)`",
+		"a**":       "invalid nested repetition operator: `**`",
+	} {
+		_, err := Find([][]string{{"kafka"}}, query, Options{Regex: true})
+		if err == nil || err.Error() != want {
+			t.Errorf("%s: got %v, want %s", query, err, want)
+		}
+	}
+}
+
+// Someone who types a name correctly wants that item, not everything that is
+// spelled like it.
+func TestTyposOnlyCountIfNothingElseMatches(t *testing.T) {
+	names := [][]string{{"payments-dev"}, {"payments-rev"}, {"payments-prod"}}
+	for query, want := range map[string][]int{
+		"dev":           {0},
+		"payments dev":  {0},
+		"payments":      {0, 1, 2},
+		"dex":           {0},
+		"zev":           {0, 1},
+		"paymnets prod": {2},
+	} {
+		if got, err := Find(names, query, Options{}); err != nil || !slices.Equal(got, want) {
+			t.Errorf("%q: got %v, %v; want %v", query, got, err, want)
+		}
 	}
 }

@@ -70,8 +70,9 @@ type SignInRequiredError struct {
 func (e *SignInRequiredError) Error() string { return "sign-in required: " + e.Err.Error() }
 func (e *SignInRequiredError) Unwrap() error { return e.Err }
 
-// open starts a session in tenant, or in the account's own tenant if empty.
-func open(ctx context.Context, method Method, source azcore.TokenCredential, tenant TenantID) (*Session, error) {
+// Open starts a session with tokens from source in tenant, or in the account's
+// own tenant if empty.
+func Open(ctx context.Context, method Method, source azcore.TokenCredential, tenant TenantID) (*Session, error) {
 	tk, err := credential{source, tenant}.GetToken(ctx, policy.TokenRequestOptions{Scopes: []string{armScope}})
 	if err != nil {
 		return nil, err
@@ -89,7 +90,7 @@ func open(ctx context.Context, method Method, source azcore.TokenCredential, ten
 // Switch opens another tenant with the same sign-in. The current session keeps
 // working.
 func (s *Session) Switch(ctx context.Context, tenant TenantID) (*Session, error) {
-	return open(ctx, s.Method, s.source, tenant)
+	return Open(ctx, s.Method, s.source, tenant)
 }
 
 // Credential authenticates SDK clients in this session's tenant.

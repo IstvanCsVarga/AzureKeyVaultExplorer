@@ -87,7 +87,7 @@ func TestOpenReadsTheAccountFromTheToken(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			tt.claims["tid"] = string(contoso)
-			s, err := open(t.Context(), MethodCLI, &fakeCredential{get: always(jwt(t, tt.claims))}, "")
+			s, err := Open(t.Context(), MethodCLI, &fakeCredential{get: always(jwt(t, tt.claims))}, "")
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -100,7 +100,7 @@ func TestOpenReadsTheAccountFromTheToken(t *testing.T) {
 
 func TestOpenRejectsUnreadableTokens(t *testing.T) {
 	for _, token := range []string{"", "opaque-token", "aaaa.bbbb.cccc", "aaaa.e30.cccc"} {
-		_, err := open(t.Context(), MethodCLI, &fakeCredential{get: always(token)}, "")
+		_, err := Open(t.Context(), MethodCLI, &fakeCredential{get: always(token)}, "")
 		if err == nil {
 			t.Errorf("token %q: expected an error", token)
 			continue
@@ -113,7 +113,7 @@ func TestOpenRejectsUnreadableTokens(t *testing.T) {
 
 func TestOpenRejectsATokenForAnotherTenant(t *testing.T) {
 	cred := &fakeCredential{get: always(jwt(t, map[string]any{"tid": string(fabrikam), "oid": "o"}))}
-	if _, err := open(t.Context(), MethodCLI, cred, contoso); err == nil {
+	if _, err := Open(t.Context(), MethodCLI, cred, contoso); err == nil {
 		t.Error("accepted a token for a different tenant")
 	}
 }
@@ -122,7 +122,7 @@ func TestSessionsStayInTheirTenant(t *testing.T) {
 	cred := &fakeCredential{get: func(o policy.TokenRequestOptions) (azcore.AccessToken, error) {
 		return always(jwt(t, map[string]any{"tid": o.TenantID, "oid": "oid-in-" + o.TenantID}))(o)
 	}}
-	first, err := open(t.Context(), MethodBrowser, cred, contoso)
+	first, err := Open(t.Context(), MethodBrowser, cred, contoso)
 	if err != nil {
 		t.Fatal(err)
 	}

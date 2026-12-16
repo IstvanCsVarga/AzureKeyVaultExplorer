@@ -1,0 +1,643 @@
+package app
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net/http"
+	"os"
+	"path/filepath"
+	"reflect"
+	"slices"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/Azure/azure-sdk-for-go/sdk/azcore"
+	"github.com/Azure/azure-sdk-for-go/sdk/azcore/policy"
+
+	"github.com/IstvanCsVarga/strongroom/internal/auth"
+	"github.com/IstvanCsVarga/strongroom/internal/azure"
+	"github.com/IstvanCsVarga/strongroom/internal/clipboard"
+	"github.com/IstvanCsVarga/strongroom/internal/egress"
+	"github.com/IstvanCsVarga/strongroom/internal/fakeazure"
+	"github.com/IstvanCsVarga/strongroom/internal/search"
+	"github.com/IstvanCsVarga/strongroom/internal/store"
+)
+
+const (
+	home  = auth.TenantID(fakeazure.Tenant)
+	other = auth.TenantID("22222222-2222-2222-2222-222222222222")
+)
+
+// login is a fake way to sign in. It notes what it was asked.
+type login struct {
+	mu    sync.Mutex
+	calls []string
+	// asked holds the requests SignIn got.
+	asked []policy.TokenRequestOptions
+
+	cli, resume, signIn, signOut error
+	account                      json.RawMessage
+	// needs lists the tenants that want the user to sign in to them.
+	needs map[string]bool
+}
+
+func (l *login) note(format string, args ...any) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.calls = append(l.calls, fmt.Sprintf(format, args...))
+}
+
+func (l *login) GetToken(ctx context.Context, o policy.TokenRequestOptions) (azcore.AccessToken, error) {
+	l.mu.Lock()
+	need := l.needs[o.TenantID]
+	l.mu.Unlock()
+	if need {
+		return azcore.AccessToken{}, &auth.SignInRequiredError{Request: o, Err: errors.New("Azure wants to check that it is still you")}
+	}
+	return fakeazure.Credential{}.GetToken(ctx, o)
+}
+
+func (l *login) FromCLI(ctx context.Context, tenant auth.TenantID) (*auth.Session, error) {
+	l.note("cli %s", tenant)
+	if l.cli != nil {
+		return nil, l.cli
+	}
+	return auth.Open(ctx, auth.MethodCLI, l, tenant)
+}
+
+func (l *login) Resume(ctx context.Context, account json.RawMessage, tenant auth.TenantID) (*auth.Session, error) {
+	l.note("resume %s %s", account, tenant)
+	if l.resume != nil {
+		return nil, l.resume
+	}
+	return auth.Open(ctx, auth.MethodBrowser, l, tenant)
+}
+
+func (l *login) SignIn(ctx context.Context, request policy.TokenRequestOptions, hint string) (*auth.Session, json.RawMessage, error) {
+	l.note("browser %s %s", request.TenantID, hint)
+	l.mu.Lock()
+	l.asked = append(l.asked, request)
+	delete(l.needs, request.TenantID)
+	l.mu.Unlock()
+	if l.signIn != nil {
+		return nil, nil, l.signIn
+	}
+	s, err := auth.Open(ctx, auth.MethodBrowser, l, auth.TenantID(request.TenantID))
+	return s, l.account, err
+}
+
+func (l *login) SignOut(context.Context) error { l.note("sign out"); return l.signOut }
+
+type board struct {
+	mu   sync.Mutex
+	text string
+	mark int64
+}
+
+func (b *board) Put(s string) (int64, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.text = s
+	b.mark++
+	return b.mark, nil
+}
+
+func (b *board) Clear(mark int64) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if mark == b.mark {
+		b.text = ""
+	}
+}
+
+type fixture struct {
+	*Service
+	login    *login
+	azure    *fakeazure.Azure
+	vaults   []*fakeazure.Vault
+	board    *board
+	settings string
+	opened   []string
+}
+
+// start makes an app that has saved these settings before.
+func start(t *testing.T, saved string) *fixture {
+	t.Helper()
+	yes := true
+	prod := &fakeazure.Vault{Name: "payments-prod", Subscription: "Production", SubscriptionID: "00000000-0000-0000-0000-00000000000a", ResourceGroup: "rg (shared)", Location: "westeurope", RBAC: &yes}
+	for i := range 30 {
+		prod.Secrets = append(prod.Secrets, &fakeazure.Object{Name: fmt.Sprintf("api-key-%02d", i), Versions: []*fakeazure.Version{
+			{ID: strings.Repeat("a", 32), Value: "old", Created: time.Unix(1, 0)},
+			{ID: strings.Repeat("b", 32), Value: fmt.Sprintf("value %02d", i), Created: time.Unix(2, 0), ContentType: "text/plain", Tags: map[string]string{"team": fmt.Sprintf("team%02d", i)}},
+		}})
+	}
+	prod.Keys = []*fakeazure.Object{{Name: "signing", Versions: []*fakeazure.Version{{ID: fakeazure.VersionID(), Key: fakeazure.NewKey()}}}}
+	prod.Certificates = []*fakeazure.Object{{Name: "web", Versions: []*fakeazure.Version{{ID: fakeazure.VersionID(), CER: fakeazure.NewCertificate("web", time.Unix(1, 0), time.Unix(2, 0))}}}}
+	dev := &fakeazure.Vault{Name: "payments-dev", Subscription: "Development", SubscriptionID: "00000000-0000-0000-0000-00000000000b", ResourceGroup: "rg", Location: "westeurope"}
+
+	f := &fixture{login: &login{account: json.RawMessage(`{"homeAccountId":"ada"}`), needs: map[string]bool{}}, vaults: []*fakeazure.Vault{prod, dev}, board: &board{}}
+	f.azure = fakeazure.New(f.vaults...)
+	f.azure.Tenants = []map[string]string{{"tenantId": string(home), "displayName": "Contoso"}, {"tenantId": string(other), "displayName": "Fabrikam"}}
+	f.settings = filepath.Join(t.TempDir(), "settings.json")
+	if saved != "" {
+		if err := os.WriteFile(f.settings, []byte(saved), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	st, err := store.Open(f.settings)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.Service = New(Options{
+		Auth: f.login, HTTP: egress.New(f.azure), Store: st, Clipboard: clipboard.New(f.board), Version: "2.0.0",
+		OpenURL: func(u string) error { f.opened = append(f.opened, u); return nil },
+	})
+	return f
+}
+
+// signedIn makes an app with a session from the Azure CLI.
+func signedIn(t *testing.T) *fixture {
+	t.Helper()
+	f := start(t, "")
+	if s := f.Start(t.Context()); !s.SignedIn {
+		t.Fatalf("not signed in: %+v", s)
+	}
+	return f
+}
+
+func (f *fixture) saved(t *testing.T) string {
+	t.Helper()
+	b, err := os.ReadFile(f.settings)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(b)
+}
+
+func reason(err error) azure.Reason {
+	var f failure
+	if errors.As(err, &f) {
+		return f.Reason
+	}
+	return azure.Reason(fmt.Sprintf("not for the window: %v", err))
+}
+
+func TestStart(t *testing.T) {
+	expired := &auth.SignInRequiredError{Request: policy.TokenRequestOptions{TenantID: string(other)}, Err: errors.New("expired")}
+	for _, tt := range []struct {
+		name, saved string
+		cli, resume error
+		calls       string
+		signedIn    bool
+		problem     azure.Reason
+	}{
+		{"first start", "", nil, nil, "cli ", true, ""},
+		{"first start without az", "", auth.ErrNoCLI, nil, "cli ", false, ""},
+		{"first start without az login", "", errors.New("run az login"), nil, "cli ", false, ""},
+		{"with az before", `{"signIn":"cli","tenantId":"` + string(other) + `"}`, nil, nil, "cli " + string(other), true, ""},
+		{"az logged out since", `{"signIn":"cli"}`, errors.New("run az login"), nil, "cli ", false, azure.Other},
+		{"az removed since", `{"signIn":"cli"}`, auth.ErrNoCLI, nil, "cli ", false, azure.NoCLI},
+		{"with the browser before", `{"signIn":"browser","account":{"a":1},"tenantId":"` + string(other) + `"}`, nil, nil, `resume {"a":1} ` + string(other), true, ""},
+		{"browser sign-in expired", `{"signIn":"browser","account":{"a":1}}`, nil, expired, `resume {"a":1} `, false, azure.SignIn},
+		{"signed out", `{"signIn":"none"}`, nil, nil, "", false, ""},
+		{"odd tenant in the settings", `{"signIn":"cli","tenantId":"--debug"}`, nil, nil, "cli ", true, ""},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			f := start(t, tt.saved)
+			f.login.cli, f.login.resume = tt.cli, tt.resume
+			s := f.Start(t.Context())
+			if got := strings.Join(f.login.calls, "; "); got != tt.calls {
+				t.Errorf("tried %q, want %q", got, tt.calls)
+			}
+			if s.SignedIn != tt.signedIn || (s.Account == fakeazure.User) != tt.signedIn {
+				t.Errorf("got %+v", s)
+			}
+			if got := s.Problem; (got == nil) != (tt.problem == "") || (got != nil && got.Reason != tt.problem) {
+				t.Errorf("problem %+v, want %q", got, tt.problem)
+			}
+		})
+	}
+}
+
+func TestSignIn(t *testing.T) {
+	f := start(t, `{"signIn":"none"}`)
+	f.Start(t.Context())
+	s, err := f.SignIn(t.Context())
+	if err != nil || !s.SignedIn || s.Method != auth.MethodBrowser || s.Tenant != home {
+		t.Fatalf("got %+v, %v", s, err)
+	}
+	if got := f.saved(t); !strings.Contains(got, `"signIn": "browser"`) || !strings.Contains(got, `"homeAccountId": "ada"`) || !strings.Contains(got, string(home)) {
+		t.Errorf("the next start cannot pick this up: %s", got)
+	}
+	tk, _ := fakeazure.Credential{}.GetToken(t.Context(), policy.TokenRequestOptions{})
+	if strings.Contains(f.saved(t), tk.Token) {
+		t.Error("a token was saved")
+	}
+}
+
+// Azure may ask for a new sign-in in the middle of work, for one vault or for
+// another tenant. The browser has to ask for exactly that, and the user has to
+// end up where they wanted to be.
+func TestSignInOnRequest(t *testing.T) {
+	t.Run("for a vault", func(t *testing.T) {
+		f := signedIn(t)
+		f.login.needs[string(home)] = true
+		if _, err := f.Items(t.Context(), "payments-prod", azure.Secret, ""); reason(err) != azure.SignIn {
+			t.Fatalf("got %v", err)
+		}
+		s, err := f.SignIn(t.Context())
+		if err != nil || s.Tenant != home {
+			t.Fatalf("got %+v, %v", s, err)
+		}
+		if got := f.login.asked[0]; len(got.Scopes) != 1 || got.Scopes[0] != "https://vault.azure.net/.default" || got.TenantID != string(home) {
+			t.Errorf("asked for %+v", got)
+		}
+		if _, err := f.Items(t.Context(), "payments-prod", azure.Secret, ""); err != nil {
+			t.Errorf("after signing in: %v", err)
+		}
+		if _, err := f.SignIn(t.Context()); err != nil || len(f.login.asked[1].Scopes) != 0 {
+			t.Errorf("an answered request was asked again: %+v, %v", f.login.asked[1], err)
+		}
+	})
+	t.Run("for another tenant", func(t *testing.T) {
+		f := signedIn(t)
+		f.login.needs[string(other)] = true
+		if _, err := f.SwitchTenant(t.Context(), string(other)); reason(err) != azure.SignIn {
+			t.Fatalf("got %v", err)
+		}
+		if s, err := f.SignIn(t.Context()); err != nil || s.Tenant != other {
+			t.Errorf("got %+v, %v; want to be in the other tenant", s, err)
+		}
+	})
+	t.Run("for a vault in another tenant", func(t *testing.T) {
+		f := signedIn(t)
+		f.login.needs[string(other)] = true
+		f.azure.Intercept = func(w http.ResponseWriter, r *http.Request) bool {
+			if r.Header.Get("Authorization") != "" {
+				return false
+			}
+			w.Header().Set("WWW-Authenticate", `Bearer authorization="https://login.microsoftonline.com/`+string(other)+`", resource="https://vault.azure.net"`)
+			w.WriteHeader(http.StatusUnauthorized)
+			return true
+		}
+		if _, err := f.Items(t.Context(), "payments-prod", azure.Secret, ""); reason(err) != azure.SignIn {
+			t.Fatalf("got %v", err)
+		}
+		if s, err := f.SignIn(t.Context()); err != nil || s.Tenant != home || f.login.asked[0].TenantID != string(other) {
+			t.Errorf("got %+v, %v after asking for %+v; want to stay in the first tenant", s, err, f.login.asked)
+		}
+	})
+	t.Run("but not forever", func(t *testing.T) {
+		f := signedIn(t)
+		f.login.needs[string(other)] = true
+		_, _ = f.SwitchTenant(t.Context(), string(other))
+		f.login.signIn = errors.New("you are not a member of this tenant")
+		if _, err := f.SignIn(t.Context()); reason(err) != azure.Other {
+			t.Fatalf("got %v", err)
+		}
+		f.login.signIn = nil
+		if s, err := f.SignIn(t.Context()); err != nil || s.Tenant != home {
+			t.Errorf("stuck on a tenant that does not let the user in: %+v, %v", s, err)
+		}
+	})
+}
+
+func TestUseCLI(t *testing.T) {
+	f := start(t, `{"signIn":"browser","account":{"a":1},"tenantId":"`+string(other)+`"}`)
+	f.login.resume = errors.New("expired")
+	f.Start(t.Context())
+	s, err := f.UseCLI(t.Context())
+	if err != nil || !s.SignedIn || s.Method != auth.MethodCLI || s.Tenant != home {
+		t.Fatalf("got %+v, %v", s, err)
+	}
+	if got := strings.Join(f.login.calls[1:], "; "); got != "cli ; sign out" {
+		t.Errorf("got %q; want the CLI's own tenant, and the browser's tokens deleted", got)
+	}
+	if strings.Contains(f.saved(t), `"a"`) {
+		t.Error("the browser account is still saved")
+	}
+
+	f = start(t, `{"signIn":"none"}`)
+	f.login.cli = auth.ErrNoCLI
+	if _, err := f.UseCLI(t.Context()); reason(err) != azure.NoCLI {
+		t.Errorf("got %v", err)
+	}
+}
+
+func TestSignOut(t *testing.T) {
+	f := start(t, `{"signIn":"browser","account":{"a":1},"tenantId":"`+string(other)+`","pins":["keep"],"theme":"dark"}`)
+	f.Start(t.Context())
+	if s := f.SignOut(t.Context()); s.SignedIn || s.Account != "" || s.Problem != nil {
+		t.Errorf("got %+v", s)
+	}
+	if !slices.Contains(f.login.calls, "sign out") {
+		t.Error("the tokens were not deleted")
+	}
+	if got := f.saved(t); strings.Contains(got, `"a"`) || strings.Contains(got, string(other)) || !strings.Contains(got, "keep") || !strings.Contains(got, "dark") {
+		t.Errorf("saved %s", got)
+	}
+	if _, err := f.Vaults(t.Context()); reason(err) != azure.SignIn {
+		t.Errorf("still has access: %v", err)
+	}
+	again := start(t, f.saved(t))
+	if s := again.Start(t.Context()); s.SignedIn || len(again.login.calls) != 0 {
+		t.Errorf("signed in again by itself: %+v, %v", s, again.login.calls)
+	}
+
+	f = signedIn(t)
+	f.login.signOut = errors.New("the keychain is locked")
+	if s := f.SignOut(t.Context()); s.SignedIn || s.Problem == nil || !strings.Contains(s.Problem.Message, "locked") {
+		t.Errorf("tokens may be left behind, but the user was told %+v", s)
+	}
+}
+
+func TestTenants(t *testing.T) {
+	f := signedIn(t)
+	tenants, err := f.Tenants(t.Context())
+	if err != nil || len(tenants) != 2 || tenants[0].Name != "Contoso" || tenants[1].ID != other {
+		t.Fatalf("got %+v, %v", tenants, err)
+	}
+	if s, err := f.SwitchTenant(t.Context(), string(other)); err != nil || s.Tenant != other {
+		t.Fatalf("got %+v, %v", s, err)
+	}
+	again := start(t, f.saved(t))
+	if s := again.Start(t.Context()); s.Tenant != other {
+		t.Errorf("the next start opened %+v", s)
+	}
+	for _, bad := range []string{"", "contoso.com", "--debug"} {
+		if _, err := f.SwitchTenant(t.Context(), bad); err == nil {
+			t.Errorf("accepted tenant %q", bad)
+		}
+	}
+}
+
+func items(t *testing.T, f *fixture, vault string, kind azure.Kind) []azure.Item {
+	t.Helper()
+	var all []azure.Item
+	for next := ""; ; {
+		page, err := f.Items(t.Context(), vault, kind, next)
+		if err != nil {
+			t.Fatal(err)
+		}
+		all = append(all, page.Items...)
+		if next = page.Next; next == "" {
+			return all
+		}
+	}
+}
+
+func TestVaultsAndItems(t *testing.T) {
+	f := signedIn(t)
+	vaults, err := f.Vaults(t.Context())
+	if err != nil || len(vaults) != 2 || vaults[0].Name != "payments-dev" {
+		t.Fatalf("got %+v, %v", vaults, err)
+	}
+	if got := items(t, f, "payments-prod", azure.Secret); len(got) != 30 {
+		t.Errorf("got %d secrets", len(got))
+	}
+	if got, err := f.Items(t.Context(), "payments-dev", azure.Secret, ""); err != nil || got.Items == nil || len(got.Items) != 0 || got.Next != "" {
+		t.Errorf("empty vault: %+v, %v", got, err)
+	}
+	versions, err := f.Versions(t.Context(), "payments-prod", azure.Secret, "api-key-00")
+	if err != nil || len(versions) != 2 || versions[0].Version[:1] != "b" {
+		t.Errorf("got %+v, %v", versions, err)
+	}
+}
+
+// Refreshing starts a new list while the old one may still be loading. Pages
+// of the two must not mix.
+func TestAReplacedListEnds(t *testing.T) {
+	f := signedIn(t)
+	old, err := f.Items(t.Context(), "payments-prod", azure.Secret, "")
+	if err != nil || old.Next == "" {
+		t.Fatalf("got %+v, %v", old, err)
+	}
+	fresh, err := f.Items(t.Context(), "payments-prod", azure.Secret, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if page, err := f.Items(t.Context(), "payments-prod", azure.Secret, old.Next); err == nil {
+		t.Errorf("the old list went on with %d items", len(page.Items))
+	}
+	if page, err := f.Items(t.Context(), "payments-prod", azure.Secret, fresh.Next); err != nil || len(page.Items) != 5 {
+		t.Errorf("the new list was disturbed: %+v, %v", page, err)
+	}
+	if _, err := f.Items(t.Context(), "payments-prod", azure.Secret, "nonsense"); err == nil {
+		t.Error("accepted a made-up position")
+	}
+}
+
+func TestFind(t *testing.T) {
+	f := signedIn(t)
+	if _, err := f.Vaults(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	for query, want := range map[string][]string{
+		"":             {"payments-dev", "payments-prod"},
+		"prod":         {"payments-prod"},
+		"development":  {"payments-dev"},
+		"shared":       {"payments-prod"},
+		"nothing like": {},
+	} {
+		if got := f.FindVaults(query); !slices.Equal(got, want) {
+			t.Errorf("vaults for %q: %v, want %v", query, got, want)
+		}
+	}
+
+	items(t, f, "payments-prod", azure.Secret)
+	items(t, f, "payments-prod", azure.Key)
+	for _, tt := range []struct {
+		query string
+		o     search.Options
+		want  []string
+	}{
+		{"key 07", search.Options{}, []string{"secret/api-key-07"}},
+		{"team07", search.Options{}, []string{"secret/api-key-07"}},
+		{"signing", search.Options{}, []string{"key/signing"}},
+		{"-0[12]$", search.Options{Regex: true}, []string{"secret/api-key-01", "secret/api-key-02"}},
+		{"SIGNING", search.Options{CaseSensitive: true}, []string{}},
+	} {
+		if got, err := f.FindItems("Payments-Prod", tt.query, tt.o); err != nil || !slices.Equal(got, tt.want) {
+			t.Errorf("%q: got %v, %v; want %v", tt.query, got, err, tt.want)
+		}
+	}
+	if _, err := f.FindItems("payments-prod", "(", search.Options{Regex: true}); err == nil || !strings.Contains(err.Error(), "missing closing )") {
+		t.Errorf("got %v", err)
+	}
+	if got, err := f.FindItems("never-opened", "x", search.Options{}); err != nil || len(got) != 0 {
+		t.Errorf("got %v, %v", got, err)
+	}
+}
+
+func TestCopyNeverShowsTheValue(t *testing.T) {
+	f := signedIn(t)
+	seconds, err := f.Copy(t.Context(), "payments-prod", "api-key-03", "")
+	if err != nil || seconds != 30 || f.board.text != "value 03" {
+		t.Errorf("got %d, %v; clipboard %q", seconds, err, f.board.text)
+	}
+	f.ClearClipboard()
+	if f.board.text != "" {
+		t.Error("the clipboard was not cleared")
+	}
+	if _, err := f.Copy(t.Context(), "payments-prod", "api-key-03", strings.Repeat("a", 32)); err != nil || f.board.text != "old" {
+		t.Errorf("%v; clipboard %q", err, f.board.text)
+	}
+	if _, err := f.Copy(t.Context(), "payments-prod", "gone", ""); reason(err) != azure.NotFound || f.board.text != "old" {
+		t.Errorf("%v; clipboard %q", err, f.board.text)
+	}
+	value, err := f.Reveal(t.Context(), "payments-prod", "api-key-04", "")
+	if err != nil || value != "value 04" || f.board.text != "old" {
+		t.Errorf("got %q, %v; clipboard %q", value, err, f.board.text)
+	}
+}
+
+func TestDetails(t *testing.T) {
+	f := signedIn(t)
+	if k, err := f.KeyDetails(t.Context(), "payments-prod", "signing", ""); err != nil || k.Type != "EC P-256" {
+		t.Errorf("got %+v, %v", k, err)
+	}
+	if c, err := f.CertificateDetails(t.Context(), "payments-prod", "web", ""); err != nil || c.Subject != "CN=web" {
+		t.Errorf("got %+v, %v", c, err)
+	}
+}
+
+func TestPortal(t *testing.T) {
+	f := signedIn(t)
+	if err := f.OpenPortal("payments-prod", "", ""); err == nil {
+		t.Error("opened a vault nobody has listed yet")
+	}
+	_, _ = f.Vaults(t.Context())
+	for _, tt := range [][3]string{{"payments-prod", "", ""}, {"payments-prod", "secret", "api-key-01"}, {"payments-prod", "certificate", "web"}} {
+		if err := f.OpenPortal(tt[0], azure.Kind(tt[1]), tt[2]); err != nil {
+			t.Error(err)
+		}
+	}
+	base := "https://portal.azure.com/#@" + string(home)
+	want := []string{
+		base + "/resource/subscriptions/00000000-0000-0000-0000-00000000000a/resourceGroups/rg%20%28shared%29/providers/Microsoft.KeyVault/vaults/payments-prod",
+		base + "/asset/Microsoft_Azure_KeyVault/Secret/https://payments-prod.vault.azure.net/secrets/api-key-01",
+		base + "/asset/Microsoft_Azure_KeyVault/Certificate/https://payments-prod.vault.azure.net/certificates/web",
+	}
+	if !slices.Equal(f.opened, want) {
+		t.Errorf("opened %q\nwant   %q", f.opened, want)
+	}
+	for _, tt := range [][3]string{{"evil.example/", "", ""}, {"payments-prod", "secret", "../x"}, {"payments-prod", "thing", "x"}, {"x y", "secret", "a"}} {
+		if err := f.OpenPortal(tt[0], azure.Kind(tt[1]), tt[2]); err == nil {
+			t.Errorf("opened %q for %v", f.opened[len(f.opened)-1], tt)
+		}
+	}
+}
+
+func TestSettings(t *testing.T) {
+	f := start(t, "")
+	if got := f.Settings(); got.Theme != "system" || got.ClipboardSeconds != 30 || got.Pins == nil || got.Version != "2.0.0" || got.Demo {
+		t.Errorf("got %+v", got)
+	}
+	if err := errors.Join(f.SetTheme("dark"), f.SetClipboardSeconds(0), f.SetPinned("payments-prod", true)); err != nil {
+		t.Fatal(err)
+	}
+	if got := f.Settings(); got.Theme != "dark" || got.ClipboardSeconds != 0 || !slices.Equal(got.Pins, []string{"payments-prod"}) {
+		t.Errorf("got %+v", got)
+	}
+	for what, err := range map[string]error{
+		"theme": f.SetTheme("purple"), "negative": f.SetClipboardSeconds(-1), "too long": f.SetClipboardSeconds(3601), "pin": f.SetPinned("evil.example/", true),
+	} {
+		if err == nil {
+			t.Errorf("accepted a bad %s", what)
+		}
+	}
+	if got := f.Settings(); got.Theme != "dark" || got.ClipboardSeconds != 0 || len(got.Pins) != 1 {
+		t.Errorf("a refused value was kept: %+v", got)
+	}
+	// Whatever a hand-edited file holds, the user can get rid of it.
+	f = start(t, `{"pins":["not a vault"]}`)
+	if err := f.SetPinned("not a vault", false); err != nil || len(f.Settings().Pins) != 0 {
+		t.Errorf("cannot unpin: %v, %v", err, f.Settings().Pins)
+	}
+}
+
+// Whatever goes wrong, the window gets a sorted error it can show and never
+// the SDK's dump of a response.
+func TestEveryErrorIsMadeForTheWindow(t *testing.T) {
+	f := signedIn(t)
+	f.azure.Intercept = func(w http.ResponseWriter, r *http.Request) bool {
+		w.WriteHeader(http.StatusForbidden)
+		_, _ = w.Write([]byte("internal details"))
+		return true
+	}
+	f.login.cli, f.login.signIn = errors.New("no"), errors.New("no")
+	v := reflect.ValueOf(f.Service)
+	checked := 0
+	for i := range v.NumMethod() {
+		m, name := v.Method(i), v.Type().Method(i).Name
+		if name == "SignOut" || m.Type().NumOut() == 0 || m.Type().Out(m.Type().NumOut()-1) != reflect.TypeFor[error]() {
+			continue
+		}
+		var in []reflect.Value
+		for j := range m.Type().NumIn() {
+			switch arg := m.Type().In(j); {
+			case arg == reflect.TypeFor[context.Context]():
+				in = append(in, reflect.ValueOf(t.Context()))
+			case arg == reflect.TypeFor[azure.Kind]():
+				in = append(in, reflect.ValueOf(azure.Secret))
+			case arg == reflect.TypeFor[search.Options]():
+				in = append(in, reflect.ValueOf(search.Options{Regex: true}))
+			case arg.Kind() == reflect.String && j == 1 && m.Type().In(0) == reflect.TypeFor[context.Context]() && name != "SwitchTenant":
+				in = append(in, reflect.ValueOf("payments-prod"))
+			case arg.Kind() == reflect.String:
+				in = append(in, reflect.ValueOf("("))
+			case arg.Kind() == reflect.Int:
+				in = append(in, reflect.ValueOf(-1))
+			case arg.Kind() == reflect.Bool:
+				in = append(in, reflect.ValueOf(true))
+			default:
+				in = append(in, reflect.Zero(arg))
+			}
+		}
+		out := m.Call(in)
+		err, _ := out[len(out)-1].Interface().(error)
+		var sorted failure
+		if !errors.As(err, &sorted) || sorted.Reason == "" || sorted.Message == "" || strings.Contains(err.Error(), "internal details") {
+			t.Errorf("%s gave the window %T: %v", name, err, err)
+		}
+		if text, jsonErr := json.Marshal(err); jsonErr != nil || !strings.Contains(string(text), `"reason":"`) {
+			t.Errorf("%s: the window cannot read %s, %v", name, text, jsonErr)
+		}
+		checked++
+	}
+	if checked < 15 {
+		t.Errorf("only %d methods checked", checked)
+	}
+}
+
+func TestManyCallsAtOnce(t *testing.T) {
+	f := signedIn(t)
+	var wg sync.WaitGroup
+	for i := range 40 {
+		wg.Go(func() {
+			switch i % 8 {
+			case 0:
+				_, _ = f.Vaults(t.Context())
+			case 1:
+				_, _ = f.Items(t.Context(), "payments-prod", azure.Secret, "")
+			case 2:
+				_, _ = f.FindItems("payments-prod", "key", search.Options{})
+			case 3:
+				_, _ = f.Copy(t.Context(), "payments-prod", "api-key-01", "")
+			case 4:
+				_, _ = f.SwitchTenant(t.Context(), string(other))
+			case 5:
+				_ = f.FindVaults("prod")
+			case 6:
+				_ = f.SetPinned("payments-prod", i%16 == 6)
+			case 7:
+				_ = f.Settings()
+			}
+		})
+	}
+	wg.Wait()
+}

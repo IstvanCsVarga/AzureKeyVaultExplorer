@@ -44,21 +44,39 @@ func TestUpdatePersists(t *testing.T) {
 
 func TestPinsIgnoreCaseAndDuplicates(t *testing.T) {
 	s, _ := Open(filepath.Join(t.TempDir(), "settings.json"))
-	id := "/subscriptions/S/resourceGroups/rg/providers/Microsoft.KeyVault/vaults/kv"
-	for range 2 {
-		if err := s.SetPinned(id, true); err != nil {
+	for _, name := range []string{"Payments", "payments"} {
+		if err := s.SetPinned(name, true); err != nil {
 			t.Fatal(err)
 		}
 	}
 	if n := len(s.Get().Pins); n != 1 {
 		t.Fatalf("got %d pins, want 1", n)
 	}
-	// Azure returns the same resource ID with different casing between APIs.
-	if err := s.SetPinned("/SUBSCRIPTIONS/s/resourcegroups/RG/providers/microsoft.keyvault/vaults/KV", false); err != nil {
+	if err := s.SetPinned("PAYMENTS", false); err != nil {
 		t.Fatal(err)
 	}
 	if n := len(s.Get().Pins); n != 0 {
 		t.Errorf("got %d pins after unpin, want 0", n)
+	}
+}
+
+// People edit this file by hand, and old versions may have written it.
+func TestOddValuesBecomeDefaults(t *testing.T) {
+	for _, content := range []string{
+		`{"theme":"purple","clipboardSeconds":-5,"pins":null,"signIn":"carrier pigeon"}`,
+		`{"clipboardSeconds":99999999999}`, `{}`, `null`,
+	} {
+		path := filepath.Join(t.TempDir(), "settings.json")
+		if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		s, err := Open(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := s.Get(); got.Theme != "system" || got.ClipboardSeconds != 30 || got.Pins == nil || got.SignIn != "" {
+			t.Errorf("%s gave %+v", content, got)
+		}
 	}
 }
 

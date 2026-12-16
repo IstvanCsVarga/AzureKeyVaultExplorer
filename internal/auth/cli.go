@@ -33,7 +33,7 @@ func FromCLI(ctx context.Context, tenant TenantID) (*Session, error) {
 	if err != nil {
 		return nil, err
 	}
-	return open(ctx, MethodCLI, &cliCredential{run: c.run}, tenant)
+	return Open(ctx, MethodCLI, &cliCredential{run: c.run}, tenant)
 }
 
 // cliCredential gets tokens from az. Starting az takes about a second, so it

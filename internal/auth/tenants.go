@@ -12,9 +12,9 @@ import (
 )
 
 type Tenant struct {
-	ID     TenantID
-	Name   string
-	Domain string
+	ID     TenantID `json:"id"`
+	Name   string   `json:"name"`
+	Domain string   `json:"domain"`
 }
 
 // Tenants lists every tenant the user can switch to, by name.

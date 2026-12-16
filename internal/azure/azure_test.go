@@ -7,6 +7,7 @@ import (
 	"encoding/pem"
 	"errors"
 	"fmt"
+	"iter"
 	"log/slog"
 	"net/http"
 	"slices"
@@ -59,10 +60,26 @@ func secret(name string, versions ...*fakeazure.Version) *fakeazure.Object {
 	return &fakeazure.Object{Name: name, Versions: versions}
 }
 
+// pages goes through a list until it ends, fails or the caller stops.
+func pages(ctx context.Context, c *Client, vault string, kind Kind) iter.Seq2[[]Item, error] {
+	return func(yield func([]Item, error) bool) {
+		l, err := c.List(vault, kind)
+		if err != nil {
+			yield(nil, err)
+			return
+		}
+		for l.More() {
+			if page, err := l.Next(ctx); !yield(page, err) || err != nil {
+				return
+			}
+		}
+	}
+}
+
 func all(t *testing.T, c *Client, vault string, kind Kind) []Item {
 	t.Helper()
 	var items []Item
-	for page, err := range c.Items(t.Context(), vault, kind) {
+	for page, err := range pages(t.Context(), c, vault, kind) {
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -144,7 +161,7 @@ func TestItemsArriveInPages(t *testing.T) {
 	client, _ := connect(az)
 	var sizes []int
 	seen := map[string]bool{}
-	for page, err := range client.Items(t.Context(), "big", Secret) {
+	for page, err := range pages(t.Context(), client, "big", Secret) {
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -158,7 +175,7 @@ func TestItemsArriveInPages(t *testing.T) {
 	}
 
 	before := len(az.Requests())
-	for range client.Items(t.Context(), "big", Secret) {
+	for range pages(t.Context(), client, "big", Secret) {
 		break
 	}
 	if n := len(az.Requests()) - before; n != 1 {
@@ -182,12 +199,39 @@ func TestAnErrorOnALaterPageIsReported(t *testing.T) {
 	client, _ := connect(az)
 	var got int
 	var failed error
-	for page, err := range client.Items(t.Context(), "big", Secret) {
+	for page, err := range pages(t.Context(), client, "big", Secret) {
 		got += len(page)
 		failed = err
 	}
 	if got != 25 || failed == nil {
 		t.Errorf("got %d items and error %v, want 25 and an error", got, failed)
+	}
+}
+
+// The SDK gives up on a list after its first error. Nobody may mistake the part
+// that arrived for all of it.
+func TestAFailedPageEndsTheList(t *testing.T) {
+	v := vault("big")
+	for i := range 30 {
+		v.Secrets = append(v.Secrets, secret(fmt.Sprintf("s%02d", i)))
+	}
+	client, _ := connect(fakeazure.New(v))
+	l, err := client.List("big", Secret)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if first, err := l.Next(t.Context()); err != nil || len(first) != 25 || !l.More() {
+		t.Fatalf("first page: %d items, %v", len(first), err)
+	}
+	v.Refuse = fakeazure.Firewall
+	for range 2 {
+		if _, err := l.Next(t.Context()); err == nil || l.More() {
+			t.Fatalf("error %v, more %v; want an error and the end", err, l.More())
+		}
+	}
+	v.Refuse = ""
+	if got := all(t, client, "big", Secret); len(got) != 30 {
+		t.Errorf("got %d items after starting over", len(got))
 	}
 }
 
@@ -291,7 +335,7 @@ func TestNamesAreChecked(t *testing.T) {
 		"", "a", "my.vault", "myvault.vault.azure.net", "evil.example/", "evil.example#", "evil.example?", "user@evil", "../x", "my vault", "my_vault",
 		"-vault", "vault-", "my--vault", "1vault", strings.Repeat("a", 25), "myvault\n", "ｍyvault",
 	} {
-		for _, err := range client.Items(t.Context(), name, Secret) {
+		for _, err := range pages(t.Context(), client, name, Secret) {
 			if err == nil {
 				t.Errorf("accepted vault name %q", name)
 			}
@@ -369,7 +413,7 @@ func TestManyAtOnce(t *testing.T) {
 	var wg sync.WaitGroup
 	for i := range 60 {
 		wg.Go(func() {
-			for page, err := range client.Items(t.Context(), fmt.Sprintf("vault%d", i%5), []Kind{Secret, Key, Certificate}[i%3]) {
+			for page, err := range pages(t.Context(), client, fmt.Sprintf("vault%d", i%5), []Kind{Secret, Key, Certificate}[i%3]) {
 				if err != nil || len(page) != 1 {
 					t.Errorf("got %v, %v", page, err)
 				}
@@ -422,7 +466,7 @@ func TestProblems(t *testing.T) {
 			}
 			client, _ := connect(az)
 			var failed error
-			for _, err := range client.Items(t.Context(), tt.vault, Secret) {
+			for _, err := range pages(t.Context(), client, tt.vault, Secret) {
 				failed = err
 			}
 			got := Explain(failed)
@@ -463,7 +507,7 @@ func TestCancelled(t *testing.T) {
 	if _, err := client.Vaults(ctx); !errors.Is(err, context.Canceled) {
 		t.Errorf("got %v", err)
 	}
-	for _, err := range client.Items(ctx, "myvault", Secret) {
+	for _, err := range pages(ctx, client, "myvault", Secret) {
 		if !errors.Is(err, context.Canceled) {
 			t.Errorf("got %v", err)
 		}

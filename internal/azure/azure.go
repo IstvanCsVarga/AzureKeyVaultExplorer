@@ -22,6 +22,8 @@ import (
 	"github.com/Azure/azure-sdk-for-go/sdk/security/keyvault/azcertificates"
 	"github.com/Azure/azure-sdk-for-go/sdk/security/keyvault/azkeys"
 	"github.com/Azure/azure-sdk-for-go/sdk/security/keyvault/azsecrets"
+
+	"github.com/IstvanCsVarga/strongroom/internal/auth"
 )
 
 // Client works with the vaults one user can reach in one tenant.
@@ -136,6 +138,12 @@ func vaultURL(name string) (string, error) {
 	return "https://" + lower + ".vault.azure.net", nil
 }
 
+// CheckVault reports whether name could be a vault.
+func CheckVault(name string) error {
+	_, err := vaultURL(name)
+	return err
+}
+
 func checkItem(name, version string) error {
 	if !itemName.MatchString(name) {
 		return fmt.Errorf("%q is not a name Key Vault allows", name)
@@ -144,6 +152,26 @@ func checkItem(name, version string) error {
 		return fmt.Errorf("%q is not a version ID", version)
 	}
 	return nil
+}
+
+// ItemURL is an item's address. Azure uses it as the item's ID.
+func ItemURL(vault string, kind Kind, name string) (string, error) {
+	base, err := vaultURL(vault)
+	if err != nil {
+		return "", err
+	}
+	if err := checkItem(name, ""); err != nil {
+		return "", err
+	}
+	if kind != Secret && kind != Key && kind != Certificate {
+		return "", fmt.Errorf("unknown kind %q", kind)
+	}
+	return base + "/" + string(kind) + "s/" + name, nil
+}
+
+// Tenants lists the tenants the user can switch to.
+func (c *Client) Tenants(ctx context.Context) ([]auth.Tenant, error) {
+	return auth.Tenants(ctx, c.cred, &arm.ClientOptions{ClientOptions: c.options})
 }
 
 func (c *Client) open(vault string) (*vaultClient, error) {

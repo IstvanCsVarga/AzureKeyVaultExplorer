@@ -82,7 +82,7 @@ func (b *Browser) SignIn(ctx context.Context, request policy.TokenRequestOptions
 	if err != nil {
 		return nil, nil, err
 	}
-	s, err := open(ctx, MethodBrowser, c, id)
+	s, err := Open(ctx, MethodBrowser, c, id)
 	if err != nil || !stored {
 		return s, nil, err
 	}
@@ -101,7 +101,7 @@ func (b *Browser) Resume(ctx context.Context, account json.RawMessage, tenant Te
 	if err != nil {
 		return nil, err
 	}
-	return open(ctx, MethodBrowser, c, tenant)
+	return Open(ctx, MethodBrowser, c, tenant)
 }
 
 // SignOut deletes the stored tokens of every browser sign-in and ends their

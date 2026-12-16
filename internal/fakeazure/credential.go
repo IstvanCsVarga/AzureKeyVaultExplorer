@@ -1,0 +1,27 @@
+package fakeazure
+
+import (
+	"cmp"
+	"context"
+	"encoding/base64"
+	"encoding/json"
+	"time"
+
+	"github.com/Azure/azure-sdk-for-go/sdk/azcore"
+	"github.com/Azure/azure-sdk-for-go/sdk/azcore/policy"
+)
+
+// User is the name of the fake's only user.
+const User = "ada@contoso.com"
+
+// Credential gives out tokens that only the fake accepts.
+type Credential struct{}
+
+func (Credential) GetToken(_ context.Context, o policy.TokenRequestOptions) (azcore.AccessToken, error) {
+	claims, err := json.Marshal(map[string]string{"tid": cmp.Or(o.TenantID, Tenant), "oid": ObjectID, "upn": User})
+	if err != nil {
+		return azcore.AccessToken{}, err
+	}
+	encode := base64.RawURLEncoding.EncodeToString
+	return azcore.AccessToken{Token: encode([]byte(`{"alg":"none"}`)) + "." + encode(claims) + ".fake", ExpiresOn: time.Now().Add(time.Hour)}, nil
+}

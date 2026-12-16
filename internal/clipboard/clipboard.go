@@ -2,60 +2,59 @@
 package clipboard
 
 import (
-	"errors"
 	"sync"
 	"time"
 )
 
-// Board is the system clipboard.
+// Board is the system clipboard. Nothing here ever reads it: the content may
+// not be ours, and macOS asks the user before it lets an app look.
 type Board interface {
-	SetText(string) bool
-	Text() (string, bool)
+	// Put replaces the clipboard's content with a secret, marked so that
+	// clipboard managers skip it. The mark identifies this copy.
+	Put(secret string) (mark int64, err error)
+	// Clear empties the clipboard, unless something was copied after mark.
+	Clear(mark int64)
 }
 
 type Clipboard struct {
 	board Board
 	mu    sync.Mutex
-	// pending is the copied value still waiting to be cleared.
-	pending string
-	timer   *time.Timer
-	copies  int // tells an old timer that a newer copy took over
+	timer *time.Timer // set while a secret waits to be cleared
+	mark  int64       // of the last copy
 }
 
 func New(b Board) *Clipboard { return &Clipboard{board: b} }
 
-// Copy puts text on the clipboard and clears it after the given time, unless
-// something else has been copied since. Zero means never clear.
-func (c *Clipboard) Copy(text string, clearAfter time.Duration) error {
+// Copy puts a secret on the clipboard and clears it after the given time,
+// unless something else has been copied since. Zero means never clear.
+func (c *Clipboard) Copy(secret string, clearAfter time.Duration) error {
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	mark, err := c.board.Put(secret)
+	if err != nil {
+		return err // an earlier secret is still there and keeps its timer
+	}
 	if c.timer != nil {
 		c.timer.Stop()
 	}
-	c.timer, c.pending = nil, ""
-	c.copies++
-	if !c.board.SetText(text) {
-		return errors.New("could not write to the clipboard")
-	}
+	c.timer, c.mark = nil, mark
 	if clearAfter > 0 {
-		c.pending = text
-		n := c.copies
-		c.timer = time.AfterFunc(clearAfter, func() { c.expire(n) })
+		c.timer = time.AfterFunc(clearAfter, func() { c.expire(mark) })
 	}
 	return nil
 }
 
-// Flush clears a pending secret right away. Call it on quit.
+// Flush clears a waiting secret right away. Call it on quit.
 func (c *Clipboard) Flush() {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.clear()
 }
 
-func (c *Clipboard) expire(n int) {
+func (c *Clipboard) expire(mark int64) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	if c.copies == n {
+	if c.mark == mark { // else a newer copy took over just now
 		c.clear()
 	}
 }
@@ -63,11 +62,7 @@ func (c *Clipboard) expire(n int) {
 func (c *Clipboard) clear() {
 	if c.timer != nil {
 		c.timer.Stop()
+		c.board.Clear(c.mark)
 	}
-	if c.pending != "" {
-		if now, ok := c.board.Text(); ok && now == c.pending {
-			c.board.SetText("")
-		}
-	}
-	c.timer, c.pending = nil, ""
+	c.timer = nil
 }

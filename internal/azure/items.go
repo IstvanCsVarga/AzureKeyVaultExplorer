@@ -10,7 +10,6 @@ import (
 	"encoding/pem"
 	"errors"
 	"fmt"
-	"iter"
 	"math/big"
 	"slices"
 	"strings"
@@ -46,24 +45,45 @@ type Item struct {
 	Managed     bool              `json:"managed"` // a certificate's secret or key
 }
 
-// Items yields everything of one kind in the vault, a page at a time. It stops
-// after an error.
-func (c *Client) Items(ctx context.Context, vault string, kind Kind) iter.Seq2[[]Item, error] {
+// List hands out a vault's items a page at a time. Key Vault returns only 25
+// per page, so the first ones are usable long before the last ones arrive.
+type List struct {
+	more func() bool
+	next func(context.Context) ([]Item, error)
+}
+
+func (l *List) More() bool { return l.more() }
+
+// Next gets the next page. An error ends the list: to try again, start over.
+func (l *List) Next(ctx context.Context) ([]Item, error) { return l.next(ctx) }
+
+func list[P any](pager *runtime.Pager[P], items func(P) []Item) *List {
+	return &List{more: pager.More, next: func(ctx context.Context) ([]Item, error) {
+		page, err := pager.NextPage(ctx)
+		if err != nil {
+			return nil, err
+		}
+		return items(page), nil
+	}}
+}
+
+// List lists everything of one kind in the vault.
+func (c *Client) List(vault string, kind Kind) (*List, error) {
 	v, err := c.open(vault)
 	if err != nil {
-		return fails(err)
+		return nil, err
 	}
 	switch kind {
 	case Secret:
-		return pages(ctx, v.secrets.NewListSecretPropertiesPager(nil), func(p azsecrets.ListSecretPropertiesResponse) []Item { return convert(p.Value, secretItem) })
+		return list(v.secrets.NewListSecretPropertiesPager(nil), func(p azsecrets.ListSecretPropertiesResponse) []Item { return convert(p.Value, secretItem) }), nil
 	case Key:
-		return pages(ctx, v.keys.NewListKeyPropertiesPager(nil), func(p azkeys.ListKeyPropertiesResponse) []Item { return convert(p.Value, keyItem) })
+		return list(v.keys.NewListKeyPropertiesPager(nil), func(p azkeys.ListKeyPropertiesResponse) []Item { return convert(p.Value, keyItem) }), nil
 	case Certificate:
-		return pages(ctx, v.certificates.NewListCertificatePropertiesPager(nil), func(p azcertificates.ListCertificatePropertiesResponse) []Item {
+		return list(v.certificates.NewListCertificatePropertiesPager(nil), func(p azcertificates.ListCertificatePropertiesResponse) []Item {
 			return convert(p.Value, certificateItem)
-		})
+		}), nil
 	}
-	return fails(fmt.Errorf("unknown kind %q", kind))
+	return nil, fmt.Errorf("unknown kind %q", kind)
 }
 
 // Versions lists every version of an item, newest first.
@@ -75,21 +95,22 @@ func (c *Client) Versions(ctx context.Context, vault string, kind Kind, name str
 	if err := checkItem(name, ""); err != nil {
 		return nil, err
 	}
-	var found iter.Seq2[[]Item, error]
+	var l *List
 	switch kind {
 	case Secret:
-		found = pages(ctx, v.secrets.NewListSecretPropertiesVersionsPager(name, nil), func(p azsecrets.ListSecretPropertiesVersionsResponse) []Item { return convert(p.Value, secretItem) })
+		l = list(v.secrets.NewListSecretPropertiesVersionsPager(name, nil), func(p azsecrets.ListSecretPropertiesVersionsResponse) []Item { return convert(p.Value, secretItem) })
 	case Key:
-		found = pages(ctx, v.keys.NewListKeyPropertiesVersionsPager(name, nil), func(p azkeys.ListKeyPropertiesVersionsResponse) []Item { return convert(p.Value, keyItem) })
+		l = list(v.keys.NewListKeyPropertiesVersionsPager(name, nil), func(p azkeys.ListKeyPropertiesVersionsResponse) []Item { return convert(p.Value, keyItem) })
 	case Certificate:
-		found = pages(ctx, v.certificates.NewListCertificatePropertiesVersionsPager(name, nil), func(p azcertificates.ListCertificatePropertiesVersionsResponse) []Item {
+		l = list(v.certificates.NewListCertificatePropertiesVersionsPager(name, nil), func(p azcertificates.ListCertificatePropertiesVersionsResponse) []Item {
 			return convert(p.Value, certificateItem)
 		})
 	default:
 		return nil, fmt.Errorf("unknown kind %q", kind)
 	}
 	versions := []Item{}
-	for page, err := range found {
+	for l.More() {
+		page, err := l.Next(ctx)
 		if err != nil {
 			return nil, err
 		}
@@ -97,25 +118,6 @@ func (c *Client) Versions(ctx context.Context, vault string, kind Kind, name str
 	}
 	slices.SortStableFunc(versions, func(a, b Item) int { return b.Created.Compare(a.Created) })
 	return versions, nil
-}
-
-func fails(err error) iter.Seq2[[]Item, error] {
-	return func(yield func([]Item, error) bool) { yield(nil, err) }
-}
-
-func pages[R any](ctx context.Context, pager *runtime.Pager[R], items func(R) []Item) iter.Seq2[[]Item, error] {
-	return func(yield func([]Item, error) bool) {
-		for pager.More() {
-			page, err := pager.NextPage(ctx)
-			if err != nil {
-				yield(nil, err)
-				return
-			}
-			if !yield(items(page), nil) {
-				return
-			}
-		}
-	}
 }
 
 func convert[P any](from []*P, item func(*P) Item) []Item {

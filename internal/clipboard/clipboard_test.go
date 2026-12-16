@@ -1,46 +1,61 @@
 package clipboard
 
 import (
+	"errors"
 	"sync"
 	"testing"
 	"testing/synctest"
 	"time"
 )
 
+// fakeBoard counts changes the way macOS and Windows do.
 type fakeBoard struct {
 	mu   sync.Mutex
 	text string
+	mark int64
 	fail bool
 }
 
-func (f *fakeBoard) SetText(s string) bool {
-	if f.fail {
-		return false
-	}
+func (f *fakeBoard) Put(secret string) (int64, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	f.text = s
-	return true
+	if f.fail {
+		return 0, errors.New("the clipboard is busy")
+	}
+	f.text = secret
+	f.mark++
+	return f.mark, nil
 }
 
-func (f *fakeBoard) Text() (string, bool) {
+func (f *fakeBoard) Clear(mark int64) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	return f.text, true
+	if f.mark == mark {
+		f.text = ""
+		f.mark++
+	}
+}
+
+func (f *fakeBoard) userCopies(text string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.text = text
+	f.mark++
 }
 
 func (f *fakeBoard) holds(t *testing.T, want, msg string) {
 	t.Helper()
-	if got, _ := f.Text(); got != want {
-		t.Errorf("%s: clipboard holds %q, want %q", msg, got, want)
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.text != want {
+		t.Errorf("%s: clipboard holds %q, want %q", msg, f.text, want)
 	}
 }
 
 func TestClearsAfterTimeout(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		b := &fakeBoard{}
-		c := New(b)
-		if err := c.Copy("s3cret", 30*time.Second); err != nil {
+		if err := New(b).Copy("s3cret", 30*time.Second); err != nil {
 			t.Fatal(err)
 		}
 		time.Sleep(29 * time.Second)
@@ -56,7 +71,7 @@ func TestLeavesOtherContentAlone(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		b := &fakeBoard{}
 		_ = New(b).Copy("s3cret", time.Second)
-		b.SetText("something the user copied later")
+		b.userCopies("something the user copied later")
 		time.Sleep(2 * time.Second)
 		synctest.Wait()
 		b.holds(t, "something the user copied later", "wiped the user's own clipboard")
@@ -79,12 +94,31 @@ func TestSecondCopyRestartsTheTimer(t *testing.T) {
 	})
 }
 
+// The first secret is still on the clipboard then, so it still has to go.
+func TestFailedCopyKeepsTheEarlierTimer(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		b := &fakeBoard{}
+		c := New(b)
+		_ = c.Copy("first", 10*time.Second)
+		b.fail = true
+		if err := c.Copy("second", 10*time.Second); err == nil {
+			t.Error("a failed copy was reported as a success")
+		}
+		time.Sleep(11 * time.Second)
+		synctest.Wait()
+		b.holds(t, "", "the first secret was never cleared")
+	})
+}
+
 func TestZeroMeansNeverClear(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		b := &fakeBoard{}
-		_ = New(b).Copy("keep", 0)
+		c := New(b)
+		_ = c.Copy("cleared soon", time.Minute)
+		_ = c.Copy("keep", 0)
 		time.Sleep(time.Hour)
 		synctest.Wait()
+		c.Flush()
 		b.holds(t, "keep", "cleared although clearing is off")
 	})
 }
@@ -96,14 +130,8 @@ func TestFlushClearsPendingSecretOnQuit(t *testing.T) {
 		_ = c.Copy("s3cret", time.Minute)
 		c.Flush()
 		b.holds(t, "", "secret left behind on quit")
-		b.SetText("user text")
+		b.userCopies("user text")
 		c.Flush()
 		b.holds(t, "user text", "flush wiped unrelated text")
 	})
-}
-
-func TestCopyReportsFailure(t *testing.T) {
-	if err := New(&fakeBoard{fail: true}).Copy("x", 0); err == nil {
-		t.Error("expected an error")
-	}
 }

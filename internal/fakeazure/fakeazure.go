@@ -47,8 +47,12 @@ type Azure struct {
 	arm      *http.ServeMux
 	data     *http.ServeMux
 
+	// Tenants are the ones the user can switch to.
+	Tenants []map[string]string
 	// GraphPage is how many rows a Resource Graph answer holds.
 	GraphPage int
+	// Delay is how long every answer takes.
+	Delay time.Duration
 	// Intercept, if set, may answer a request itself by returning true.
 	Intercept func(w http.ResponseWriter, r *http.Request) bool
 }
@@ -90,6 +94,9 @@ type Version struct {
 func New(vaults ...*Vault) *Azure {
 	a := &Azure{vaults: vaults, GraphPage: 1000, arm: http.NewServeMux(), data: http.NewServeMux()}
 	a.arm.HandleFunc("POST /providers/Microsoft.ResourceGraph/resources", a.graph)
+	a.arm.HandleFunc("GET /tenants", func(w http.ResponseWriter, _ *http.Request) {
+		reply(w, http.StatusOK, map[string]any{"value": a.Tenants})
+	})
 	for _, kind := range []string{"secrets", "keys", "certificates"} {
 		a.data.HandleFunc("GET /"+kind, a.list(kind))
 		a.data.HandleFunc("GET /"+kind+"/{name}/versions", a.versions(kind))
@@ -119,6 +126,11 @@ func (a *Azure) RoundTrip(r *http.Request) (*http.Response, error) {
 	}
 	if r.Body != nil {
 		defer r.Body.Close()
+	}
+	select {
+	case <-time.After(a.Delay):
+	case <-r.Context().Done():
+		return nil, r.Context().Err()
 	}
 	a.mu.Lock()
 	defer a.mu.Unlock()

@@ -13,14 +13,25 @@ import (
 )
 
 type Settings struct {
+	// SignIn is how to sign in at the next start: cli, browser, SignedOut to
+	// not try, or empty if the user never has.
+	SignIn           string `json:"signIn"`
 	TenantID         string `json:"tenantId"`
-	Theme            string `json:"theme"` // system, light or dark
-	ClipboardSeconds int    `json:"clipboardSeconds"`
-	// Pins are vault resource IDs.
+	Theme            string `json:"theme"`            // one of Themes
+	ClipboardSeconds int    `json:"clipboardSeconds"` // 0 means never clear it
+	// Pins are vault names. Azure makes sure a name exists only once.
 	Pins []string `json:"pins"`
 	// Account identifies the browser sign-in to resume. It contains no tokens.
 	Account json.RawMessage `json:"account,omitempty"`
 }
+
+const SignedOut = "none"
+
+// MaxClipboardSeconds is the longest a secret can be set to stay, other than
+// forever.
+const MaxClipboardSeconds = 3600
+
+var Themes = []string{"system", "light", "dark"}
 
 type Store struct {
 	path string
@@ -43,7 +54,26 @@ func Open(path string) (*Store, error) {
 		st.s = defaults()
 		return st, os.Rename(path, path+".bad")
 	}
+	st.s = repair(st.s)
 	return st, nil
+}
+
+// repair replaces values that mean nothing with defaults.
+func repair(s Settings) Settings {
+	d := defaults()
+	if !slices.Contains(Themes, s.Theme) {
+		s.Theme = d.Theme
+	}
+	if s.ClipboardSeconds < 0 || s.ClipboardSeconds > MaxClipboardSeconds {
+		s.ClipboardSeconds = d.ClipboardSeconds
+	}
+	if !slices.Contains([]string{"cli", "browser", SignedOut}, s.SignIn) {
+		s.SignIn = d.SignIn
+	}
+	if s.Pins == nil {
+		s.Pins = d.Pins
+	}
+	return s
 }
 
 func defaults() Settings {
@@ -81,12 +111,12 @@ func (st *Store) Update(change func(*Settings)) error {
 	return nil
 }
 
-// SetPinned adds or removes a vault. Resource IDs are case-insensitive.
-func (st *Store) SetPinned(vaultID string, pinned bool) error {
+// SetPinned adds or removes a vault.
+func (st *Store) SetPinned(vault string, pinned bool) error {
 	return st.Update(func(s *Settings) {
-		s.Pins = slices.DeleteFunc(s.Pins, func(p string) bool { return strings.EqualFold(p, vaultID) })
+		s.Pins = slices.DeleteFunc(s.Pins, func(p string) bool { return strings.EqualFold(p, vault) })
 		if pinned {
-			s.Pins = append(s.Pins, vaultID)
+			s.Pins = append(s.Pins, vault)
 		}
 	})
 }
