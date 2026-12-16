@@ -26,5 +26,6 @@ Nothing yet. Once the app is usable:
 
 1. Sign in with a real account, through the browser and through `az`.
 2. Work through a real vault (step 8). On macOS, also replace an exported file in the Documents folder.
+3. In the repository's settings for Actions, give workflows read-only rights and do not let them approve pull requests. Both are open now. The new workflows ask for what they need themselves.
 
 Needs an explicit OK each time: pushing or opening a PR, creating the Homebrew tap, renaming the repository, tagging a release, submitting to winget.

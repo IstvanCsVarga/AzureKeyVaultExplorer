@@ -36,8 +36,8 @@ func TestMain(m *testing.M) {
 // desktop has only one clipboard.
 func needClipboard(t *testing.T) {
 	t.Helper()
-	if os.Getenv("CI") == "" {
-		t.Skip("set CI=1 if nobody needs the clipboard")
+	if os.Getenv("CI") == "" || os.Getenv("DISPLAY")+os.Getenv("WAYLAND_DISPLAY") == "" {
+		t.Skip("set CI=1 in a desktop whose clipboard nobody needs")
 	}
 }
 
@@ -242,6 +242,9 @@ func TestAnAppThatNeverReads(t *testing.T) {
 
 // On GNOME only Xwayland would be gone, and Strongroom has to live on.
 func TestTheXServerGoesAway(t *testing.T) {
+	if _, err := exec.LookPath("xclip"); err != nil {
+		t.Skip(err)
+	}
 	t.Setenv("WAYLAND_DISPLAY", "")
 	t.Setenv("SWAYSOCK", "")
 	t.Setenv("DISPLAY", ":98")

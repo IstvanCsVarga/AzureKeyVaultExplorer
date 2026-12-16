@@ -75,9 +75,9 @@ func (d *desktop) set(t *testing.T, look uint32) {
 // Older versions of GTK do not ask the desktop whether it is dark. Newer ones do,
 // also if the user has chosen something else for this app.
 func TestTheWindowFollowsTheDesktop(t *testing.T) {
-	skip := t.Skipf
+	skip, flags := t.Skipf, dbus.NameFlagDoNotQueue
 	if os.Getenv("CI") != "" {
-		skip = t.Fatalf
+		skip, flags = t.Fatalf, flags|dbus.NameFlagReplaceExisting
 	}
 	bus, err := dbus.ConnectSessionBus()
 	if err != nil {
@@ -89,7 +89,7 @@ func TestTheWindowFollowsTheDesktop(t *testing.T) {
 	if err := bus.Export(d, "/org/freedesktop/portal/desktop", "org.freedesktop.portal.Settings"); err != nil {
 		t.Fatal(err)
 	}
-	if got, err := bus.RequestName("org.freedesktop.portal.Desktop", dbus.NameFlagDoNotQueue); err != nil || got != dbus.RequestNameReplyPrimaryOwner {
+	if got, err := bus.RequestName("org.freedesktop.portal.Desktop", flags); err != nil || got != dbus.RequestNameReplyPrimaryOwner {
 		skip("this desktop has a service of its own: %v, %v", got, err)
 	}
 	said, quit := watch(t, "theme", "", func(name string) {

@@ -80,6 +80,7 @@ The window is a web view. Treat it as the least trusted part of the app: it rend
 | L3 | Files go to a place that the user picks in a dialog of the system, readable only by them. Nothing is written into a file that is there already, because others may have it open. A private key is only saved with a random password. The window never gets that: it goes to the clipboard like a secret, and is forgotten when the user signs out | D | done: `TestExportPrivateCertificate`, `TestExportsReplaceFiles`, `TestExportsThatDoNotHappen`, `TestPrivateCertificateOpensElsewhere`, `TestChangesInTheWindow`. Windows and shared folders: see the known limits |
 | L3a | The web view writes no secret to the disk, neither one that was shown nor one that was typed | D | macOS and Linux done: `TestTheAppInItsWindow` and `TestChangesInTheWindow` search its files. Windows: the same tests in CI |
 | L3b | The app's memory does not end up on the disk when it crashes | D | Linux done: `TestCrashesLeaveNoMemoryBehind`. For Windows see the known limits |
+| L3c | Removing the app on Windows removes its tokens, settings and the files of the web view | D | partial: `TestInstaller` passes in Wine. Windows in CI. Packages for macOS and Linux cannot do that, so the README says what to delete |
 | L4 | The settings file holds no secrets and is readable only by the user | D | done: `TestUpdatePersists`, `TestSavingLeavesOneFile` |
 | L5 | Error messages and logs carry no tokens or secret values | D | done: secrets print as "(secret)" and cannot become JSON by accident (`TestValuesDoNotPrint`, `TestErrorsDoNotQuoteTheSecret`, `TestWriteErrorsDoNotQuoteTheSecret`); neither `az` output nor answers of the login server are quoted (`TestCLIOutputIsNeverRepeated`, `TestBrowserSignInFails`); the window only gets sorted errors (`TestEveryErrorIsMadeForTheWindow`). The log has the messages of calls that failed, with the vault's name and the user's ID in Azure. `TestChangesInTheWindow` finds neither a secret that was typed nor a file's password in it |
 | L6 | No telemetry. The app talks to `login.microsoftonline.com`, `management.azure.com` and `*.vault.azure.net`, and nothing else | C | partial: `internal/egress` refuses every other address and follows no redirects (`TestAllowed`, `TestRedirectsAreNotFollowed`), and `backend.go` gives that client to everything. To be watched with a real account in step 8 |
@@ -90,11 +91,12 @@ The window is a web view. Treat it as the least trusted part of the app: it rend
 |---|---|---|---|
 | R0 | The macOS app uses the hardened runtime, so other programs of the user cannot load their code into it. The packages for Linux use the system's WebKit, which gets its security fixes from there, and its sandbox | malware, A | done: tried by hand, with and without |
 | R1 | Wails can serve the app over HTTP for testing. That build compiles only with demo data, so it can never expose a real vault | B | done: `TestServerModeNeedsTheDemo` |
-| R2 | Go and npm dependencies are locked with checksums. npm versions must be a week old and may not run install scripts | E | partial: `frontend/.npmrc`, `go.sum`. npm only checks the age when someone changes a version, not when it installs from the lock file, so CI has to |
-| R3 | GitHub Actions are pinned to commits and get read-only tokens unless a job needs more | E | planned |
+| R2 | Go and npm dependencies are locked with checksums. npm versions must be a week old, come from npm's registry and may not run install scripts | E | done: `go.sum`, `frontend/.npmrc`, and `.github/npm-lock.mjs`, which CI runs and which noticed every lock file that was doctored as a test |
+| R3 | GitHub Actions are pinned to commits and get read-only tokens unless a job needs more. No build trusts a cache | E | done: zizmor, which looks for holes in workflows, finds none |
 | R3a | Builds require a Go version without known vulnerabilities | E | done: `go.mod`, checked with govulncheck |
-| R4 | Every pull request runs vulnerability scans for Go and npm, and CodeQL | E | planned |
-| R5 | Releases ship with checksums and signed build provenance | F | planned |
+| R4 | Every pull request runs vulnerability scans for Go and npm, and CodeQL. So does every Monday, because new findings come without a commit | E | partial: `build.yml` and `codeql.yml` are written, and the scans pass here. They have not run on GitHub yet |
+| R5 | Releases ship with checksums and signed build provenance. A release starts as a draft, which somebody has to try and publish | F | partial: `release.yml` is written and has not run yet |
+| R6 | The installer for Windows needs no administrator. If WebView2 is missing, it runs Microsoft's installer for it, whose signature CI checks | E, F | partial: `TestInstaller` passes in Wine. Windows in CI |
 
 ## Known limits
 

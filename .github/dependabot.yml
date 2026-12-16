@@ -1,0 +1,19 @@
+# One pull request a month for each kind, and nothing that is younger than a
+# week: hijacked releases are usually found within days.
+version: 2
+updates:
+  - package-ecosystem: github-actions
+    directories: [/, /.github/setup]
+    schedule: { interval: monthly }
+    cooldown: { default-days: 7 }
+    groups: { actions: { patterns: ['*'] } }
+  - package-ecosystem: gomod
+    directory: /
+    schedule: { interval: monthly }
+    cooldown: { default-days: 7 }
+    groups: { go: { patterns: ['*'] } }
+  - package-ecosystem: npm
+    directory: /frontend
+    schedule: { interval: monthly }
+    cooldown: { default-days: 7 }
+    groups: { npm: { patterns: ['*'] } }
