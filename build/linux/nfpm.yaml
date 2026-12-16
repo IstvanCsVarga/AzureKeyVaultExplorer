@@ -13,6 +13,9 @@ description: |
   certificates.
 homepage: https://github.com/IstvanCsVarga/AzureKeyVaultExplorer
 license: MIT
+umask: 0o022
+rpm:
+  buildhost: localhost # not the name of this computer
 contents:
   - src: bin/strongroom
     dst: /usr/bin/strongroom
@@ -24,6 +27,9 @@ contents:
     dst: /usr/share/doc/strongroom/copyright
   - src: bin/THIRD-PARTY-NOTICES.txt
     dst: /usr/share/doc/strongroom/THIRD-PARTY-NOTICES.txt
+  - dst: /usr/share/doc/strongroom # so that it goes away with the package
+    type: dir
+    packager: rpm
   - src: build/linux/apparmor
     dst: /etc/apparmor.d/strongroom
     type: config
