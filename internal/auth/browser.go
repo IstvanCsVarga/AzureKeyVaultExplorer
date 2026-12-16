@@ -53,6 +53,7 @@ func newBrowserWith(store string, client *http.Client) *Browser {
 // It also returns the account to give to Resume after a restart. The account
 // holds no tokens, and is nil if this system has nowhere safe to keep them.
 func (b *Browser) SignIn(ctx context.Context, request policy.TokenRequestOptions, hint string) (*Session, json.RawMessage, error) {
+	b.discardForeign()
 	c, stored, err := b.credential(azidentity.AuthenticationRecord{}, hint)
 	if err != nil {
 		return nil, nil, err
@@ -112,8 +113,12 @@ func (b *Browser) SignIn(ctx context.Context, request policy.TokenRequestOptions
 // opens the browser.
 func (b *Browser) Resume(ctx context.Context, account json.RawMessage, tenant TenantID) (*Session, error) {
 	var record azidentity.AuthenticationRecord
+	request := policy.TokenRequestOptions{TenantID: string(tenant)}
 	if err := json.Unmarshal(account, &record); err != nil || record.HomeAccountID == "" {
-		return nil, &SignInRequiredError{policy.TokenRequestOptions{TenantID: string(tenant)}, errors.New("no saved sign-in")}
+		return nil, &SignInRequiredError{request, errors.New("no saved sign-in")}
+	}
+	if b.discardForeign() {
+		return nil, &SignInRequiredError{request, errors.New("your sign-in was saved by another version of Strongroom, and macOS only hands it over for your password")}
 	}
 	c, _, err := b.credential(record, "")
 	if err != nil {
@@ -138,20 +143,26 @@ func (b *Browser) SignOut(context.Context) error {
 }
 
 // discard deletes stored tokens that cannot be read, such as a file that was cut
-// short when the disk was full, or what another version has stored. Microsoft's
-// library would fail at it in every sign-in, and delete nothing.
+// short when the disk was full. Microsoft's library would fail at it in every
+// sign-in, and delete nothing.
 func (b *Browser) discard() {
 	b.storing.Lock()
 	defer b.storing.Unlock()
 	_ = deleteTokens(b.store)
 }
 
-// credential reports whether the tokens it gets will be stored.
-func (b *Browser) credential(record azidentity.AuthenticationRecord, hint string) (*browserCredential, bool, error) {
-	updated := areForeign(b.store)
-	if updated {
+// discardForeign does that with what another version of the app has stored, and
+// reports whether there was something.
+func (b *Browser) discardForeign() bool {
+	foreign := areForeign(b.store)
+	if foreign {
 		b.discard()
 	}
+	return foreign
+}
+
+// credential reports whether the tokens it gets will be stored.
+func (b *Browser) credential(record azidentity.AuthenticationRecord, hint string) (*browserCredential, bool, error) {
 	store, storeErr := cache.New(&cache.Options{Name: b.store})
 	azure, err := azidentity.NewInteractiveBrowserCredential(&azidentity.InteractiveBrowserCredentialOptions{
 		// Naming the cloud keeps AZURE_AUTHORITY_HOST from choosing the login page.
@@ -171,14 +182,13 @@ func (b *Browser) credential(record azidentity.AuthenticationRecord, hint string
 	}
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	return &browserCredential{azure, b, b.signedIn, updated}, storeErr == nil, nil
+	return &browserCredential{azure, b, b.signedIn}, storeErr == nil, nil
 }
 
 type browserCredential struct {
 	azure    *azidentity.InteractiveBrowserCredential
 	browser  *Browser
 	signedIn context.Context
-	updated  bool // what was stored was for another version of the app
 }
 
 func (c *browserCredential) GetToken(ctx context.Context, o policy.TokenRequestOptions) (azcore.AccessToken, error) {
@@ -226,9 +236,6 @@ func (c *browserCredential) use(ctx context.Context, request policy.TokenRequest
 		return fmt.Errorf("the sign-in could not be saved on this computer: %w", readable(err))
 	case silent: // Azure was not even asked
 		c.browser.discard()
-		if c.updated {
-			return &SignInRequiredError{request, errors.New("your sign-in was saved by another version of Strongroom, and macOS only hands it over for your password")}
-		}
 		return &SignInRequiredError{request, errors.New("there is no saved sign-in")}
 	case strings.Contains(err.Error(), "could not open the browser"):
 		return errors.New("could not open the browser")

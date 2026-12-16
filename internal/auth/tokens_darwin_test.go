@@ -7,7 +7,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/Azure/azure-sdk-for-go/sdk/azidentity"
 	"github.com/AzureAD/microsoft-authentication-extensions-for-go/cache/accessor"
 )
 
@@ -38,17 +37,26 @@ func storedByAnother(t *testing.T, name string) {
 // certificate from Apple. It would ask the user for a password before it hands
 // over what another version has stored, right after an update.
 func TestTokensOfAnotherVersion(t *testing.T) {
-	b := newBrowser(t, &entra{t: t})
+	e := &entra{t: t}
+	b := newBrowser(t, e)
 	pages := userSignsIn(t, approves)
 	_, account := signIn(t, b)
-	storedByAnother(t, b.store+".cae")
 
 	start := time.Now()
-	b = restart(b)
-	var need *SignInRequiredError
-	if _, err := b.Resume(t.Context(), account, contoso); !errors.As(err, &need) || !strings.Contains(err.Error(), "another version of Strongroom") {
-		t.Errorf("got %v", err)
+	e.set(func() { e.offline = errors.New("no such host") }) // which says nothing about the sign-in
+	for _, name := range []string{b.store, b.store + ".cae"} {
+		storedByAnother(t, name)
+		b = restart(b)
+		var need *SignInRequiredError
+		if _, err := b.Resume(t.Context(), account, contoso); !errors.As(err, &need) || !strings.Contains(err.Error(), "another version of Strongroom") {
+			t.Errorf("%s: got %v", name, err)
+		}
+		if areForeign(b.store) {
+			t.Errorf("%s: still there when Microsoft's library starts to read", name)
+		}
 	}
+	e.set(func() { e.offline = nil })
+	storedByAnother(t, b.store)
 	_, account = signIn(t, b)
 	if _, err := restart(b).Resume(t.Context(), account, contoso); err != nil {
 		t.Error(err)
@@ -58,18 +66,5 @@ func TestTokensOfAnotherVersion(t *testing.T) {
 	}
 	if d := time.Since(start); d > 10*time.Second {
 		t.Errorf("took %v, so macOS has asked the user", d)
-	}
-
-	for _, name := range []string{b.store, b.store + ".cae"} {
-		storedByAnother(t, name)
-		if !areForeign(b.store) {
-			t.Errorf("%s: not noticed", name)
-		}
-		if _, _, err := b.credential(azidentity.AuthenticationRecord{}, ""); err != nil {
-			t.Error(err)
-		}
-		if areForeign(b.store) {
-			t.Errorf("%s: still there when Microsoft's library starts to read", name)
-		}
 	}
 }
