@@ -49,11 +49,23 @@ VIAddVersionKey LegalCopyright "MIT License"
 !insertmacro MUI_UNPAGE_INSTFILES
 !insertmacro MUI_LANGUAGE English
 
-; Windows does not let go of a program that runs.
 !macro deleteProgram
+  Delete "$INSTDIR\strongroom.exe"
+!macroend
+
+; Puts a new file in the place of the old one, or else leaves the old one alone.
+!macro replace file
+  System::Call 'kernel32::MoveFileExW(w "$INSTDIR\${file}.new", w "$INSTDIR\${file}", i 1) i .r0'
+  ${If} $0 = 0
+    SetErrors
+  ${EndIf}
+!macroend
+
+; Windows does not let go of a program that runs.
+!macro whenClosed attempt
   ${Do}
     ClearErrors
-    Delete "$INSTDIR\strongroom.exe"
+    !insertmacro ${attempt}
     ${IfNot} ${Errors}
       ${Break}
     ${EndIf}
@@ -62,6 +74,20 @@ VIAddVersionKey LegalCopyright "MIT License"
     ${EndIf}
   ${Loop}
 !macroend
+
+!macro deleteNewFiles
+  Delete "$INSTDIR\strongroom.exe.new"
+  Delete "$INSTDIR\LICENSE.txt.new"
+  Delete "$INSTDIR\THIRD-PARTY-NOTICES.txt.new"
+  Delete "$INSTDIR\uninstall.exe.new"
+!macroend
+
+; Also comes after Abort.
+Function .onInstFailed
+  !insertmacro deleteNewFiles
+  SetOutPath $TEMP ; nobody can delete the folder that they are in
+  RMDir $INSTDIR ; only if nothing is in it
+FunctionEnd
 
 Function .onInit
   ${IfNot} ${AtLeastWin10}
@@ -93,16 +119,26 @@ Section
     ${EndIf}
   ${EndIf}
 
+  ; All of it first, next to what is there. If the disk is full, or a virus
+  ; scanner objects, people keep the version that they have.
   SetOutPath $INSTDIR
-  !insertmacro deleteProgram
   ${If} ${IsNativeARM64}
-    File /oname=strongroom.exe "..\..\bin\strongroom-arm64.exe"
+    File /oname=strongroom.exe.new "..\..\bin\strongroom-arm64.exe"
   ${Else}
-    File /oname=strongroom.exe "..\..\bin\strongroom-amd64.exe"
+    File /oname=strongroom.exe.new "..\..\bin\strongroom-amd64.exe"
   ${EndIf}
-  File /oname=LICENSE.txt "..\..\LICENSE"
-  File "..\..\bin\THIRD-PARTY-NOTICES.txt"
-  WriteUninstaller "$INSTDIR\uninstall.exe"
+  File /oname=LICENSE.txt.new "..\..\LICENSE"
+  File /oname=THIRD-PARTY-NOTICES.txt.new "..\..\bin\THIRD-PARTY-NOTICES.txt"
+  ClearErrors
+  WriteUninstaller "$INSTDIR\uninstall.exe.new"
+  ${If} ${Errors}
+    Abort "Is the disk full? Nothing has changed."
+  ${EndIf}
+  !insertmacro whenClosed "replace strongroom.exe"
+  !insertmacro replace LICENSE.txt
+  !insertmacro replace THIRD-PARTY-NOTICES.txt
+  !insertmacro replace uninstall.exe
+  !insertmacro deleteNewFiles ; if somebody reads the license right now
   CreateShortcut "$SMPROGRAMS\Strongroom.lnk" "$INSTDIR\strongroom.exe"
 
   WriteRegStr HKCU "${UNINSTALL}" DisplayName Strongroom
@@ -121,7 +157,7 @@ SectionEnd
 
 ; Deletes by name, because the folder may hold something else.
 Section Uninstall
-  !insertmacro deleteProgram
+  !insertmacro whenClosed deleteProgram
   Delete "$INSTDIR\LICENSE.txt"
   Delete "$INSTDIR\THIRD-PARTY-NOTICES.txt"
   Delete "$INSTDIR\uninstall.exe"

@@ -37,6 +37,24 @@ func TestInstaller(t *testing.T) {
 	link := filepath.Join(roaming, "Microsoft", "Windows", "Start Menu", "Programs", "Strongroom.lnk")
 
 	t.Logf("WebView2 before: %q", version(web))
+	// fails makes it impossible to write a file, as if the disk was full.
+	fails := func(what, file string) {
+		t.Helper()
+		obstacle := filepath.Join(folder, file+".new")
+		if err := os.MkdirAll(obstacle, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if code := run(t, setup, "/S"); code != 2 {
+			t.Errorf("%s ended with %d, want 2", what, code)
+		}
+		if err := os.Remove(obstacle); err != nil {
+			t.Error(err)
+		}
+	}
+	fails("an installation that cannot work", "uninstall.exe")
+	if left, _ := os.ReadDir(folder); len(left) > 0 || exists(link) || registered() {
+		t.Errorf("an installation has failed and left %v", left)
+	}
 	if code := run(t, setup, "/S"); code != 0 {
 		t.Fatalf("the installer ended with %d", code)
 	}
@@ -74,10 +92,17 @@ func TestInstaller(t *testing.T) {
 	}
 
 	write(t, program, "an old version")
+	fails("an update that cannot work", "strongroom.exe")
+	if b, err := os.ReadFile(program); string(b) != "an old version" {
+		t.Errorf("an update has failed and left a program of %d bytes (%v)", len(b), err)
+	}
 	if code := run(t, setup, "/S"); code != 0 {
 		t.Errorf("the update ended with %d", code)
 	}
 	checkProgram(t, program)
+	if left, _ := filepath.Glob(filepath.Join(folder, "*.new")); left != nil {
+		t.Errorf("the update has left %v", left)
+	}
 
 	tokens := filepath.Join(local, ".IdentityService")
 	ours := []string{
