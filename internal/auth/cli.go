@@ -1,0 +1,189 @@
+package auth
+
+import (
+	"bytes"
+	"context"
+	"encoding/base64"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/Azure/azure-sdk-for-go/sdk/azcore"
+	"github.com/Azure/azure-sdk-for-go/sdk/azcore/policy"
+)
+
+// ErrNoCLI means az is not installed, or not where Strongroom can find it.
+var ErrNoCLI = errors.New("the Azure CLI is not installed")
+
+var (
+	cliTimeout   = 30 * time.Second
+	shellTimeout = 5 * time.Second
+)
+
+// FromCLI opens a session with the sign-in of the Azure CLI, in tenant or in
+// the CLI's default tenant if empty.
+func FromCLI(ctx context.Context, tenant TenantID) (*Session, error) {
+	c, err := findCLI(ctx)
+	if err != nil {
+		return nil, err
+	}
+	return open(ctx, MethodCLI, &cliCredential{run: c.run}, tenant)
+}
+
+// cliCredential gets tokens from az. Starting az takes about a second, so it
+// keeps each token until shortly before it expires.
+//
+// azidentity has a credential like this, but it runs az through a shell and
+// would flash a console window on Windows for every token.
+type cliCredential struct {
+	run func(ctx context.Context, args ...string) ([]byte, error)
+
+	mu     sync.Mutex
+	tokens map[string]azcore.AccessToken
+}
+
+func (c *cliCredential) GetToken(ctx context.Context, o policy.TokenRequestOptions) (azcore.AccessToken, error) {
+	if len(o.Scopes) != 1 {
+		return azcore.AccessToken{}, errors.New("the Azure CLI needs exactly one scope")
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	key := o.TenantID + " " + o.Scopes[0]
+	if o.Claims != "" {
+		delete(c.tokens, key)
+		login := "az login"
+		if o.TenantID != "" {
+			login += " --tenant " + o.TenantID
+		}
+		login += " --claims-challenge " + base64.StdEncoding.EncodeToString([]byte(o.Claims))
+		return azcore.AccessToken{}, &SignInRequiredError{o, fmt.Errorf("Azure asks for more proof that it is you. Sign in with the browser, or run: %s", login)}
+	}
+	if tk, ok := c.tokens[key]; ok && time.Until(tk.ExpiresOn) > 5*time.Minute {
+		return tk, nil
+	}
+
+	args := []string{"account", "get-access-token", "--output", "json", "--resource", strings.TrimSuffix(o.Scopes[0], "/.default")}
+	if o.TenantID != "" {
+		args = append(args, "--tenant", o.TenantID)
+	}
+	out, err := c.run(ctx, args...)
+	var exit *exec.ExitError
+	if errors.As(err, &exit) {
+		reason := strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(string(exit.Stderr)), "ERROR:"))
+		if reason == "" {
+			reason = "the Azure CLI failed: " + exit.Error()
+		}
+		return azcore.AccessToken{}, &SignInRequiredError{o, errors.New(reason)}
+	}
+	if err != nil {
+		return azcore.AccessToken{}, err
+	}
+	tk, err := parseCLIToken(out)
+	if err != nil {
+		return azcore.AccessToken{}, err
+	}
+	if c.tokens == nil {
+		c.tokens = map[string]azcore.AccessToken{}
+	}
+	c.tokens[key] = tk
+	return tk, nil
+}
+
+func parseCLIToken(out []byte) (azcore.AccessToken, error) {
+	var t struct {
+		AccessToken string `json:"accessToken"`
+		Expires     int64  `json:"expires_on"`
+		LocalExpiry string `json:"expiresOn"` // all that az before 2.54 prints
+	}
+	// The output may hold a token, so errors must not quote it.
+	unreadable := errors.New("the Azure CLI answered with something other than a token")
+	if json.Unmarshal(out, &t) != nil || t.AccessToken == "" {
+		return azcore.AccessToken{}, unreadable
+	}
+	expires := time.Unix(t.Expires, 0)
+	if t.Expires == 0 {
+		var err error
+		if expires, err = time.ParseInLocation("2006-01-02 15:04:05.999999", t.LocalExpiry, time.Local); err != nil {
+			return azcore.AccessToken{}, unreadable
+		}
+	}
+	return azcore.AccessToken{Token: t.AccessToken, ExpiresOn: expires}, nil
+}
+
+// cli is an az executable and the PATH it needs to start.
+type cli struct{ az, path string }
+
+func (c cli) run(ctx context.Context, args ...string) ([]byte, error) {
+	limited, cancel := context.WithTimeout(ctx, cliTimeout)
+	defer cancel()
+	cmd := command(limited, c.az, args...)
+	cmd.Env = append(os.Environ(), "PATH="+c.path, "AZURE_CORE_ONLY_SHOW_ERRORS=1", "AZURE_CORE_NO_COLOR=1")
+	out, err := cmd.Output()
+	if ctx.Err() != nil {
+		return nil, ctx.Err()
+	}
+	if limited.Err() != nil {
+		return nil, fmt.Errorf("the Azure CLI did not answer within %v", cliTimeout)
+	}
+	return out, err
+}
+
+// findCLI looks for az on PATH, then where installers put it. Apps opened from
+// Finder or a launcher do not get the PATH the user's shell sets up, so the
+// last resort is to ask that shell.
+func findCLI(ctx context.Context) (cli, error) {
+	path := os.Getenv("PATH")
+	for _, more := range []func() []string{
+		func() []string { return nil },
+		func() []string { return installDirs },
+		func() []string { return shellPath(ctx) },
+	} {
+		for _, dir := range more() {
+			// A relative folder would run whatever az is in the current one.
+			if filepath.IsAbs(dir) {
+				path += string(os.PathListSeparator) + dir
+			}
+		}
+		if az := lookIn(path); az != "" {
+			return cli{az, path}, nil
+		}
+	}
+	return cli{}, ErrNoCLI
+}
+
+func lookIn(path string) string {
+	for _, dir := range filepath.SplitList(path) {
+		if !filepath.IsAbs(dir) {
+			continue
+		}
+		if az, err := exec.LookPath(filepath.Join(dir, "az")); err == nil {
+			return az
+		}
+	}
+	return ""
+}
+
+// shellPath asks the user's login shell for its PATH.
+func shellPath(ctx context.Context) []string {
+	shell := os.Getenv("SHELL")
+	if !filepath.IsAbs(shell) {
+		return nil
+	}
+	ctx, cancel := context.WithTimeout(ctx, shellTimeout)
+	defer cancel()
+	// Startup files can print anything, so mark the line that matters.
+	const mark = "strongroom-path="
+	out, _ := command(ctx, shell, "-l", "-i", "-c", `printf '\n`+mark+`%s\n' "$PATH"`).Output()
+	for line := range bytes.Lines(out) {
+		if path, ok := strings.CutPrefix(strings.TrimRight(string(line), "\r\n"), mark); ok {
+			return filepath.SplitList(path)
+		}
+	}
+	return nil
+}

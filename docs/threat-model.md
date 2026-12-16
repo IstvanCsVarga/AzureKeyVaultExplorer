@@ -46,11 +46,12 @@ The window is a web view. Treat it as the least trusted part of the app: it rend
 | ID | Control | Against | Status |
 |---|---|---|---|
 | S1 | Tokens never leave Go | A | planned |
-| S2 | Browser sign-in tokens are stored only in the operating system's protected store. If there is none, they stay in memory | D | planned |
-| S3 | Signing out deletes the stored tokens | D | planned |
-| S4 | A browser opens only when the user asks to sign in | B | planned |
+| S2 | Browser sign-in tokens are stored only in the operating system's protected store. If there is none, they stay in memory | D | done: `TestBrowserResume`, run on macOS and Linux. Windows in CI (R4) |
+| S3 | Signing out deletes the stored tokens | D | done: `TestSignOut`, `TestSignOutDuringARefresh`, `TestSignOutWaitsForWritesInProgress` |
+| S4 | A browser opens only when the user asks to sign in | B | partial: token requests never open one (`TestExpiredSignIn`). The app has to keep to it |
 | S5 | Vault addresses must be HTTPS and belong to Key Vault, and the SDK's check that a vault's sign-in challenge matches its domain stays on | A, C | planned |
-| S6 | Tenant IDs are checked before they reach a command line | A | planned |
+| S5a | Nothing outside the app picks the login page: the `AZURE_AUTHORITY_HOST` variable is ignored | A | done: `TestBrowserSignIn` |
+| S6 | Tenant IDs are checked before they reach a command line | A | done: `TestParseTenantID`, `TestSessionsStayInTheirTenant`. `az` runs without a shell |
 
 ### Changes to Azure
 
@@ -69,7 +70,7 @@ The window is a web view. Treat it as the least trusted part of the app: it rend
 | L3 | Exports go to a place the user picks in a native dialog, readable only by them | D | planned |
 | L4 | The settings file holds no secrets and is readable only by the user | D | done: `internal/store` tests |
 | L5 | Error messages carry no tokens or secret values | D | planned |
-| L6 | No telemetry. The app talks to `login.microsoftonline.com`, `management.azure.com` and `*.vault.azure.net`, and nothing else | C | planned |
+| L6 | No telemetry. The app talks to `login.microsoftonline.com`, `management.azure.com` and `*.vault.azure.net`, and nothing else | C | partial: `internal/egress` refuses every other address, including redirects. Vault and management calls have to use it |
 
 ### Development and release
 
@@ -78,11 +79,13 @@ The window is a web view. Treat it as the least trusted part of the app: it rend
 | R1 | Wails can serve the app over HTTP for testing. That build compiles only with demo data, so it can never expose a real vault | B | planned |
 | R2 | Go and npm dependencies are locked with checksums. npm versions must be a week old and may not run install scripts | E | done: `frontend/.npmrc`, `go.sum` |
 | R3 | GitHub Actions are pinned to commits and get read-only tokens unless a job needs more | E | planned |
+| R3a | Builds require a Go version without known vulnerabilities | E | done: `go.mod`, checked with govulncheck |
 | R4 | Every pull request runs vulnerability scans for Go and npm, and CodeQL | E | planned |
 | R5 | Releases ship with checksums and signed build provenance | F | planned |
 
 ## Known limits
 
+- **Sign-in can be disrupted, not hijacked.** While the browser is open, the sign-in library listens on a random local port. A website that finds the port can make the sign-in fail, but it cannot finish one: that needs a random value only the real login page receives.
 - **Memory.** Go cannot reliably wipe a string. A value that was shown or copied can stay in the app's memory until it exits.
 - **Token reach.** Browser sign-in uses the Azure CLI's public client ID, so its tokens can do whatever `az` could do for that user. Key Vault has no narrower option that works without an app registration.
 - **Unsigned macOS builds.** Until the app is notarized, macOS cannot vouch for who built it. Checksums and provenance (R5) are the substitute.

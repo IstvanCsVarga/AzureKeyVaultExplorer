@@ -12,7 +12,7 @@ Each step ends with an adversarial review. Its verified findings are fixed befor
 
 - [x] 1. Scaffold: Wails v3, React, window and server mode both run
 - [x] 2. Search, settings, clipboard
-- [ ] 3. Sign-in and tenants
+- [x] 3. Sign-in and tenants. Tested against a fake login server; a real account is still to be tried
 - [ ] 4. Vault discovery, items, errors
 - [ ] 5. UI on demo data
 - [ ] 6. Secret writes, exports, access fixes
@@ -22,6 +22,9 @@ Each step ends with an adversarial review. Its verified findings are fixed befor
 
 ## Waiting on the owner
 
-Nothing yet. Next one: sign in with a real account once step 3 is ready.
+Nothing yet. Once the app is usable:
+
+1. Sign in with a real account, through the browser and through `az`.
+2. Work through a real vault (step 8).
 
 Needs an explicit OK each time: pushing or opening a PR, creating the Homebrew tap, renaming the repository, tagging a release, submitting to winget.
