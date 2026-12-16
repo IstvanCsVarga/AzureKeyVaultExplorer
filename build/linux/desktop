@@ -1,0 +1,13 @@
+[Desktop Entry]
+Version=1.0
+Name=Strongroom
+Comment=A desktop app for Azure Key Vault
+# The Exec line includes %u to pass the URL to the application
+Exec=/usr/local/bin/strongroom %u
+Terminal=false
+Type=Application
+Icon=strongroom
+Categories=Utility;
+StartupWMClass=strongroom
+
+ 

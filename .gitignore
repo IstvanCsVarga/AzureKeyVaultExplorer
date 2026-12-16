@@ -457,3 +457,10 @@ $RECYCLE.BIN/
 /KeyVaultExplorer.Desktop/mac
 /mpdev
 .DS_Store
+
+# Strongroom (Wails)
+/.task/
+/.wails/
+/bin/
+/frontend/dist/
+/frontend/bindings/
