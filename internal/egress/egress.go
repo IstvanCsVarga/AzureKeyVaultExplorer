@@ -6,6 +6,7 @@ package egress
 import (
 	"context"
 	"crypto/tls"
+	"crypto/x509"
 	"errors"
 	"fmt"
 	"net"
@@ -13,6 +14,7 @@ import (
 	"net/url"
 	"regexp"
 	"strings"
+	"sync/atomic"
 	"time"
 	"unicode"
 )
@@ -32,7 +34,12 @@ func New(base http.RoundTripper) *http.Client {
 func Transport() *http.Transport {
 	return &http.Transport{
 		Proxy: func(r *http.Request) (*url.URL, error) { return system.pick(r) },
-		OnProxyConnectResponse: func(_ context.Context, proxy *url.URL, to *http.Request, resp *http.Response) error {
+		GetProxyConnectHeader: func(ctx context.Context, proxy *url.URL, _ string) (http.Header, error) {
+			waitFor(ctx, proxy)
+			return nil, nil
+		},
+		OnProxyConnectResponse: func(ctx context.Context, proxy *url.URL, to *http.Request, resp *http.Response) error {
+			waitFor(ctx, nil)
 			if resp.StatusCode == http.StatusOK {
 				return nil
 			}
@@ -48,6 +55,16 @@ func Transport() *http.Transport {
 	}
 }
 
+// waiting is where a request keeps the proxy that has to let it through, until
+// there is an answer that makes sense.
+type waiting struct{}
+
+func waitFor(ctx context.Context, proxy *url.URL) {
+	if at, ok := ctx.Value(waiting{}).(*atomic.Pointer[url.URL]); ok {
+		at.Store(proxy)
+	}
+}
+
 type guard struct{ base http.RoundTripper }
 
 func (g guard) RoundTrip(r *http.Request) (*http.Response, error) {
@@ -57,10 +74,16 @@ func (g guard) RoundTrip(r *http.Request) (*http.Response, error) {
 		}
 		return nil, refusedError(r.URL.Host)
 	}
-	resp, err := g.base.RoundTrip(r)
+	var at atomic.Pointer[url.URL]
+	resp, err := g.base.RoundTrip(r.WithContext(context.WithValue(r.Context(), waiting{}, &at)))
+	// Anybody on the way can have written what came back until here, and the
+	// names in a certificate. So the errors about them are not shown as they are.
+	if proxy := at.Load(); err != nil && proxy != nil && r.Context().Err() == nil {
+		return nil, &InterceptedError{r.URL.Hostname(), fmt.Errorf("the proxy %s gave no proper answer", proxy.Host)}
+	}
 	var untrusted *tls.CertificateVerificationError
 	if errors.As(err, &untrusted) {
-		return nil, &InterceptedError{r.URL.Hostname(), untrusted.Err}
+		return nil, &InterceptedError{r.URL.Hostname(), flaw(untrusted)}
 	}
 	// Azure answers with JSON, unless one of its own gateways is in trouble.
 	if err == nil && resp.StatusCode < 500 && strings.HasPrefix(resp.Header.Get("Content-Type"), "text/html") {
@@ -68,6 +91,18 @@ func (g guard) RoundTrip(r *http.Request) (*http.Response, error) {
 		return nil, &InterceptedError{r.URL.Hostname(), errors.New("a web page came back")}
 	}
 	return resp, err
+}
+
+func flaw(err *tls.CertificateVerificationError) error {
+	var name x509.HostnameError
+	var invalid x509.CertificateInvalidError
+	switch {
+	case errors.As(err, &name):
+		return errors.New("its certificate is for another address")
+	case errors.As(err, &invalid) && invalid.Reason == x509.Expired:
+		return errors.New("its certificate has expired, or the clock of this computer is wrong")
+	}
+	return errors.New("this computer does not trust its certificate")
 }
 
 // InterceptedError means that something on the way answered, such as a proxy

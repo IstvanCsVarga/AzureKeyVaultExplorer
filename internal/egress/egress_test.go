@@ -2,9 +2,16 @@ package egress
 
 import (
 	"context"
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
+	"crypto/tls"
+	"crypto/x509"
+	"crypto/x509/pkix"
 	"errors"
 	"io"
 	"log"
+	"math/big"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -115,6 +122,53 @@ func TestInterceptedConnections(t *testing.T) {
 		}
 		if tt.want && (intercepted.Host != "myvault.vault.azure.net" || strings.Contains(err.Error(), "<html>")) {
 			t.Errorf("%s: got %v", tt.name, err)
+		}
+	}
+}
+
+// Anybody on the way can make a certificate, and choose the names in it.
+func TestCertificatesOfStrangers(t *testing.T) {
+	now := time.Now()
+	for _, tt := range []struct {
+		name  string
+		until time.Time
+		known bool
+		want  string
+	}{
+		{"Call this number", now.Add(time.Hour), true, "its certificate is for another address"},
+		{"a.vault.azure.net", now.Add(-time.Hour), true, "its certificate has expired, or the clock of this computer is wrong"},
+		{"a.vault.azure.net", now.Add(time.Hour), false, "this computer does not trust its certificate"},
+	} {
+		key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+		if err != nil {
+			t.Fatal(err)
+		}
+		own := &x509.Certificate{SerialNumber: big.NewInt(1), Subject: pkix.Name{CommonName: "Call this number"}, DNSNames: []string{tt.name}, NotBefore: now.Add(-2 * time.Hour), NotAfter: tt.until}
+		der, err := x509.CreateCertificate(rand.Reader, own, own, key.Public(), key)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if own, err = x509.ParseCertificate(der); err != nil {
+			t.Fatal(err)
+		}
+		server := httptest.NewUnstartedServer(http.NotFoundHandler())
+		server.Config.ErrorLog = log.New(io.Discard, "", 0)
+		server.TLS = &tls.Config{Certificates: []tls.Certificate{{Certificate: [][]byte{der}, PrivateKey: key}}}
+		server.StartTLS()
+		defer server.Close()
+		trusted := x509.NewCertPool()
+		if tt.known {
+			trusted.AddCert(own)
+		}
+		_, err = New(&http.Transport{
+			TLSClientConfig: &tls.Config{RootCAs: trusted},
+			DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
+				return new(net.Dialer).DialContext(ctx, "tcp", server.Listener.Addr().String())
+			},
+		}).Get("https://a.vault.azure.net/secrets")
+		var intercepted *InterceptedError
+		if !errors.As(err, &intercepted) || intercepted.Error() != "something answered instead of a.vault.azure.net: "+tt.want {
+			t.Errorf("got %v, want %s", err, tt.want)
 		}
 	}
 }

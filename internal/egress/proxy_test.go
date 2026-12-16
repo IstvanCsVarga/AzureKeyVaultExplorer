@@ -103,8 +103,8 @@ func serve(t *testing.T, script string) string {
 	return s.URL + "/proxy.pac"
 }
 
-// through lets the system name a proxy of this test, which says answer and
-// hands over all that it gets to read.
+// through lets the system name a proxy of this test, which answers once and hands
+// over all that it gets to read.
 func through(t *testing.T, answer string) (seen func() string) {
 	l, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
@@ -120,7 +120,11 @@ func through(t *testing.T, answer string) (seen func() string) {
 		_ = c.SetDeadline(time.Now().Add(5 * time.Second))
 		b := make([]byte, 16<<10)
 		n, _ := c.Read(b)
-		_, _ = c.Write([]byte("HTTP/1.1 " + answer + "\r\nContent-Length: 0\r\n\r\n"))
+		_, _ = c.Write([]byte(answer))
+		if !strings.HasPrefix(answer, "HTTP/1.1 200") {
+			got <- string(b[:n])
+			return
+		}
 		more, _ := c.Read(b[n:])
 		got <- string(b[:n+more])
 	}()
@@ -140,7 +144,7 @@ func through(t *testing.T, answer string) (seen func() string) {
 }
 
 func TestProxiesOnlySeeTheHost(t *testing.T) {
-	seen := through(t, "200 OK")
+	seen := through(t, "HTTP/1.1 200 OK\r\n\r\n")
 	r, _ := http.NewRequest("GET", "https://a.vault.azure.net/secrets/payroll", nil)
 	r.Header.Set("Authorization", "Bearer eyJ0")
 	if _, err := New(Transport()).Do(r); err == nil {
@@ -158,10 +162,25 @@ func TestProxiesOnlySeeTheHost(t *testing.T) {
 
 // What a proxy says is not encrypted, so anybody on the way can have written it.
 func TestProxiesThatRefuse(t *testing.T) {
-	through(t, "407 Call this number")
-	_, err := New(Transport()).Get("https://a.vault.azure.net/secrets")
-	var intercepted *InterceptedError
-	if !errors.As(err, &intercepted) || !strings.Contains(err.Error(), "407 Proxy Authentication Required") || !strings.Contains(err.Error(), "127.0.0.1:") || strings.Contains(err.Error(), "Call") {
-		t.Errorf("a proxy that wants a password: %v", err)
+	const noSense = " gave no proper answer"
+	for answer, want := range map[string]string{
+		"HTTP/1.1 407 Call this number\r\nContent-Length: 0\r\n\r\n":       " said 407 Proxy Authentication Required",
+		"HTTP/1.1 200 OK\r\nContent-Length: Call this number\r\n\r\n":      noSense,
+		"HTTP/1.1 200 OK\r\nTransfer-Encoding: Call this number\r\n\r\n":   noSense,
+		"HTTP/1.1 302 Found\r\nLocation: https://call.this.number\r\n\r\n": " said 302 Found",
+		"HTTP/1.1 407 Proxy\r\nCall this number\r\n\r\n":                   noSense,
+		"HTTP/1.1 Call this number\r\n\r\n":                                noSense,
+		"Call this number\r\n\r\n":                                         noSense,
+		"Call-this-number":                                                 noSense,
+		"":                                                                 noSense,
+	} {
+		t.Run(answer, func(t *testing.T) {
+			through(t, answer)
+			_, err := New(Transport()).Get("https://a.vault.azure.net/secrets")
+			var intercepted *InterceptedError
+			if !errors.As(err, &intercepted) || !strings.Contains(err.Error(), "the proxy 127.0.0.1:") || !strings.HasSuffix(err.Error(), want) {
+				t.Errorf("got %v", err)
+			}
+		})
 	}
 }
