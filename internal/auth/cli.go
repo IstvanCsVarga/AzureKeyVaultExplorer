@@ -2,6 +2,7 @@ package auth
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/base64"
 	"encoding/json"
@@ -10,6 +11,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"sync"
 	"time"
@@ -128,7 +130,17 @@ func parseCLIToken(out []byte) (azcore.AccessToken, error) {
 // cli is an az executable and the PATH it needs to start.
 type cli struct{ az, path string }
 
+// plain is what az gets to see. On Windows it is a batch file, and the shell
+// that runs it would take what follows an & as another command. Some of it
+// comes from vaults.
+var plain = regexp.MustCompile(`^[A-Za-z0-9._:/-]+$`)
+
 func (c cli) run(ctx context.Context, args ...string) ([]byte, error) {
+	for _, arg := range args {
+		if !plain.MatchString(arg) {
+			return nil, fmt.Errorf("refused to pass %q on to the Azure CLI", arg)
+		}
+	}
 	limited, cancel := context.WithTimeout(ctx, cliTimeout)
 	defer cancel()
 	cmd := command(limited, c.az, args...)
@@ -139,6 +151,9 @@ func (c cli) run(ctx context.Context, args ...string) ([]byte, error) {
 	}
 	if limited.Err() != nil {
 		return nil, fmt.Errorf("the Azure CLI did not answer within %v", cliTimeout)
+	}
+	if errors.Is(err, exec.ErrWaitDelay) {
+		return out, nil // az is done, only something it started is not
 	}
 	return out, err
 }
@@ -163,7 +178,7 @@ func findCLI(ctx context.Context) (cli, error) {
 			return cli{az, path}, nil
 		}
 	}
-	return cli{}, ErrNoCLI
+	return cli{}, cmp.Or(ctx.Err(), ErrNoCLI)
 }
 
 func lookIn(path string) string {
@@ -188,7 +203,9 @@ func shellPath(ctx context.Context) []string {
 	defer cancel()
 	// Startup files can print anything, so mark the line that matters.
 	const mark = "strongroom-path="
-	out, _ := command(ctx, shell, "-l", "-i", "-c", `printf '\n`+mark+`%s\n' "$PATH"`).Output()
+	cmd := command(ctx, shell, "-i", "-c", `printf '\n`+mark+`%s\n' "$PATH"`)
+	cmd.Args[0] = "-" + filepath.Base(shell) // a login shell; not all of them take -l here
+	out, _ := cmd.Output()
 	for line := range bytes.Lines(out) {
 		if path, ok := strings.CutPrefix(strings.TrimRight(string(line), "\r\n"), mark); ok {
 			return filepath.SplitList(path)

@@ -3,6 +3,7 @@
 package fakeazure
 
 import (
+	"cmp"
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
@@ -32,12 +33,14 @@ const (
 	Address = "203.0.113.7"
 )
 
-// Refusals are Key Vault's inner error codes for 403 responses.
+// Refusals are Key Vault's inner error codes for 403 responses, except for
+// Gone: such a vault has no address any more.
 const (
 	NoRole      = "ForbiddenByRbac"
 	NoPolicy    = "AccessDenied"
 	Firewall    = "ForbiddenByFirewall"
 	PrivateOnly = "ForbiddenByConnection"
+	Gone        = "gone"
 )
 
 type Azure struct {
@@ -63,7 +66,9 @@ type Vault struct {
 	SubscriptionID string
 	ResourceGroup  string
 	Location       string
-	RBAC           *bool // Azure leaves this out for old vaults
+	RBAC           *bool  // Azure leaves this out for old vaults
+	Tenant         string // the package's Tenant if empty
+	Unlisted       bool   // the user may use it but has no role to see it
 	Refuse         string
 	Secrets        []*Object
 	Keys           []*Object
@@ -143,7 +148,7 @@ func (a *Azure) RoundTrip(r *http.Request) (*http.Response, error) {
 		a.arm.ServeHTTP(w, r)
 	case isVault && vault == "vault.azure.net":
 		v := a.vault(host)
-		if v == nil {
+		if v == nil || v.Refuse == Gone {
 			return nil, &net.OpError{Op: "dial", Net: "tcp", Err: &net.DNSError{Err: "no such host", Name: r.URL.Host, IsNotFound: true}}
 		}
 		a.authorize(w, r, v)
@@ -168,12 +173,17 @@ func (v *Vault) ID() string {
 }
 
 func (a *Azure) authorize(w http.ResponseWriter, r *http.Request, v *Vault) {
-	if r.Header.Get("Authorization") == "" {
-		w.Header().Set("WWW-Authenticate", `Bearer authorization="https://login.microsoftonline.com/`+Tenant+`", resource="https://vault.azure.net"`)
-		fail(w, http.StatusUnauthorized, "Unauthorized", "AKV10000: Request is missing a Bearer or PoP token.", "")
+	tenant := cmp.Or(v.Tenant, Tenant)
+	if from := tenantOf(r); from != tenant {
+		w.Header().Set("WWW-Authenticate", `Bearer authorization="https://login.microsoftonline.com/`+tenant+`", resource="https://vault.azure.net"`)
+		message := "AKV10000: Request is missing a Bearer or PoP token."
+		if from != "" {
+			message = "AKV10032: Invalid issuer. Expected one of https://sts.windows.net/" + tenant + "/, found https://sts.windows.net/" + from + "/."
+		}
+		fail(w, http.StatusUnauthorized, "Unauthorized", message, "")
 		return
 	}
-	caller := "appid=04b07795-8ddb-461a-bbee-02f9e1bf7b46;oid=" + ObjectID + ";iss=https://sts.windows.net/" + Tenant + "/"
+	caller := "appid=04b07795-8ddb-461a-bbee-02f9e1bf7b46;oid=" + ObjectID + ";iss=https://sts.windows.net/" + tenant + "/"
 	at := v.Name + ";location=" + v.Location
 	kind, _, _ := strings.Cut(strings.TrimPrefix(r.URL.Path, "/"), "/")
 	switch v.Refuse {
@@ -222,6 +232,9 @@ func (a *Azure) graph(w http.ResponseWriter, r *http.Request) {
 	from, _ := strconv.Atoi(q.Options.SkipToken)
 	rows := make([]map[string]any, 0, len(a.vaults))
 	for _, v := range a.vaults {
+		if v.Unlisted || cmp.Or(v.Tenant, Tenant) != tenantOf(r) {
+			continue
+		}
 		row := map[string]any{
 			"id": v.ID(), "name": v.Name, "location": v.Location, "resourceGroup": strings.ToLower(v.ResourceGroup),
 			"subscriptionId": v.SubscriptionID, "subscription": nil, "rbac": v.RBAC,
@@ -338,19 +351,12 @@ func (a *Azure) get(kind string) http.HandlerFunc {
 			answer["sid"] = base + "secrets/" + o.Name + "/" + ver.ID
 			answer["cer"] = base64.StdEncoding.EncodeToString(ver.CER)
 			answer["policy"] = map[string]any{
-				"secret_props": map[string]any{"contentType": cmpOr(ver.ContentType, "application/x-pkcs12")},
+				"secret_props": map[string]any{"contentType": cmp.Or(ver.ContentType, "application/x-pkcs12")},
 				"x509_props":   map[string]any{"subject": "CN=" + o.Name, "sans": map[string]any{"dns_names": []string{o.Name}}},
 			}
 		}
 		reply(w, http.StatusOK, answer)
 	}
-}
-
-func cmpOr(a, b string) string {
-	if a != "" {
-		return a
-	}
-	return b
 }
 
 func describe(v *Vault, kind string, o *Object, ver *Version, withVersion bool) map[string]any {

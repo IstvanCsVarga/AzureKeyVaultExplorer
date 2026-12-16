@@ -12,8 +12,9 @@ type Board interface {
 	// Put replaces the clipboard's content with a secret, marked so that
 	// clipboard managers skip it. The mark identifies this copy.
 	Put(secret string) (mark int64, err error)
-	// Clear empties the clipboard, unless something was copied after mark.
-	Clear(mark int64)
+	// Clear empties the clipboard, unless something was copied after mark. On
+	// Windows it fails while another app is using the clipboard.
+	Clear(mark int64) error
 }
 
 type Clipboard struct {
@@ -45,24 +46,35 @@ func (c *Clipboard) Copy(secret string, clearAfter time.Duration) error {
 }
 
 // Flush clears a waiting secret right away. Call it on quit.
-func (c *Clipboard) Flush() {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	c.clear()
+func (c *Clipboard) Flush() error {
+	for try := 1; ; try++ {
+		c.mu.Lock()
+		err := c.clear()
+		c.mu.Unlock()
+		if err == nil || try == 4 {
+			return err
+		}
+		time.Sleep(500 * time.Millisecond)
+	}
 }
 
 func (c *Clipboard) expire(mark int64) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	if c.mark == mark { // else a newer copy took over just now
-		c.clear()
+	if c.mark == mark && c.clear() != nil { // else a newer copy took over just now
+		c.timer.Reset(time.Second)
 	}
 }
 
-func (c *Clipboard) clear() {
-	if c.timer != nil {
-		c.timer.Stop()
-		c.board.Clear(c.mark)
+// clear forgets about the secret only once it is gone.
+func (c *Clipboard) clear() error {
+	if c.timer == nil {
+		return nil
 	}
+	if err := c.board.Clear(c.mark); err != nil {
+		return err
+	}
+	c.timer.Stop()
 	c.timer = nil
+	return nil
 }

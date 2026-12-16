@@ -70,10 +70,16 @@ type SignInRequiredError struct {
 func (e *SignInRequiredError) Error() string { return "sign-in required: " + e.Err.Error() }
 func (e *SignInRequiredError) Unwrap() error { return e.Err }
 
+// OtherUserError means that someone else has signed in to the Azure CLI since
+// the session began.
+type OtherUserError struct{ Name string }
+
+func (e *OtherUserError) Error() string { return "the Azure CLI is now signed in as " + e.Name }
+
 // Open starts a session with tokens from source in tenant, or in the account's
 // own tenant if empty.
 func Open(ctx context.Context, method Method, source azcore.TokenCredential, tenant TenantID) (*Session, error) {
-	tk, err := credential{source, tenant}.GetToken(ctx, policy.TokenRequestOptions{Scopes: []string{armScope}})
+	tk, err := credential{source, tenant, ""}.GetToken(ctx, policy.TokenRequestOptions{Scopes: []string{armScope}})
 	if err != nil {
 		return nil, err
 	}
@@ -94,11 +100,14 @@ func (s *Session) Switch(ctx context.Context, tenant TenantID) (*Session, error)
 }
 
 // Credential authenticates SDK clients in this session's tenant.
-func (s *Session) Credential() azcore.TokenCredential { return credential{s.source, s.Tenant} }
+func (s *Session) Credential() azcore.TokenCredential {
+	return credential{s.source, s.Tenant, s.Account.ObjectID}
+}
 
 type credential struct {
 	source azcore.TokenCredential
 	tenant TenantID
+	user   string // object ID in tenant, or empty if not known yet
 }
 
 func (c credential) GetToken(ctx context.Context, o policy.TokenRequestOptions) (azcore.AccessToken, error) {
@@ -111,7 +120,14 @@ func (c credential) GetToken(ctx context.Context, o policy.TokenRequestOptions) 
 	// azidentity keeps these tokens apart from others, and SDK clients only ask
 	// for this kind. Asking for the other kind would mean a second sign-in.
 	o.EnableCAE = true
-	return c.source.GetToken(ctx, o)
+	tk, err := c.source.GetToken(ctx, o)
+	if err != nil || c.user == "" {
+		return tk, err
+	}
+	if who, in, err := whoIs(tk.Token); err == nil && in == c.tenant && who.ObjectID != c.user {
+		return azcore.AccessToken{}, &OtherUserError{who.Name}
+	}
+	return tk, nil
 }
 
 // whoIs reads the account and tenant from an access token for Azure's

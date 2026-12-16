@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/Azure/azure-sdk-for-go/sdk/azcore/policy"
 	"golang.org/x/sys/windows"
 )
 
@@ -23,6 +24,25 @@ func TestHelper(t *testing.T) {
 		t.Fatal(err)
 	}
 	time.Sleep(time.Minute)
+}
+
+// The shell that runs a batch file takes what follows an & as another command,
+// and vaults name the scope.
+func TestVaultsCannotRunCommands(t *testing.T) {
+	dir := t.TempDir()
+	az, ran := filepath.Join(dir, "az.cmd"), filepath.Join(dir, "ran")
+	if err := os.WriteFile(az, []byte("@exit 0\r\n"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	c := &cliCredential{run: cli{az, os.Getenv("PATH")}.run}
+	for _, scope := range []string{"https://vault.azure.net/&ver>" + ran + "&", `https://vault.azure.net/"&ver>` + ran + `&"`} {
+		if _, err := c.GetToken(t.Context(), policy.TokenRequestOptions{Scopes: []string{scope + "/.default"}}); err == nil {
+			t.Errorf("got a token for %s", scope)
+		}
+		if out, err := os.ReadFile(ran); err == nil {
+			t.Errorf("%s ran a command, which printed %s", scope, out)
+		}
+	}
 }
 
 // az is a batch file that starts Python. Giving up on az has to stop both.

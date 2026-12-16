@@ -43,6 +43,7 @@ type login struct {
 	account                      json.RawMessage
 	// needs lists the tenants that want the user to sign in to them.
 	needs map[string]bool
+	user  string // if not the usual one
 }
 
 func (l *login) note(format string, args ...any) {
@@ -53,12 +54,12 @@ func (l *login) note(format string, args ...any) {
 
 func (l *login) GetToken(ctx context.Context, o policy.TokenRequestOptions) (azcore.AccessToken, error) {
 	l.mu.Lock()
-	need := l.needs[o.TenantID]
+	need, user := l.needs[o.TenantID], l.user
 	l.mu.Unlock()
 	if need {
 		return azcore.AccessToken{}, &auth.SignInRequiredError{Request: o, Err: errors.New("Azure wants to check that it is still you")}
 	}
-	return fakeazure.Credential{}.GetToken(ctx, o)
+	return fakeazure.Credential{User: user}.GetToken(ctx, o)
 }
 
 func (l *login) FromCLI(ctx context.Context, tenant auth.TenantID) (*auth.Session, error) {
@@ -96,6 +97,7 @@ type board struct {
 	mu   sync.Mutex
 	text string
 	mark int64
+	busy bool // with another app, so it cannot be cleared
 }
 
 func (b *board) Put(s string) (int64, error) {
@@ -106,12 +108,16 @@ func (b *board) Put(s string) (int64, error) {
 	return b.mark, nil
 }
 
-func (b *board) Clear(mark int64) {
+func (b *board) Clear(mark int64) error {
 	b.mu.Lock()
 	defer b.mu.Unlock()
+	if b.busy {
+		return errors.New("another app is using the clipboard")
+	}
 	if mark == b.mark {
 		b.text = ""
 	}
+	return nil
 }
 
 type fixture struct {
@@ -247,6 +253,24 @@ func problem(t *testing.T, err error) Problem {
 		t.Fatalf("the window cannot use %T: %v", err, err)
 	}
 	return *f.Problem
+}
+
+// Somebody can run "az login" as another user while the app is open. Then the
+// window must not go on showing one name and using another.
+func TestAnotherUserInTheAzureCLI(t *testing.T) {
+	f := signedIn(t)
+	f.login.user = "bob@contoso.com"
+	_, err := f.Items(t.Context(), "payments-prod", azure.Secret, "")
+	if p := problem(t, err); p.Reason != azure.OtherUser || !strings.Contains(p.Message, "bob@contoso.com") || p.SignIn != "" {
+		t.Errorf("got %+v", p)
+	}
+	s, err := f.UseCLI(t.Context())
+	if err != nil || s.Account != "bob@contoso.com" || s.Problem != nil {
+		t.Errorf("got %+v, %v", s, err)
+	}
+	if _, err := f.Items(t.Context(), "payments-prod", azure.Secret, ""); err != nil {
+		t.Error(err)
+	}
 }
 
 // Azure may ask for a new sign-in in the middle of work, for one vault or for
@@ -507,9 +531,8 @@ func TestCopyNeverShowsTheValue(t *testing.T) {
 	if err != nil || seconds != 30 || f.board.text != "value 03" {
 		t.Errorf("got %d, %v; clipboard %q", seconds, err, f.board.text)
 	}
-	f.ClearClipboard()
-	if f.board.text != "" {
-		t.Error("the clipboard was not cleared")
+	if err := f.ClearClipboard(); err != nil || f.board.text != "" {
+		t.Errorf("the clipboard was not cleared: %v", err)
 	}
 	if _, err := f.Copy(t.Context(), "payments-prod", "api-key-03", strings.Repeat("a", 32)); err != nil || f.board.text != "old" {
 		t.Errorf("%v; clipboard %q", err, f.board.text)
@@ -592,6 +615,10 @@ func TestSettings(t *testing.T) {
 // the SDK's dump of a response.
 func TestEveryErrorIsMadeForTheWindow(t *testing.T) {
 	f := signedIn(t)
+	if _, err := f.Copy(t.Context(), "payments-prod", "api-key-03", ""); err != nil {
+		t.Fatal(err)
+	}
+	f.board.busy = true
 	f.azure.Intercept = func(w http.ResponseWriter, r *http.Request) bool {
 		w.WriteHeader(http.StatusForbidden)
 		_, _ = w.Write([]byte("internal details"))

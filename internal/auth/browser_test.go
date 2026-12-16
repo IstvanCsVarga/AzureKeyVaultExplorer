@@ -1,5 +1,3 @@
-//go:build !windows
-
 package auth
 
 import (
@@ -14,17 +12,17 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
-	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
-	"syscall"
 	"testing"
+	"testing/iotest"
 	"time"
 
 	"github.com/Azure/azure-sdk-for-go/sdk/azcore/policy"
 	"github.com/Azure/azure-sdk-for-go/sdk/azidentity"
 	"github.com/Azure/azure-sdk-for-go/sdk/azidentity/cache"
+	"github.com/pkg/browser"
 
 	"github.com/IstvanCsVarga/strongroom/internal/egress"
 )
@@ -43,6 +41,9 @@ type entra struct {
 	refuse  func(grant) string // OAuth error code, "" to issue a token
 	stall   chan struct{}      // closed when a refresh arrives, which then waits to be cancelled
 	garble  bool               // answer with a token nobody can read
+	half    bool               // answer token requests with only half of the text
+	lost    error              // and then with this error
+	page    bool               // answer everything with a web page, as some proxies do
 }
 
 type grant struct{ Kind, Tenant, Scope string }
@@ -53,6 +54,9 @@ func (e *entra) RoundTrip(r *http.Request) (*http.Response, error) {
 	e.hosts = append(e.hosts, r.URL.Host)
 	if e.offline != nil {
 		return nil, e.offline
+	}
+	if e.page {
+		return &http.Response{StatusCode: 200, Request: r, Body: io.NopCloser(strings.NewReader("<html>Welcome to the hotel</html>"))}, nil
 	}
 	tenant, path, _ := strings.Cut(strings.TrimPrefix(r.URL.Path, "/"), "/")
 	base := "https://login.microsoftonline.com/" + tenant
@@ -90,7 +94,10 @@ func (e *entra) token(r *http.Request, tenant string) (*http.Response, error) {
 		// The answer arrives anyway, just as the user signs out.
 	}
 	if e.status != 0 {
-		return reply(r, e.status, map[string]any{})
+		if e.status == http.StatusOK {
+			return reply(r, e.status, map[string]any{})
+		}
+		return reply(r, e.status, map[string]any{"error": "server_error", "error_description": "AADSTS90033: Try again."})
 	}
 	if e.refuse != nil {
 		if code := e.refuse(g); code != "" {
@@ -110,11 +117,20 @@ func (e *entra) token(r *http.Request, tenant string) (*http.Response, error) {
 	if e.garble {
 		idToken = "not a token"
 	}
-	return reply(r, 200, map[string]any{
+	resp, err := reply(r, 200, map[string]any{
 		"token_type": "Bearer", "expires_in": 3600, "scope": scope,
 		"access_token": jwt(e.t, claims), "refresh_token": "refresh-" + rand.Text(), "id_token": idToken,
 		"client_info": base64.RawURLEncoding.EncodeToString(info),
 	})
+	if e.half {
+		text, _ := io.ReadAll(resp.Body)
+		rest := io.Reader(strings.NewReader(""))
+		if e.lost != nil {
+			rest = iotest.ErrReader(e.lost)
+		}
+		resp.Body = io.NopCloser(io.MultiReader(strings.NewReader(string(text[:len(text)/2])), rest))
+	}
+	return resp, err
 }
 
 func reply(r *http.Request, status int, body any) (*http.Response, error) {
@@ -155,48 +171,34 @@ func restart(b *Browser) *Browser { return newBrowserWith(b.store, b.client) }
 // page open.
 func userSignsIn(t *testing.T, answer func(page url.Values) url.Values) func() []*url.URL {
 	t.Helper()
-	dir := t.TempDir()
-	for _, name := range []string{"open", "xdg-open"} {
-		script(t, filepath.Join(dir, name), `f=$(mktemp "$(dirname "$0")/page.XXXXXX"); printf '%s' "$1" > "$f"; mv "$f" "$f.url"`)
-	}
-	t.Setenv("PATH", dir+":/usr/bin:/bin")
-
 	var mu sync.Mutex
 	var pages []*url.URL
-	stop := make(chan struct{})
-	t.Cleanup(func() { close(stop) })
-	go func() {
-		for {
-			select {
-			case <-stop:
-				return
-			case <-time.After(5 * time.Millisecond):
-			}
-			files, _ := filepath.Glob(filepath.Join(dir, "*.url"))
-			for _, f := range files {
-				raw, _ := os.ReadFile(f)
-				_ = os.Remove(f)
-				page, err := url.Parse(string(raw))
-				if err != nil {
-					t.Error(err)
-					continue
-				}
-				mu.Lock()
-				pages = append(pages, page)
-				mu.Unlock()
-				if answer == nil {
-					continue
-				}
-				if resp, err := http.PostForm(page.Query().Get("redirect_uri"), answer(page.Query())); err == nil {
-					resp.Body.Close()
-				}
-			}
+	open := browser.OpenURL
+	t.Cleanup(func() { browser.OpenURL = open })
+	browser.OpenURL = func(address string) error {
+		page, err := url.Parse(address)
+		if err != nil {
+			return err
 		}
-	}()
+		mu.Lock()
+		defer mu.Unlock()
+		pages = append(pages, page)
+		if answer != nil {
+			go submit(page.Query(), answer)
+		}
+		return nil
+	}
 	return func() []*url.URL {
 		mu.Lock()
 		defer mu.Unlock()
 		return slices.Clone(pages)
+	}
+}
+
+// submit sends what the sign-in page would send at the end.
+func submit(page url.Values, answer func(page url.Values) url.Values) {
+	if resp, err := http.PostForm(page.Get("redirect_uri"), answer(page)); err == nil {
+		resp.Body.Close()
 	}
 }
 
@@ -290,8 +292,9 @@ func TestBrowserSignInAnswersAChallenge(t *testing.T) {
 
 // The window shows these errors, so they have to be readable, and they must not
 // hold what Microsoft's libraries put into them: whole responses, tokens
-// included.
+// included, and what any website can send to the port that waits for an answer.
 func TestBrowserSignInFails(t *testing.T) {
+	const notThere = "the sign-in was not finished in the browser"
 	for _, tt := range []struct {
 		name   string
 		answer func(url.Values) url.Values
@@ -300,13 +303,17 @@ func TestBrowserSignInFails(t *testing.T) {
 	}{
 		{"the user declines", func(page url.Values) url.Values {
 			return url.Values{"error": {"access_denied"}, "error_description": {"AADSTS65004: User declined."}, "state": {page.Get("state")}}
-		}, func(*entra) {}, "AADSTS65004: User declined."},
-		{"another website answers", func(url.Values) url.Values {
-			return url.Values{"code": {"attacker-code"}, "state": {"guess"}}
-		}, func(*entra) {}, "mismatched"},
+		}, func(*entra) {}, notThere},
+		{"a website tries codes", func(url.Values) url.Values {
+			return url.Values{"code": {"attacker-code"}, "state": {"evil"}}
+		}, func(*entra) {}, notThere},
+		{"a website sends a text", func(url.Values) url.Values {
+			return url.Values{"error": {"x"}, "error_description": {"Your account is locked. Call this evil number."}}
+		}, func(*entra) {}, notThere},
 		{"Microsoft refuses", approves, func(e *entra) { e.refuse = func(grant) string { return "invalid_grant" } }, "AADSTS50076: more proof needed."},
-		{"Microsoft is down", approves, func(e *entra) { e.status = http.StatusServiceUnavailable }, "Microsoft's sign-in service answered Service Unavailable"},
-		{"Microsoft answers nonsense", approves, func(e *entra) { e.garble = true }, "json decode error"},
+		{"Microsoft is down", approves, func(e *entra) { e.status = http.StatusServiceUnavailable }, "Microsoft's sign-in service gave no usable answer (Service Unavailable)"},
+		{"Microsoft answers nonsense", approves, func(e *entra) { e.garble = true }, "the sign-in could not be saved on this computer: " +
+			"could not retrieve token from auth code: json decode error: IDToken returned from server is invalid"},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			e := &entra{t: t}
@@ -317,7 +324,7 @@ func TestBrowserSignInFails(t *testing.T) {
 			if err == nil {
 				t.Fatalf("signed in as %+v", s.Account)
 			}
-			if got := err.Error(); !strings.Contains(got, tt.want) || strings.ContainsAny(got, "{\n") || strings.Contains(got, "Credential") {
+			if got := err.Error(); got != tt.want {
 				t.Errorf("the user would read %q, want %q", got, tt.want)
 			}
 		})
@@ -388,13 +395,136 @@ func TestOutagesAreNotSignedOut(t *testing.T) {
 	if _, err := restart(b).Resume(t.Context(), account, contoso); err != nil {
 		t.Errorf("offline with a valid token: %v", err)
 	}
-	e.set(func() { e.offline, e.status = nil, http.StatusServiceUnavailable })
-	if err := token(t, s, vaultScope); err == nil || errors.As(err, &need) {
-		t.Errorf("server down: got %v", err)
+	e.set(func() { e.offline, e.page = nil, true })
+	if _, err := restart(b).Resume(t.Context(), account, fabrikam); err == nil || errors.As(err, &need) {
+		t.Errorf("behind a proxy that wants attention: got %v", err)
 	}
-	e.set(func() { e.status = 0 })
+	e.set(func() { e.page = false })
+	if _, err := restart(b).Resume(t.Context(), account, fabrikam); err != nil {
+		t.Errorf("the saved sign-in did not survive: %v", err)
+	}
+	for what, trouble := range map[string]func(){
+		"server down":                  func() { e.status = http.StatusServiceUnavailable },
+		"server busy":                  func() { e.refuse = func(grant) string { return "temporarily_unavailable" } },
+		"offline halfway":              func() { e.half, e.lost = true, offline },
+		"half an answer":               func() { e.half = true },
+		"something else than an error": func() { e.status = http.StatusOK },
+	} {
+		e.set(trouble)
+		if err := token(t, s, vaultScope); err == nil || errors.As(err, &need) {
+			t.Errorf("%s: got %v", what, err)
+		}
+		e.set(func() { e.status, e.refuse, e.half, e.lost = 0, nil, false, nil })
+	}
 	if err := token(t, s, vaultScope); err != nil {
 		t.Errorf("did not recover: %v", err)
+	}
+}
+
+// A full disk or a crash can leave a file of tokens that nothing can read. It
+// must not get in the way of the next sign-in.
+func TestDamagedTokensAreReplaced(t *testing.T) {
+	b := newBrowser(t, &entra{t: t})
+	pages := userSignsIn(t, approves)
+	_, account := signIn(t, b)
+	damageTokens(t, b.store+".cae")
+
+	b = restart(b)
+	var need *SignInRequiredError
+	if _, err := b.Resume(t.Context(), account, contoso); !errors.As(err, &need) {
+		t.Errorf("got %v, want SignInRequiredError", err)
+	}
+	_, account = signIn(t, b)
+	if _, err := restart(b).Resume(t.Context(), account, contoso); err != nil {
+		t.Error(err)
+	}
+	if n := len(pages()); n != 2 {
+		t.Errorf("the user had to sign in %d times, want 2", n)
+	}
+}
+
+// The same without a start in between, which would have noticed. Microsoft's
+// library tries to read such tokens for as long as it may.
+func TestSignInWithDamagedTokens(t *testing.T) {
+	old := storeTimeout
+	storeTimeout = 300 * time.Millisecond
+	t.Cleanup(func() { storeTimeout = old })
+	b := newBrowser(t, &entra{t: t})
+	userSignsIn(t, approves)
+	signIn(t, b)
+	damageTokens(t, b.store+".cae")
+
+	b = restart(b)
+	start := time.Now()
+	if _, _, err := b.SignIn(t.Context(), policy.TokenRequestOptions{}, ""); err == nil || !strings.Contains(err.Error(), "could not be saved") {
+		t.Errorf("got %v", err)
+	}
+	if d := time.Since(start); d > 5*time.Second {
+		t.Errorf("took %v", d)
+	}
+	signIn(t, b)
+}
+
+func TestTokensThatCannotBeSaved(t *testing.T) {
+	for name, try := range map[string]func(*Browser, *Session) error{
+		"renewing": func(_ *Browser, s *Session) error {
+			err := token(t, s, vaultScope)
+			if need := (*SignInRequiredError)(nil); !errors.As(err, &need) {
+				t.Errorf("got %v, want SignInRequiredError", err)
+			}
+			return err
+		},
+		"signing in": func(b *Browser, _ *Session) error {
+			_, _, err := b.SignIn(t.Context(), policy.TokenRequestOptions{}, "")
+			return err
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			b := newBrowser(t, &entra{t: t})
+			userSignsIn(t, approves)
+			s, account := signIn(t, b)
+			dir, err := tokenDir()
+			if err != nil {
+				t.Fatal(err)
+			}
+			// Whoever wants to write has to create this file first.
+			lock := filepath.Join(dir, ".IdentityService", b.store+".cae.lockfile")
+			if err := os.Mkdir(lock, 0o700); err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { _ = os.Remove(lock) })
+
+			if err := try(b, s); err == nil || !strings.Contains(err.Error(), "could not be saved") {
+				t.Errorf("got %v", err)
+			}
+			_ = os.Remove(lock)
+			// What is there may be only half written.
+			var need *SignInRequiredError
+			if _, err := restart(b).Resume(t.Context(), account, contoso); !errors.As(err, &need) {
+				t.Errorf("the old tokens are still there: %v", err)
+			}
+			s, _ = signIn(t, b)
+			if err := token(t, s, vaultScope); err != nil {
+				t.Error(err)
+			}
+		})
+	}
+}
+
+// Azure can refuse one scope or tenant and still accept the others.
+func TestRefusalsKeepTheTokens(t *testing.T) {
+	e := &entra{t: t}
+	b := newBrowser(t, e)
+	userSignsIn(t, approves)
+	s, account := signIn(t, b)
+	e.set(func() { e.refuse = func(grant) string { return "invalid_grant" } })
+	var need *SignInRequiredError
+	if _, err := s.Switch(t.Context(), fabrikam); !errors.As(err, &need) {
+		t.Errorf("got %v, want SignInRequiredError", err)
+	}
+	e.set(func() { e.refuse = nil })
+	if _, err := restart(b).Resume(t.Context(), account, contoso); err != nil {
+		t.Errorf("the sign-in is gone: %v", err)
 	}
 }
 
@@ -571,35 +701,5 @@ func TestSignOutDuringASignIn(t *testing.T) {
 	})
 	if len(e.grants) != 0 {
 		t.Errorf("got tokens after signing out: %v", e.grants)
-	}
-}
-
-// On some Linux desktops the program that opens a page ends only when the
-// browser does.
-func TestBrowserLauncherThatDoesNotReturn(t *testing.T) {
-	b := newBrowser(t, &entra{t: t})
-	dir := t.TempDir()
-	pid := filepath.Join(dir, "pid")
-	for _, name := range []string{"open", "xdg-open"} {
-		script(t, filepath.Join(dir, name), `echo $$ > '`+pid+`'; exec sleep 30`)
-	}
-	t.Setenv("PATH", dir+":/usr/bin:/bin")
-	t.Cleanup(func() {
-		raw, _ := os.ReadFile(pid)
-		if n, err := strconv.Atoi(strings.TrimSpace(string(raw))); err == nil {
-			_ = syscall.Kill(n, syscall.SIGKILL)
-		}
-	})
-	start := time.Now()
-	ctx, cancel := context.WithTimeout(t.Context(), 500*time.Millisecond)
-	defer cancel()
-	if _, _, err := b.SignIn(ctx, policy.TokenRequestOptions{}, ""); !errors.Is(err, context.DeadlineExceeded) {
-		t.Errorf("got %v, want context.DeadlineExceeded", err)
-	}
-	if err := b.SignOut(t.Context()); err != nil {
-		t.Error(err)
-	}
-	if d := time.Since(start); d > 5*time.Second {
-		t.Errorf("stuck for %v", d)
 	}
 }

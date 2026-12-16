@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"slices"
 	"strings"
@@ -156,6 +157,35 @@ func TestSessionsStayInTheirTenant(t *testing.T) {
 	}
 	if _, err := first.Credential().GetToken(t.Context(), policy.TokenRequestOptions{Scopes: []string{vaultScope}, TenantID: "x --debug"}); err == nil {
 		t.Error("accepted a malformed tenant ID")
+	}
+}
+
+// Somebody can run "az login" as another user while the app is open.
+func TestSessionNoticesAnotherUser(t *testing.T) {
+	who := "ana"
+	cred := &fakeCredential{get: func(o policy.TokenRequestOptions) (azcore.AccessToken, error) {
+		return always(jwt(t, map[string]any{"tid": o.TenantID, "oid": who + "-in-" + o.TenantID, "upn": who + "@contoso.com"}))(o)
+	}}
+	s, err := Open(t.Context(), MethodCLI, cred, contoso)
+	if err != nil {
+		t.Fatal(err)
+	}
+	get := func(tenant TenantID) error {
+		_, err := s.Credential().GetToken(t.Context(), policy.TokenRequestOptions{Scopes: []string{vaultScope}, TenantID: string(tenant)})
+		return err
+	}
+	if err := errors.Join(get(contoso), get(fabrikam)); err != nil {
+		t.Errorf("the same user, also in another tenant: %v", err)
+	}
+	who = "bob"
+	var changed *OtherUserError
+	if err := get(contoso); !errors.As(err, &changed) || changed.Name != "bob@contoso.com" {
+		t.Errorf("got %v, want OtherUserError for bob", err)
+	}
+
+	cred.get = always("not a token we can read")
+	if err := get(contoso); err != nil {
+		t.Errorf("refused a token for being unreadable: %v", err)
 	}
 }
 

@@ -39,11 +39,14 @@ type fakeCredential struct {
 	err   error
 }
 
-func (f *fakeCredential) GetToken(_ context.Context, o policy.TokenRequestOptions) (azcore.AccessToken, error) {
+func (f *fakeCredential) GetToken(ctx context.Context, o policy.TokenRequestOptions) (azcore.AccessToken, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.asked = append(f.asked, o)
-	return azcore.AccessToken{Token: "token", ExpiresOn: time.Now().Add(time.Hour)}, f.err
+	if f.err != nil {
+		return azcore.AccessToken{}, f.err
+	}
+	return fakeazure.Credential{}.GetToken(ctx, o)
 }
 
 func connect(az *fakeazure.Azure) (*Client, *fakeCredential) {

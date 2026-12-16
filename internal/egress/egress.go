@@ -11,6 +11,7 @@ import (
 	"net/url"
 	"regexp"
 	"strings"
+	"unicode"
 )
 
 // New returns a client that sends allowed requests through base.
@@ -72,6 +73,10 @@ var vaultName = regexp.MustCompile(`^[a-z0-9-]+$`)
 
 func allowed(u *url.URL) bool {
 	if u.Scheme != "https" || u.User != nil || (u.Port() != "" && u.Port() != "443") {
+		return false
+	}
+	// ToLower turns letters like İ into plain ones, but their domains are others.
+	if strings.ContainsFunc(u.Host, func(r rune) bool { return r > unicode.MaxASCII }) {
 		return false
 	}
 	host := strings.ToLower(u.Hostname())

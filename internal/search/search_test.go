@@ -1,9 +1,11 @@
 package search
 
 import (
+	"fmt"
 	"slices"
 	"strings"
 	"testing"
+	"time"
 )
 
 type item struct {
@@ -129,6 +131,27 @@ func TestSpacesInAPatternMatter(t *testing.T) {
 	items := [][]string{{"keyvault"}, {"key vault"}}
 	if got, err := Find(items, `key\ `, Options{Regex: true}); err != nil || !slices.Equal(got, []int{1}) {
 		t.Errorf("got %v, %v", got, err)
+	}
+}
+
+// Go's patterns cannot hang forever, but some are slow enough to look like it.
+func TestSlowPatternsAreGivenUp(t *testing.T) {
+	var items [][]string
+	for i := range 5000 {
+		items = append(items, []string{fmt.Sprintf("payments-service-%04d-production-connection-string", i), "text/plain", "platform-engineering"})
+	}
+	for _, query := range []string{"(.?){1000}x", `(\pL?\PL?.?){1000}~`} {
+		start := time.Now()
+		got, err := Find(items, query, Options{Regex: true})
+		if err != nil && got != nil {
+			t.Errorf("%s: gave up, but still returned %d items", query, len(got))
+		}
+		if d := time.Since(start); d > 5*time.Second {
+			t.Errorf("%s: took %v", query, d)
+		}
+	}
+	if got, err := Find(items, "production.*string$", Options{Regex: true}); err != nil || len(got) != len(items) {
+		t.Errorf("a usual pattern found %d of %d, %v", len(got), len(items), err)
 	}
 }
 

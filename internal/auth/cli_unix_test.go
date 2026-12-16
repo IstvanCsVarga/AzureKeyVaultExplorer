@@ -102,6 +102,38 @@ func TestFromCLIFails(t *testing.T) {
 	}
 }
 
+// On Windows az is a batch file. The shell that runs it would take the part
+// after an & as another command, and a vault chooses the scope.
+func TestCLIOnlyGetsPlainArguments(t *testing.T) {
+	token := jwt(t, map[string]any{"tid": string(contoso), "oid": "o1", "upn": "ana@contoso.com"})
+	calls := fakeAz(t, "cat <<'J'\n"+tokenJSON(token, time.Hour)+"\nJ")
+	s, err := FromCLI(t.Context(), contoso)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, odd := range []string{"&calc", "|calc", ">file", "^", "%PATH%", "!PATH!", `"`, "'", " --debug", ";calc", "$(calc)", "`calc`", "\ncalc", "ö"} {
+		if _, err := s.Credential().GetToken(t.Context(), policy.TokenRequestOptions{Scopes: []string{"https://vault.azure.net/" + odd + "/.default"}}); err == nil {
+			t.Errorf("got a token for %q", odd)
+		}
+	}
+	if got := calls(); len(got) != 1 {
+		t.Errorf("az was started with %q", got[1:])
+	}
+}
+
+// Something that az starts can keep its output open after az has finished.
+func TestFromCLIDoesNotWaitForOthers(t *testing.T) {
+	token := jwt(t, map[string]any{"tid": string(contoso), "oid": "o1", "upn": "ana@contoso.com"})
+	fakeAz(t, "sleep 4 &\ncat <<'J'\n"+tokenJSON(token, time.Hour)+"\nJ")
+	start := time.Now()
+	if _, err := FromCLI(t.Context(), contoso); err != nil {
+		t.Error(err)
+	}
+	if d := time.Since(start); d > 3*time.Second {
+		t.Errorf("took %v", d)
+	}
+}
+
 func TestFromCLIHangs(t *testing.T) {
 	old := cliTimeout
 	cliTimeout = 300 * time.Millisecond
@@ -158,6 +190,50 @@ func TestFindCLIAsksTheLoginShell(t *testing.T) {
 	}
 	if strings.Contains(got.path, ":.:") {
 		t.Errorf("kept a relative folder, which would run az from the current one: %s", got.path)
+	}
+}
+
+// Shells do not agree on the flags for this. The ones that are not installed
+// are skipped.
+func TestFindCLIAsksAnyShell(t *testing.T) {
+	for _, shell := range []string{"/bin/zsh", "/bin/bash", "/bin/sh", "/bin/ksh", "/bin/tcsh", "/usr/bin/fish"} {
+		t.Run(filepath.Base(shell), func(t *testing.T) {
+			if _, err := os.Stat(shell); err != nil {
+				t.Skip(err)
+			}
+			isolate(t)
+			home := t.TempDir()
+			az := script(t, filepath.Join(home, "az"), "")
+			for file, line := range map[string]string{
+				".profile":                 `export PATH="$HOME:$PATH"`,
+				".zprofile":                `export PATH="$HOME:$PATH"`,
+				".login":                   `setenv PATH "${HOME}:$PATH"`,
+				".config/fish/config.fish": `set -x PATH $HOME $PATH`,
+			} {
+				file = filepath.Join(home, file)
+				if err := os.MkdirAll(filepath.Dir(file), 0o700); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(file, []byte(line+"\n"), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			t.Setenv("HOME", home)
+			t.Setenv("SHELL", shell)
+			if got, err := findCLI(t.Context()); err != nil || got.az != az {
+				t.Errorf("got %+v, %v", got, err)
+			}
+		})
+	}
+}
+
+func TestGivingUpOnFindingTheCLI(t *testing.T) {
+	isolate(t)
+	t.Setenv("SHELL", script(t, filepath.Join(t.TempDir(), "shell"), "sleep 30"))
+	ctx, cancel := context.WithTimeout(t.Context(), 200*time.Millisecond)
+	defer cancel()
+	if _, err := findCLI(ctx); !errors.Is(err, context.DeadlineExceeded) {
+		t.Errorf("got %v, want context.DeadlineExceeded", err)
 	}
 }
 

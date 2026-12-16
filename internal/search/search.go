@@ -8,6 +8,7 @@ import (
 	"regexp/syntax"
 	"slices"
 	"strings"
+	"time"
 	"unicode/utf8"
 )
 
@@ -16,8 +17,11 @@ type Options struct {
 	CaseSensitive bool `json:"caseSensitive"`
 }
 
-// maxQuery keeps a pasted text from taking seconds to search for.
-const maxQuery = 256
+// Without limits, a pasted text or an unlucky pattern could take minutes.
+const (
+	maxQuery = 256
+	maxTime  = time.Second
+)
 
 // Find returns the positions of the items that match. An item is given as the
 // texts to search in.
@@ -35,7 +39,7 @@ func Find(items [][]string, query string, o Options) ([]int, error) {
 			return nil, err
 		}
 		blank := strings.TrimSpace(query) == ""
-		return where(items, func(texts []string) bool { return blank || slices.ContainsFunc(texts, re.MatchString) }), nil
+		return where(items, func(texts []string) bool { return blank || slices.ContainsFunc(texts, re.MatchString) })
 	}
 
 	whole := func(texts []string) string { return strings.Join(texts, " ") }
@@ -44,30 +48,33 @@ func Find(items [][]string, query string, o Options) ([]int, error) {
 		whole = func(texts []string) string { return strings.ToLower(strings.Join(texts, " ")) }
 	}
 	terms := strings.Fields(query)
-	found := where(items, func(texts []string) bool {
+	found, err := where(items, func(texts []string) bool {
 		text := whole(texts)
 		return !slices.ContainsFunc(terms, func(term string) bool { return !strings.Contains(text, term) })
 	})
 	// Forgiving typos would also forgive the wrong case, so not if case matters.
-	if len(found) > 0 || o.CaseSensitive {
-		return found, nil
+	if err != nil || len(found) > 0 || o.CaseSensitive {
+		return found, err
 	}
 	terms = words(query)
 	return where(items, func(texts []string) bool {
 		text := whole(texts)
 		among := words(text)
 		return !slices.ContainsFunc(terms, func(term string) bool { return !strings.Contains(text, term) && !resembles(among, term) })
-	}), nil
+	})
 }
 
-func where(items [][]string, match func([]string) bool) []int {
-	found := []int{}
+func where(items [][]string, match func([]string) bool) ([]int, error) {
+	found, start := []int{}, time.Now()
 	for i, texts := range items {
+		if time.Since(start) > maxTime {
+			return nil, errors.New("this takes too long to search for, try something simpler")
+		}
 		if match(texts) {
 			found = append(found, i)
 		}
 	}
-	return found
+	return found, nil
 }
 
 func pattern(query string, caseSensitive bool) (*regexp.Regexp, error) {

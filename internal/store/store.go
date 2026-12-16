@@ -4,6 +4,7 @@ package store
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -40,22 +41,33 @@ type Store struct {
 }
 
 // Open reads settings from path, or starts from defaults if there are none. An
-// unreadable file is moved aside rather than overwritten.
+// unreadable file is moved aside rather than overwritten. The store can be used
+// even if there is an error.
 func Open(path string) (*Store, error) {
 	st := &Store{path: path, s: defaults()}
 	b, err := os.ReadFile(path)
 	if errors.Is(err, fs.ErrNotExist) {
 		return st, nil
 	}
-	if err != nil {
-		return nil, err
+	s := defaults()
+	if err == nil {
+		err = json.Unmarshal(b, &s)
 	}
-	if json.Unmarshal(b, &st.s) != nil {
-		st.s = defaults()
-		return st, os.Rename(path, path+".bad")
+	if err == nil {
+		st.s = repair(s)
+		return st, nil
 	}
-	st.s = repair(st.s)
-	return st, nil
+	bad := path + ".bad"
+	for n := 2; ; n++ {
+		if _, err := os.Lstat(bad); err != nil {
+			break
+		}
+		bad = fmt.Sprintf("%s.bad%d", path, n)
+	}
+	if moved := os.Rename(path, bad); moved != nil {
+		return st, fmt.Errorf("the settings could not be read: %w", errors.Join(err, moved))
+	}
+	return st, fmt.Errorf("the settings could not be read, so they were moved to %s: %w", bad, err)
 }
 
 // repair replaces values that mean nothing with defaults.
@@ -96,15 +108,22 @@ func (st *Store) Update(change func(*Settings)) error {
 	if err != nil {
 		return err
 	}
-	if err := os.MkdirAll(filepath.Dir(st.path), 0o700); err != nil {
+	dir := filepath.Dir(st.path)
+	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return err
 	}
-	// Write then rename, so a crash can't leave half a file.
-	tmp := st.path + ".tmp"
-	if err := os.WriteFile(tmp, b, 0o600); err != nil {
+	// Write then rename, so a crash can't leave half a file. Without the sync, a
+	// power cut can still leave an empty one.
+	tmp, err := os.CreateTemp(dir, "settings-*.tmp") // only this user can read it
+	if err != nil {
 		return err
 	}
-	if err := os.Rename(tmp, st.path); err != nil {
+	defer os.Remove(tmp.Name()) // if it still has that name
+	_, err = tmp.Write(b)
+	if err := errors.Join(err, tmp.Sync(), tmp.Close()); err != nil {
+		return err
+	}
+	if err := os.Rename(tmp.Name(), st.path); err != nil {
 		return err
 	}
 	st.s = next

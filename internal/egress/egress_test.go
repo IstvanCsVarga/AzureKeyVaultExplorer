@@ -42,6 +42,10 @@ func TestAllowed(t *testing.T) {
 		"https://evilvault.azure.net/",
 		"https://myvault.vault.azure.net./",
 		"https://my_vault.vault.azure.net/",
+		// In lower case these look like the real names, but they lead elsewhere.
+		"https://login.m\u0130crosoftonline.com/",
+		"https://\u0130.vault.azure.net/",
+		"https://\u212a.vault.azure.net/", // the sign for kelvin
 		"https://localhost/", "https://169.254.169.254/metadata/identity", "file:///etc/passwd",
 	} {
 		if allowed(parse(t, bad)) {

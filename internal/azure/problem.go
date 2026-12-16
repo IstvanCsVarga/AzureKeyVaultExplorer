@@ -31,8 +31,9 @@ const (
 	NotFound    Reason = "not-found"
 	Disabled    Reason = "disabled"
 	Throttled   Reason = "throttled"
-	SignIn      Reason = "sign-in" // Azure wants to hear from the user
-	NoCLI       Reason = "no-cli"  // the Azure CLI is not installed
+	SignIn      Reason = "sign-in"    // Azure wants to hear from the user
+	NoCLI       Reason = "no-cli"     // the Azure CLI is not installed
+	OtherUser   Reason = "other-user" // the Azure CLI is signed in as someone else by now
 	Other       Reason = "other"
 )
 

@@ -1,11 +1,13 @@
 package auth
 
 import (
+	"bytes"
 	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"strings"
 	"sync"
@@ -74,8 +76,8 @@ func (b *Browser) SignIn(ctx context.Context, request policy.TokenRequestOptions
 	select {
 	case err = <-done:
 	case <-waiting.Done():
-		// Authenticate can be stuck: on some Linux desktops the program that
-		// opens the page ends only when the browser does.
+		// Authenticate can be stuck: it does not return before every request to
+		// its port has ended, and any program can send one.
 		err = waiting.Err()
 	}
 	switch {
@@ -135,6 +137,15 @@ func (b *Browser) SignOut(ctx context.Context) error {
 	return deleteTokens(ctx, b.store)
 }
 
+// discard deletes stored tokens that cannot be read, such as a file that was cut
+// short when the disk was full. Microsoft's library would fail at it in every
+// sign-in, and delete nothing.
+func (b *Browser) discard(ctx context.Context) {
+	b.storing.Lock()
+	defer b.storing.Unlock()
+	_ = deleteTokens(context.WithoutCancel(ctx), b.store)
+}
+
 // credential reports whether the tokens it gets will be stored.
 func (b *Browser) credential(record azidentity.AuthenticationRecord, hint string) (*browserCredential, bool, error) {
 	store, storeErr := cache.New(&cache.Options{Name: b.store})
@@ -185,14 +196,10 @@ func (c *browserCredential) use(ctx context.Context, request policy.TokenRequest
 	running, cancel := context.WithCancel(ctx)
 	defer cancel()
 	defer context.AfterFunc(c.signedIn, cancel)()
-	state := operation{credential: c}
-	defer func() {
-		if state.storing {
-			c.browser.storing.RUnlock()
-		}
-	}()
-	err := op(context.WithValue(running, operationKey{}, &state))
+	state := operation{credential: c, cancel: cancel}
+	err := state.run(running, op)
 	var required *azidentity.AuthenticationRequiredError
+	silent := errors.As(err, &required)
 	switch {
 	case err == nil:
 		return nil
@@ -202,10 +209,25 @@ func (c *browserCredential) use(ctx context.Context, request policy.TokenRequest
 		return signedOut
 	case state.failed != nil:
 		return state.failed
-	case errors.As(err, &required):
+	case state.refused && silent:
 		return &SignInRequiredError{request, errors.New("your sign-in has expired, or Azure wants to check that it is still you")}
+	case state.refused:
+		return readable(err)
+	case state.storing && silent:
+		c.browser.discard(ctx)
+		return &SignInRequiredError{request, errors.New("your sign-in could not be saved on this computer, its disk may be full")}
+	case state.storing:
+		c.browser.discard(ctx)
+		return fmt.Errorf("the sign-in could not be saved on this computer: %w", readable(err))
+	case silent: // Azure was not even asked
+		c.browser.discard(ctx)
+		return &SignInRequiredError{request, errors.New("there is no saved sign-in")}
+	case strings.Contains(err.Error(), "could not open the browser"):
+		return errors.New("could not open the browser")
 	}
-	return readable(err)
+	// Any website can send an answer to the port that waits for the browser, so
+	// don't repeat what it says.
+	return errors.New("the sign-in was not finished in the browser")
 }
 
 // readable drops what Microsoft's libraries put into an error: whole responses,
@@ -225,11 +247,28 @@ func readable(err error) error {
 	return errors.New(strings.TrimPrefix(first, "InteractiveBrowserCredential: "))
 }
 
+// storeTimeout is for writing down new tokens. It is long, because macOS may
+// ask the user first.
+var storeTimeout = time.Minute
+
 // operation is a sign-in or token request in progress.
 type operation struct {
 	credential *browserCredential
-	storing    bool  // holds Browser.storing
-	failed     error // why the last HTTP request failed, if it did
+	cancel     context.CancelFunc
+	storing    bool // asked for tokens, and holds Browser.storing
+	// What became of the last HTTP request: it failed, or Azure said no, or
+	// neither.
+	failed  error
+	refused bool
+}
+
+func (op *operation) run(ctx context.Context, do func(context.Context) error) error {
+	defer func() {
+		if op.storing {
+			op.credential.browser.storing.RUnlock()
+		}
+	}()
+	return do(context.WithValue(ctx, operationKey{}, op))
 }
 
 type operationKey struct{}
@@ -240,7 +279,8 @@ type observer struct{ client *http.Client }
 func (o observer) Do(r *http.Request) (*http.Response, error) {
 	op := r.Context().Value(operationKey{}).(*operation)
 	// Tokens only come in as the answer to a POST, and are stored right after.
-	if r.Method == http.MethodPost && !op.storing {
+	wantsToken := r.Method == http.MethodPost
+	if wantsToken && !op.storing {
 		op.credential.browser.storing.RLock()
 		op.storing = true
 	}
@@ -248,9 +288,32 @@ func (o observer) Do(r *http.Request) (*http.Response, error) {
 		return nil, err
 	}
 	resp, err := o.client.Do(r)
-	op.failed = err
-	if err == nil && (resp.StatusCode == http.StatusTooManyRequests || resp.StatusCode >= 500) {
-		op.failed = fmt.Errorf("Microsoft's sign-in service answered %s", resp.Status)
+	var body []byte
+	if err == nil {
+		body, err = io.ReadAll(resp.Body)
+		_ = resp.Body.Close()
 	}
-	return resp, err
+	op.failed, op.refused = err, false
+	if err != nil {
+		return nil, err
+	}
+	resp.Body = io.NopCloser(bytes.NewReader(body))
+
+	var answer struct {
+		Error string `json:"error"`
+		Token string `json:"access_token"`
+	}
+	err = json.Unmarshal(body, &answer)
+	switch status := resp.StatusCode; {
+	case err == nil && status < 300 && !wantsToken:
+	case err == nil && status < 300 && answer.Token != "":
+		// All that is left is to store it. Microsoft's library would try that
+		// for as long as it may if what is stored already is damaged.
+		time.AfterFunc(storeTimeout, op.cancel)
+	case err == nil && answer.Error != "" && answer.Error != "temporarily_unavailable" && status < 500 && status != http.StatusTooManyRequests:
+		op.refused = true
+	default:
+		op.failed = fmt.Errorf("Microsoft's sign-in service gave no usable answer (%s)", resp.Status)
+	}
+	return resp, nil
 }

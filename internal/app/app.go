@@ -43,6 +43,7 @@ type Options struct {
 	OpenURL   func(string) error // shows a web page in the user's browser
 	Version   string
 	Demo      bool
+	Notice    string // something the user should know at the start
 }
 
 type Service struct {
@@ -114,6 +115,9 @@ func (s *Service) explain(c *connection, err error, tenant auth.TenantID) *Probl
 	}
 	if errors.Is(err, auth.ErrNoCLI) {
 		return &Problem{Reason: azure.NoCLI, Message: err.Error()}
+	}
+	if other := (*auth.OtherUserError)(nil); errors.As(err, &other) {
+		return &Problem{Reason: azure.OtherUser, Message: other.Error()}
 	}
 	p := azure.Explain(err)
 	return &Problem{Reason: p.Reason, Message: p.Message, Address: p.Address}
@@ -265,11 +269,12 @@ type Settings struct {
 	Pins             []string `json:"pins"`
 	Version          string   `json:"version"`
 	Demo             bool     `json:"demo"`
+	Notice           string   `json:"notice"`
 }
 
 func (s *Service) Settings() Settings {
 	v := s.o.Store.Get()
-	return Settings{v.Theme, v.ClipboardSeconds, v.Pins, s.o.Version, s.o.Demo}
+	return Settings{v.Theme, v.ClipboardSeconds, v.Pins, s.o.Version, s.o.Demo, s.o.Notice}
 }
 
 func (s *Service) SetTheme(theme string) error {
@@ -375,7 +380,7 @@ func (s *Service) Copy(ctx context.Context, vault, name, version string) (int, e
 }
 
 // ClearClipboard removes a copied secret right away.
-func (s *Service) ClearClipboard() { s.o.Clipboard.Flush() }
+func (s *Service) ClearClipboard() error { return s.fail(nil, s.o.Clipboard.Flush()) }
 
 func (s *Service) KeyDetails(ctx context.Context, vault, name, version string) (azure.KeyInfo, error) {
 	c, err := s.current()
