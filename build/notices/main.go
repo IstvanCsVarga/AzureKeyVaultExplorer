@@ -4,10 +4,12 @@ package main
 
 import (
 	"cmp"
+	_ "embed"
 	"encoding/json"
 	"errors"
 	"flag"
 	"fmt"
+	"io/fs"
 	"log"
 	"os"
 	"os/exec"
@@ -18,7 +20,13 @@ import (
 	"strings"
 )
 
-const app = "github.com/IstvanCsVarga/strongroom"
+const (
+	app   = "github.com/IstvanCsVarga/strongroom"
+	wails = "github.com/wailsapp/wails/v3"
+)
+
+//go:embed windows.txt
+var leftOut string // licences that Wails should have
 
 // part is something in the app that somebody else wrote.
 type part struct{ name, text string }
@@ -32,8 +40,8 @@ func main() {
 	if err != nil {
 		log.Fatal(err)
 	}
-	wails := slices.IndexFunc(parts, func(p part) bool { return strings.HasPrefix(p.name, "github.com/wailsapp/wails/v3 ") })
-	page, err := npmParts("frontend", map[string]string{"@wailsio/runtime": parts[wails].text})
+	i := slices.IndexFunc(parts, func(p part) bool { return strings.HasPrefix(p.name, wails+" ") })
+	page, err := npmParts("frontend", map[string]string{"@wailsio/runtime": parts[i].text})
 	if err != nil {
 		log.Fatal(err)
 	}
@@ -44,8 +52,15 @@ func main() {
 
 func goParts(goos string) ([]part, error) {
 	texts := map[string][]string{}
+	add := func(name string, more ...string) {
+		for _, text := range more {
+			if !slices.Contains(texts[name], text) {
+				texts[name] = append(texts[name], text)
+			}
+		}
+	}
 	for _, arch := range []string{"amd64", "arm64"} {
-		cmd := exec.Command("go", "list", "-e", "-deps", "-tags=production", "-json=Dir,ImportPath,Module,Standard,Root", app)
+		cmd := exec.Command("go", "list", "-e", "-deps", "-tags=production", "-json=Dir,ImportPath,Module,Standard,Root,GoFiles,CgoFiles,CFiles,HFiles,MFiles,SFiles", app)
 		cmd.Env = append(os.Environ(), "GOOS="+goos, "GOARCH="+arch, "CGO_ENABLED=1")
 		cmd.Stderr = os.Stderr
 		found, err := cmd.Output()
@@ -54,9 +69,10 @@ func goParts(goos string) ([]part, error) {
 		}
 		for list := json.NewDecoder(strings.NewReader(string(found))); list.More(); {
 			var p struct {
-				Dir, ImportPath, Root string
-				Standard              bool
-				Module                *struct {
+				Dir, ImportPath, Root                             string
+				GoFiles, CgoFiles, CFiles, HFiles, MFiles, SFiles []string
+				Standard                                          bool
+				Module                                            *struct {
 					Path, Version, Dir string
 					Replace            *struct{ Version string }
 				}
@@ -78,9 +94,20 @@ func goParts(goos string) ([]part, error) {
 			if err != nil {
 				return nil, fmt.Errorf("%s: %w", name, err)
 			}
-			if !slices.Contains(texts[name], text) {
-				texts[name] = append(texts[name], text)
+			add(name, text)
+			if goos == "windows" && strings.HasPrefix(name, wails+" ") {
+				add(name, leftOut)
+				text += leftOut
 			}
+			files := slices.Concat(p.GoFiles, p.CgoFiles, p.CFiles, p.HFiles, p.MFiles, p.SFiles)
+			for i := range files {
+				files[i] = filepath.Join(p.Dir, files[i])
+			}
+			others, err := unnamed(text, files)
+			if err != nil {
+				return nil, err
+			}
+			add(name, others...)
 		}
 	}
 	var parts []part
@@ -114,14 +141,36 @@ func npmParts(dir string, known map[string]string) ([]part, error) {
 			continue
 		}
 		name := path[strings.LastIndex(path, "node_modules/")+len("node_modules/"):]
+		place := filepath.Join(dir, filepath.FromSlash(path))
 		text := known[name]
 		if text == "" {
-			place := filepath.Join(dir, filepath.FromSlash(path))
 			if text, err = licences(place, place); err != nil {
 				return nil, fmt.Errorf("%s: %w", path, err)
 			}
 		}
 		parts = append(parts, part{name + " " + p.Version, text})
+		var files []string
+		err := filepath.WalkDir(place, func(path string, d fs.DirEntry, err error) error {
+			switch {
+			case err != nil:
+				return err
+			case d.IsDir() && d.Name() == "node_modules":
+				return fs.SkipDir
+			case !d.IsDir() && strings.HasSuffix(path, "js"):
+				files = append(files, path)
+			}
+			return nil
+		})
+		if err != nil {
+			return nil, err
+		}
+		others, err := unnamed(text, files)
+		if err != nil {
+			return nil, err
+		}
+		for _, text := range others {
+			parts = append(parts, part{name + " " + p.Version, text})
+		}
 	}
 	return parts, nil
 }
@@ -157,6 +206,51 @@ func licences(dir, top string) (string, error) {
 	return strings.Join(texts, "\n\n"), nil
 }
 
+var (
+	comment = regexp.MustCompile(`(?s:/\*.*?\*/)|(?m:^[ \t]*//.*\n?)+`)
+	marks   = regexp.MustCompile(`(?m)^[ \t]*(/\*+!?|\*+/|\*|//+)?[ \t]?|[ \t]*\*/$`)
+	// holder is who stands in a line such as "copyright (c) 2015 by ana. all rights reserved."
+	holder = regexp.MustCompile(`copyright\s+(?:\(c\)|©|\d{4})(?:\(c\)|©|[-–,\s\d])*(?:by\s+)?(.+)`)
+)
+
+// unnamed returns the comments in files that give the copyright to somebody
+// whom licence does not name.
+func unnamed(licence string, files []string) ([]string, error) {
+	licence = strings.ToLower(licence)
+	var found []string
+	for _, file := range files {
+		code, err := os.ReadFile(file)
+		if err != nil {
+			return nil, err
+		}
+		if !namesOthers(string(code), licence) {
+			continue
+		}
+		for _, c := range comment.FindAllString(string(code), -1) {
+			text := strings.TrimSpace(marks.ReplaceAllString(c, ""))
+			if namesOthers(text, licence) && !slices.Contains(found, text) {
+				found = append(found, text)
+			}
+		}
+	}
+	return found, nil
+}
+
+func namesOthers(text, licence string) bool {
+	for line := range strings.Lines(strings.ToLower(text)) {
+		if !strings.Contains(line, "copyright") {
+			continue
+		}
+		if line := holder.FindStringSubmatch(line); line != nil {
+			name, _, _ := strings.Cut(line[1], "all rights reserved")
+			if !strings.Contains(licence, strings.Trim(name, " .,*/")) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 // together writes every text once, below the names that it applies to.
 func together(parts []part) string {
 	names := map[string][]string{}
@@ -168,7 +262,9 @@ func together(parts []part) string {
 		slices.Sort(all)
 		blocks = append(blocks, [2]string{strings.Join(all, "\n"), text})
 	}
-	slices.SortFunc(blocks, func(a, b [2]string) int { return cmp.Compare(strings.ToLower(a[0]), strings.ToLower(b[0])) })
+	slices.SortFunc(blocks, func(a, b [2]string) int {
+		return cmp.Or(cmp.Compare(strings.ToLower(a[0]), strings.ToLower(b[0])), cmp.Compare(a[1], b[1]))
+	})
 	var out strings.Builder
 	out.WriteString("Strongroom contains work of others. Their licences follow.\n")
 	for _, b := range blocks {
