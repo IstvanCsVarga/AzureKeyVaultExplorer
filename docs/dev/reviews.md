@@ -171,3 +171,37 @@ Two reviewers, working separately. The first found 11 problems, the second 17, a
 **What held.** No change without a yes, one question at a time, and no yes that comes too late. Unlisted vaults are not contacted before the yes. Typed secrets never reached the clipboard or the middle mouse button, 12 difficult texts pasted with Ctrl+V arrived exactly, and malformed calls never showed the value. Both ways to get access work with the keyboard alone. No data race, and nothing runs over the edge at 820 × 520.
 
 Afterwards 60 lines of the Go code and 202 of the page were broken one at a time, and the protections of the window in the real window. One breakage went unnoticed, and that one has no effect.
+
+## Step 7: packages, CI, proxies, texts
+
+Two reviewers, working separately. The first found 6 problems, the second 16, and 5 of them are the same. Each was checked again before anything was changed, by running it or in the source.
+
+**Intent.** The packages install, start, update and go away cleanly, with the protections and licences that the texts promise, and say nothing about the computer that built them. CI notices what is broken. Nobody outside gets the right to write, or changes a release. Strongroom follows the proxy as it is set and tells it nothing but the host, and odd settings neither crash nor stop it. After an update on macOS nobody is asked for a password, and the reason for signing in again is clear. Every statement and command in the texts is true.
+
+**Fixed**
+
+| Finding | Severity | Fix |
+|---|---|---|
+| A pull request could bring another package into the page, or one from another server, and the check of the npm packages said that nothing was wrong | high | The name comes from the place of the package, and a second lock file is refused: `.github/npm-lock.mjs`, tried with both pull requests |
+| On Ubuntu, a crash gave the app's memory to Apport, which writes it to the disk | high | The limit for such files is 1, which stops both: `TestCrashesLeaveNoMemoryBehind` |
+| What a proxy says and what stands in a stranger's certificate was shown as the reason why something had failed | medium | `TestProxiesThatRefuse`, `TestCertificatesOfStrangers` |
+| On a full disk, an update on Windows removed the old version and left a part of the new one | medium | All files are written first, then swapped in: `TestInstaller` |
+| CI tried the package for Fedora in a container that could have changed the packages before they were uploaded, and took whatever image had that name | medium | It is pinned and can only read them: `build.yml` |
+| Proxies with `https://` and `socks=` in the settings of Windows, and a script that stands in the settings of macOS itself, did not count | medium | `TestProxySettingsOfWindows`, `TestProxySettingsOfMacOS` |
+| The scripts that try the packages passed an app without a window, one with an empty page, and on macOS a program that does nothing | medium | They want to see the page at work: `build/linux/check.sh`, `build/darwin/check.sh`, `TestInstaller` |
+| If the first start after an update on macOS was offline, the reason for signing in again never appeared | low | `TestTokensOfAnotherVersion` |
+| On a busy computer, the list of checksums could contain itself | low | `release.yml` |
+| The .rpm named the computer that had built it, and left a folder behind | low | `nfpm.yaml` |
+| The notices missed licences that only stand in somebody's code | low | `TestGoParts`, `TestUnnamed` |
+| `wails3 dev` never showed a change of the page | low | It builds the app again: `config.yml` |
+| Four statements in the texts were wrong: that nobody on the network can offer a script for proxies, how `NO_PROXY` counts, what Xwayland is called on Fedora, and that `apt remove` leaves nothing | low | Corrected. The first one was only wrong for macOS |
+
+**Found while fixing this**
+
+- In the high contrast mode of Windows, nothing showed which item, tab or vault was chosen.
+- `wails3 dev` would have missed every change in a checkout below a folder called `src`.
+- The first version of the check for a window also counted an invisible one, which every GTK program has.
+
+**Dropped.** Nothing.
+
+**What held.** Installing, starting and removing on fresh systems, the hardened runtime, the sandbox of the page, and what the workflows may do. A proxy only learned the host, and no password of a proxy got into an error. A locked keychain cost nobody their sign-in.

@@ -46,7 +46,7 @@ If your problem is not here, [ask](https://github.com/IstvanCsVarga/AzureKeyVaul
 
 ## Networks and proxies
 
-On macOS and Windows, Strongroom uses the proxy from the system's settings, also if a script chooses it. It does not look for a proxy by itself, which Windows calls detecting the settings. The variables `HTTPS_PROXY` and `NO_PROXY` come first, and on Linux there is nothing else. Strongroom does not ask for the password that some proxies want.
+On macOS and Windows, Strongroom uses the proxy from the system's settings, also if a script chooses it. It leaves out what Windows calls detecting the settings, because that asks the network for a script, and anybody there can answer. If the variable `HTTPS_PROXY` is set, that proxy counts instead, except for the hosts in `NO_PROXY`. On Linux this is the only way. Strongroom does not ask for the password that some proxies want.
 
 If your company looks into encrypted traffic, its certificate has to be among those that your system trusts.
 
@@ -58,7 +58,7 @@ If your company looks into encrypted traffic, its certificate has to be among th
 
 **Your clipboard manager keeps secrets.** Strongroom marks them as secret, and most managers respect that. If yours does not, look for a setting that ignores Strongroom.
 
-**"This desktop does not let Strongroom use the clipboard in the background."** GNOME on Wayland only lets the window in front use the clipboard, so a secret could not be cleared. Install `xwayland` with your package manager, then start Strongroom again.
+**"This desktop does not let Strongroom use the clipboard in the background."** GNOME on Wayland only lets the window in front use the clipboard, so a secret could not be cleared. Install `xwayland` with your package manager, on Fedora `xorg-x11-server-Xwayland`, then start Strongroom again.
 
 ## The log
 
@@ -85,7 +85,7 @@ rm -rf ~/Library/{Caches,WebKit}/io.github.istvancsvarga.strongroom
 defaults delete io.github.istvancsvarga.strongroom
 ```
 
-**Linux:** `sudo apt remove strongroom` or `sudo dnf remove strongroom`. To remove what it has saved as well:
+**Linux:** `sudo apt purge strongroom` or `sudo dnf remove strongroom`. To remove what it has saved as well:
 
 ```sh
 rm -rf ~/.config/Strongroom ~/.cache/Strongroom
