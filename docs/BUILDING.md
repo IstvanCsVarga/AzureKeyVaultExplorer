@@ -25,7 +25,7 @@ wails3 build
 bin/strongroom
 ```
 
-While you work on it, `wails3 dev` runs the app and reloads it after every change.
+While you work on it, `wails3 dev` runs the app, and builds and starts it again after every change.
 
 Ubuntu 24.04 and newer only let installed programs make the sandbox in which WebKit keeps the page. To run your own build there, lift that until the next restart: `sudo sysctl kernel.apparmor_restrict_unprivileged_userns=0`
 

@@ -127,13 +127,9 @@ tasks:
       - mkdir -p bin
       - go run ./build/notices -os {{.GOOS}} -out bin/THIRD-PARTY-NOTICES.txt
 
-  # Both are for "wails3 dev".
-  dev:page:
-    internal: true
-    dir: frontend
-    cmds:
-      - npm run dev
+  # For "wails3 dev", which expects a server for the page. The app would not let
+  # the page talk to one.
   run:
     internal: true
     cmds:
-      - bin/strongroom{{exeExt}}
+      - FRONTEND_DEVSERVER_URL= bin/strongroom{{exeExt}}

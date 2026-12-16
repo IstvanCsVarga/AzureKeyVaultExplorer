@@ -6,15 +6,13 @@ dev_mode:
   log_level: warn
   debounce: 1000
   ignore:
-    dir: [.git, bin, frontend, node_modules, src]
-    file: ['*_test.go']
-    watched_extension: ['*.go']
+    dir: [.git, bin, node_modules, bindings, dist]
+    file: ['*_test.go', '*.test.ts', '*.test.tsx']
+    watched_extension: ['*.go', '*.ts', '*.tsx', '*.css', '*.html']
     git_ignore: true
   executes:
     - cmd: wails3 build DEV=true
       type: blocking
-    - cmd: wails3 task dev:page
-      type: background
     - cmd: wails3 task run
       type: primary
       exit_policy: shutdown

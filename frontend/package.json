@@ -4,7 +4,6 @@
   "version": "2.0.0",
   "type": "module",
   "scripts": {
-    "dev": "vite",
     "build:dev": "tsc && vite build --minify false --mode development",
     "build": "tsc && vite build --mode production",
     "test": "vitest run"
