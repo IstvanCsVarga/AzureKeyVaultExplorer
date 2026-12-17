@@ -778,7 +778,6 @@ button.quiet:hover {
   overscroll-behavior: contain;
   overflow-anchor: none; /* the table sees to that itself */
   outline-offset: -2px;
-  container-type: inline-size;
 }
 .table:focus-visible:has([aria-selected="true"]) {
   outline: 0;
@@ -794,7 +793,6 @@ button.quiet:hover {
 }
 .row {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) 200px 116px 42px;
   align-items: center;
   height: 32px;
   padding-left: 16px;
@@ -839,8 +837,7 @@ button.quiet:hover {
 .row[aria-selected="true"] {
   --quiet: var(--text); /* muted is too faint on this */
 }
-.row .expires,
-.row .updated {
+.row .more {
   color: var(--quiet);
 }
 .row .actions {
@@ -883,30 +880,13 @@ button.quiet:hover {
   font-size: 12px;
   color: var(--muted);
 }
-.head button .icon {
+.head [aria-sort] .icon {
   width: 12px;
   height: 12px;
 }
 .head [aria-sort="ascending"] .icon {
   transform: rotate(180deg);
 }
-@container (max-width: 560px) {
-  .row {
-    grid-template-columns: minmax(0, 1fr) 160px 42px;
-  }
-  .row .updated {
-    display: none;
-  }
-}
-@container (max-width: 400px) {
-  .row {
-    grid-template-columns: minmax(0, 1fr) 42px;
-  }
-  .row .expires {
-    display: none;
-  }
-}
-
 /* An item */
 .details {
   flex: none;
@@ -1235,6 +1215,22 @@ form > .buttons p {
 }
 .choices .icon {
   color: var(--accent);
+}
+.columns {
+  margin: 12px 0 0;
+  padding: 0;
+  list-style: none;
+}
+.columns li {
+  display: flex;
+  align-items: center;
+  height: 32px;
+}
+.columns label {
+  flex: 1;
+}
+.columns .up .icon {
+  transform: rotate(180deg);
 }
 .deleted {
   margin: 12px 0 0;

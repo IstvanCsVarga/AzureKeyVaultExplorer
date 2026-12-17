@@ -4,6 +4,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -181,5 +182,23 @@ func TestEveryUnreadableFileIsKept(t *testing.T) {
 	}
 	if kept, _ := filepath.Glob(path + "?*"); len(kept) != 3 {
 		t.Errorf("kept %v", kept)
+	}
+}
+
+func TestColumns(t *testing.T) {
+	for saved, want := range map[string][]string{
+		`{}`:               {"expires", "updated"}, // also the file of an older Strongroom
+		`{"columns":null}`: {"expires", "updated"},
+		`{"columns":[]}`:   {},
+		`{"columns":["tags","value","type","tags"]}`: {"tags", "type"},
+	} {
+		path := filepath.Join(t.TempDir(), "settings.json")
+		if err := os.WriteFile(path, []byte(saved), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		s, err := Open(path)
+		if got := s.Get().Columns; err != nil || got == nil || !slices.Equal(got, want) {
+			t.Errorf("%s: got %q, %v, want %q", saved, got, err, want)
+		}
 	}
 }

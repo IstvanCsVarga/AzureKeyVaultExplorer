@@ -22,6 +22,8 @@ type Settings struct {
 	ClipboardSeconds int    `json:"clipboardSeconds"` // 0 means never clear it
 	// Pins are vault names. Azure makes sure a name exists only once.
 	Pins []string `json:"pins"`
+	// Columns are those of a vault's list after the name, in their order.
+	Columns []string `json:"columns"`
 	// Opened are vaults that Azure does not list and that the user still wanted
 	// to open. The window cannot add to them.
 	Opened []string `json:"opened"`
@@ -43,6 +45,9 @@ const SignedOut = "none"
 const MaxClipboardSeconds = 3600
 
 var Themes = []string{"system", "light", "dark"}
+
+// Columns are all that the list of a vault can have besides the name.
+var Columns = []string{"expires", "updated", "created", "type", "tags"}
 
 // What to do about a newer version: install it without asking, tell the user, or
 // never look for one.
@@ -108,6 +113,14 @@ func repair(s Settings) Settings {
 	if s.Pins == nil {
 		s.Pins = d.Pins
 	}
+	if s.Columns == nil {
+		s.Columns = d.Columns
+	}
+	for i := len(s.Columns) - 1; i >= 0; i-- {
+		if !slices.Contains(Columns, s.Columns[i]) || slices.Contains(s.Columns[:i], s.Columns[i]) {
+			s.Columns = slices.Delete(s.Columns, i, i+1)
+		}
+	}
 	if s.Opened == nil {
 		s.Opened = d.Opened
 	}
@@ -115,7 +128,7 @@ func repair(s Settings) Settings {
 }
 
 func defaults() Settings {
-	return Settings{Theme: "system", ClipboardSeconds: 30, Updates: TellUpdates, Pins: []string{}, Opened: []string{}}
+	return Settings{Theme: "system", ClipboardSeconds: 30, Updates: TellUpdates, Pins: []string{}, Columns: []string{"expires", "updated"}, Opened: []string{}}
 }
 
 func (st *Store) Get() Settings {
@@ -168,6 +181,7 @@ func (st *Store) SetPinned(vault string, pinned bool) error {
 
 func clone(s Settings) Settings {
 	s.Pins = append([]string{}, s.Pins...)
+	s.Columns = append([]string{}, s.Columns...)
 	s.Opened = append([]string{}, s.Opened...)
 	s.Account = slices.Clone(s.Account)
 	return s

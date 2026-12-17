@@ -65,6 +65,7 @@ export const EyeOff = icon(
 );
 export const Refresh = icon(<path d="M13.25 8a5.25 5.25 0 1 1-1.6-3.8M13.5 1.9v3h-3" />);
 export const Outside = icon(<path d="M9.25 2.75h4v4M13.25 2.75 7.5 8.5M11.5 9.5v2.75a1 1 0 0 1-1 1H3.75a1 1 0 0 1-1-1V5.5a1 1 0 0 1 1-1H6.5" />);
+export const Columns = icon(<path d="M2.75 3.25h10.5v9.5H2.75zM6.25 3.25v9.5M9.75 3.25v9.5" />);
 export const Chevron = icon(<path d="m4.5 6.25 3.5 3.5 3.5-3.5" />);
 export const Plus = icon(<path d="M8 3.25v9.5M3.25 8h9.5" />);
 export const Bin = icon(<path d="M2.75 4.25h10.5M6.25 4.25v-1.5h3.5v1.5M4 4.25l.6 8.1a1 1 0 0 0 1 .9h4.8a1 1 0 0 0 1-.9l.6-8.1M6.75 6.75v4M9.25 6.75v4" />);
