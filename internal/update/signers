@@ -1,1 +1,3 @@
 # The keys that may sign a release. Strongroom installs no other. See docs/BUILDING.md.
+strongroom ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIJwuaWmt1X73MvsdKR8nEN9K7JTfipmojHIrqjcVN3h8 strongroom-release
+strongroom ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIN3nU0flo8aXPJX2v/GgXnQzR9a4ygnAf1VD3HiMzBWr strongroom-release-spare
