@@ -348,6 +348,9 @@ button.quiet:hover {
   margin-left: 4px;
   color: var(--text);
 }
+.hint .alone {
+  margin-left: 0;
+}
 
 /* The frame */
 .workspace {

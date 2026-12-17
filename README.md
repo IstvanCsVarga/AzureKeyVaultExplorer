@@ -14,7 +14,7 @@
 - **Find a vault by typing a part of its name.** All vaults that Azure shows you are listed at once, across subscriptions. Paste the address of a secret, and you are there.
 - **Copy a secret without showing it.** The clipboard is cleared after 30 seconds, or after a time that you choose.
 - **See secrets, keys and certificates** with their versions, dates and tags. Search forgives typos, and takes regular expressions.
-- **Create and change secrets.** Save certificates as files, also as a `.pfx` with the private key.
+- **Create and change secrets.** Strongroom can make up a strong value for you. Save certificates as files, also as a `.pfx` with the private key.
 - **Learn why a vault refuses you.** If you manage it, you can give yourself access, or let your address through its firewall, right there.
 
 Your company does not have to register an app for it, though [it can](docs/TROUBLESHOOTING.md#signing-in), and you do not need the Azure CLI.

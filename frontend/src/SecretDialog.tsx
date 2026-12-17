@@ -5,6 +5,7 @@ import { Dialog } from "./Dialog";
 import { ends, first, last, local, moment } from "./format";
 import { visible } from "./hooks";
 import * as Icon from "./icons";
+import { random } from "./random";
 import { typed } from "./Sidebar";
 import { Trouble } from "./Trouble";
 
@@ -276,7 +277,18 @@ function Value({ value, set }: { value: string; set: (value: string) => void }) 
     <Field
       label="Value"
       hint={
-        value && (
+        !value ? (
+          <button
+            type="button"
+            className="alone"
+            onClick={() => {
+              set(random());
+              field.current!.focus();
+            }}
+          >
+            Generate a random value
+          </button>
+        ) : (
           <>
             {`${length.toLocaleString("en")} ${length === 1 ? "character" : "characters"}${count > 1 ? ` in ${count.toLocaleString("en")} lines` : ""}.`}
             {ends(value) && ` The value ${ends(value)}. `}
