@@ -117,6 +117,7 @@ func TestRedirectsOfReleases(t *testing.T) {
 			if r.URL.String() == start {
 				resp.StatusCode = 302
 				resp.Header.Set("Location", to)
+				resp.Header.Set("Content-Type", "text/html; charset=utf-8") // as GitHub does
 			}
 			return resp, nil
 		}))
@@ -124,12 +125,26 @@ func TestRedirectsOfReleases(t *testing.T) {
 		if (err == nil) != ok {
 			t.Errorf("sent to %s: got %v", to, err)
 		}
+		if intercepted := (*InterceptedError)(nil); errors.As(err, &intercepted) {
+			t.Errorf("sent to %s: blames the network: %v", to, err)
+		}
 		if err == nil {
 			resp.Body.Close()
 		}
 		if asked > 10 {
 			t.Errorf("sent to %s: asked %d times", to, asked)
 		}
+	}
+}
+
+// The files of a release are none, so a page has to be from somebody else.
+func TestPagesInsteadOfReleases(t *testing.T) {
+	client := Releases(roundTrip(func(r *http.Request) (*http.Response, error) {
+		return &http.Response{StatusCode: 200, Header: http.Header{"Content-Type": {"text/html"}}, Body: io.NopCloser(strings.NewReader("Welcome to our hotel")), Request: r}, nil
+	}))
+	var intercepted *InterceptedError
+	if _, err := client.Get("https://github.com/IstvanCsVarga/strongroom/releases/latest/download/SHA256SUMS"); !errors.As(err, &intercepted) {
+		t.Errorf("got %v", err)
 	}
 }
 

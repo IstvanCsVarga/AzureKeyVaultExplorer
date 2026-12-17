@@ -26,7 +26,7 @@ import (
 // New returns a client that sends requests for Azure through base.
 func New(base http.RoundTripper) *http.Client {
 	return &http.Client{
-		Transport: &guard{base: base, allowed: allowed},
+		Transport: &guard{base: base, allowed: allowed, pages: 500},
 		// Azure does not redirect, so a redirect is somebody else's doing.
 		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
 	}
@@ -35,7 +35,7 @@ func New(base http.RoundTripper) *http.Client {
 // Releases returns a client that sends requests for Strongroom's releases
 // through base. GitHub answers them with a redirect to where it has the files.
 func Releases(base http.RoundTripper) *http.Client {
-	return &http.Client{Transport: &guard{base: base, allowed: hasReleases}}
+	return &http.Client{Transport: &guard{base: base, allowed: hasReleases, pages: 300}}
 }
 
 // idle is how long a connection waits for its next request.
@@ -88,6 +88,7 @@ func waitFor(ctx context.Context, proxy *url.URL) {
 type guard struct {
 	base    http.RoundTripper
 	allowed func(*url.URL) bool
+	pages   int // the first status that may come with a web page
 	mu      sync.Mutex
 	old     int64 // when to take new connections, in Unix time, which goes on while the computer sleeps
 }
@@ -148,8 +149,9 @@ func (g *guard) send(r *http.Request) (*http.Response, error) {
 	if errors.As(err, &untrusted) {
 		return nil, &InterceptedError{r.URL.Hostname(), flaw(untrusted)}
 	}
-	// Azure answers with JSON, unless one of its own gateways is in trouble.
-	if err == nil && resp.StatusCode < 500 && strings.HasPrefix(resp.Header.Get("Content-Type"), "text/html") {
+	// Azure answers with JSON, unless one of its own gateways is in trouble, and
+	// GitHub with a file, or a page that says where that is.
+	if err == nil && resp.StatusCode < g.pages && strings.HasPrefix(resp.Header.Get("Content-Type"), "text/html") {
 		_ = resp.Body.Close()
 		return nil, &InterceptedError{r.URL.Hostname(), errors.New("a web page came back")}
 	}
