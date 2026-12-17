@@ -1,15 +1,18 @@
 package egress
 
 import (
+	"bufio"
 	"context"
 	"crypto/tls"
 	"crypto/x509"
+	"errors"
 	"io"
 	"log"
 	"net"
 	"net/http"
 	"net/url"
 	"runtime"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -42,6 +45,8 @@ type network struct {
 	lines []*line
 	calls chan net.Conn
 	over  chan struct{}
+	// proxy is asked to let a connection through, if there is one.
+	proxy func(n int, c net.Conn) bool
 }
 
 func (n *network) Accept() (net.Conn, error) {
@@ -67,12 +72,14 @@ func newNetwork(t *testing.T, protocol string, vault http.HandlerFunc) *network 
 		n.mu.Lock()
 		defer n.mu.Unlock()
 		n.lines = append(n.lines, l)
-		go func() {
-			select {
-			case n.calls <- there:
-			case <-n.over:
+		go func(i int) {
+			if n.proxy == nil || n.proxy(i, there) {
+				select {
+				case n.calls <- there:
+				case <-n.over:
+				}
 			}
-		}()
+		}(len(n.lines))
 		return l, nil
 	}
 	server := &http.Server{
@@ -219,4 +226,102 @@ func TestTryingAgainWithSeveralRequests(t *testing.T) {
 			t.Error("all of them took the old connection")
 		}
 	})
+}
+
+// connect answers a CONNECT, or hangs up if there is nothing to say.
+func connect(c net.Conn, answer string) bool {
+	if _, err := http.ReadRequest(bufio.NewReader(c)); err != nil {
+		return false
+	}
+	_, _ = io.WriteString(c, answer)
+	if answer != established {
+		_ = c.Close()
+	}
+	return answer == established
+}
+
+const established = "HTTP/1.1 200 Connection established\r\n\r\n"
+
+func (n *network) through(proxy func(i int, c net.Conn) bool) {
+	n.Proxy = http.ProxyURL(&url.URL{Scheme: "http", Host: "proxy.example:8080"})
+	n.proxy = proxy
+}
+
+// A proxy that hangs up, or cannot reach the vault, is not somebody who answers
+// in its place.
+func TestProxiesInTrouble(t *testing.T) {
+	for answer, want := range map[string]string{
+		"":                                      "unexpected EOF",
+		"HTTP/1.1 200 OK\r\nVia: ":              "unexpected EOF",
+		"HTTP/1.1 502 Call this number\r\n\r\n": "the proxy proxy.example:8080 said 502 Bad Gateway",
+		"HTTP/1.1 503 Call this number\r\n\r\n": "the proxy proxy.example:8080 said 503 Service Unavailable", // the usual one for a name that nobody knows
+	} {
+		t.Run(answer, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				n := newNetwork(t, "HTTP/1.1", answerOK)
+				n.through(func(i int, c net.Conn) bool {
+					if i == 2 {
+						return connect(c, established)
+					}
+					return connect(c, answer)
+				})
+				client := New(n)
+				_, err := client.Get("https://a.vault.azure.net/secrets")
+				var intercepted *InterceptedError
+				if err == nil || errors.As(err, &intercepted) || !strings.HasSuffix(err.Error(), ": "+want) {
+					t.Errorf("got %v", err)
+				}
+				n.lines = nil
+				if status, err := get(t, client); status != http.StatusOK {
+					t.Errorf("after one more try: %d, %v", status, err)
+				}
+			})
+		})
+	}
+}
+
+// While a request waits for a connection of its own, it can get one that has
+// become free. What happens there is not the proxy's fault, and a change that
+// was sent may have been made.
+func TestARequestThatWasSentIsNotTheProxysFault(t *testing.T) {
+	for _, protocol := range []string{"HTTP/2.0", "HTTP/1.1"} {
+		t.Run(protocol, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				saved := 0
+				n := newNetwork(t, protocol, func(_ http.ResponseWriter, r *http.Request) {
+					if r.Method == http.MethodPut {
+						saved++
+						panic(http.ErrAbortHandler) // so there is no answer
+					}
+				})
+				first, second := make(chan struct{}), make(chan struct{})
+				defer close(second)
+				n.through(func(i int, c net.Conn) bool {
+					if i == 1 {
+						<-first
+						return connect(c, established)
+					}
+					_, _ = http.ReadRequest(bufio.NewReader(c))
+					<-second
+					return false
+				})
+				client := New(n)
+				go func() { _, _ = get(t, client) }()
+				synctest.Wait()
+				failed := make(chan error, 1)
+				go func() {
+					r, _ := http.NewRequestWithContext(t.Context(), http.MethodPut, "https://a.vault.azure.net/secrets/a", strings.NewReader("{}"))
+					_, err := client.Do(r)
+					failed <- err
+				}()
+				synctest.Wait()
+				close(first)
+				err := <-failed
+				var intercepted *InterceptedError
+				if saved != 1 || len(n.lines) != 2 || err == nil || errors.As(err, &intercepted) {
+					t.Errorf("saved %d times over %d connections, and got %v", saved, len(n.lines), err)
+				}
+			})
+		})
+	}
 }

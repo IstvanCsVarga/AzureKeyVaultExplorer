@@ -9,8 +9,10 @@ import (
 	"crypto/x509"
 	"errors"
 	"fmt"
+	"io"
 	"net"
 	"net/http"
+	"net/http/httptrace"
 	"net/url"
 	"regexp"
 	"strings"
@@ -47,8 +49,12 @@ func Transport() *http.Transport {
 			if resp.StatusCode == http.StatusOK {
 				return nil
 			}
+			err := fmt.Errorf("the proxy %s said %d %s", proxy.Host, resp.StatusCode, http.StatusText(resp.StatusCode))
+			if resp.StatusCode >= 500 {
+				return err // it got no answer itself, such as for a vault that is gone
+			}
 			host, _, _ := strings.Cut(to.Host, ":")
-			return &InterceptedError{host, fmt.Errorf("the proxy %s said %d %s", proxy.Host, resp.StatusCode, http.StatusText(resp.StatusCode))}
+			return &InterceptedError{host, err}
 		},
 		DialContext:           (&net.Dialer{Timeout: 10 * time.Second}).DialContext,
 		TLSClientConfig:       &tls.Config{MinVersion: tls.VersionTLS12},
@@ -113,10 +119,16 @@ func (g *guard) renew(failed bool) {
 
 func (g *guard) send(r *http.Request) (*http.Response, error) {
 	var at atomic.Pointer[url.URL]
-	resp, err := g.base.RoundTrip(r.WithContext(context.WithValue(r.Context(), waiting{}, &at)))
-	// Anybody on the way can have written what came back until here, and the
-	// names in a certificate. So the errors about them are not shown as they are.
-	if proxy := at.Load(); err != nil && proxy != nil && r.Context().Err() == nil {
+	var connected atomic.Bool // maybe not through at, if another connection was free sooner
+	ctx := httptrace.WithClientTrace(context.WithValue(r.Context(), waiting{}, &at), &httptrace.ClientTrace{
+		GetConn: func(string) { connected.Store(false) },
+		GotConn: func(httptrace.GotConnInfo) { connected.Store(true) },
+	})
+	resp, err := g.base.RoundTrip(r.WithContext(ctx))
+	// Anybody on the way can have written what came back before there was a
+	// connection, and the names in a certificate. So the errors about them are not
+	// shown as they are.
+	if proxy := at.Load(); err != nil && proxy != nil && !connected.Load() && r.Context().Err() == nil && !noAnswer(err) {
 		return nil, &InterceptedError{r.URL.Hostname(), fmt.Errorf("the proxy %s gave no proper answer", proxy.Host)}
 	}
 	var untrusted *tls.CertificateVerificationError
@@ -129,6 +141,12 @@ func (g *guard) send(r *http.Request) (*http.Response, error) {
 		return nil, &InterceptedError{r.URL.Hostname(), errors.New("a web page came back")}
 	}
 	return resp, err
+}
+
+// noAnswer is for errors that quote nobody, because nothing came back.
+func noAnswer(err error) bool {
+	var network net.Error
+	return errors.As(err, &network) || errors.Is(err, io.ErrUnexpectedEOF)
 }
 
 func flaw(err *tls.CertificateVerificationError) error {

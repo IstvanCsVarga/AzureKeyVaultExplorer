@@ -172,7 +172,6 @@ func TestProxiesThatRefuse(t *testing.T) {
 		"HTTP/1.1 Call this number\r\n\r\n":                                noSense,
 		"Call this number\r\n\r\n":                                         noSense,
 		"Call-this-number":                                                 noSense,
-		"":                                                                 noSense,
 	} {
 		t.Run(answer, func(t *testing.T) {
 			through(t, answer)
