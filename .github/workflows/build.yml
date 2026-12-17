@@ -138,10 +138,10 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - { runner: macos-26, processor: Arm64 }
-          - { runner: macos-26-intel, processor: Intel }
-    runs-on: ${{ matrix.runner }}
+        # The package for both processors comes from the first. A release does not
+        # wait for GitHub's Intel Macs, which take half an hour.
+        processor: ${{ fromJSON(inputs.version && '["Arm64"]' || '["Arm64", "Intel"]') }}
+    runs-on: ${{ matrix.processor == 'Intel' && 'macos-26-intel' || 'macos-26' }}
     timeout-minutes: 40
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
