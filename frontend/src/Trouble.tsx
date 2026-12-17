@@ -149,10 +149,10 @@ export function Trouble({ problem, vault = "", saving, fix, retry }: TroubleProp
 }
 
 /** Notice is a line at the top that stays until it is dismissed. */
-export function Notice({ text, problem, close }: { text?: string; problem?: Problem; close: () => void }) {
+export function Notice({ text, problem, retry, close }: { text?: string; problem?: Problem; retry?: () => void; close: () => void }) {
   return (
     <div className="notice">
-      {problem ? <Trouble problem={problem} /> : <p role="status">{capital(text!)}</p>}
+      {problem ? <Trouble problem={problem} retry={retry} /> : <p role="status">{capital(text!)}</p>}
       <button className="quiet" aria-label="Dismiss" title="Dismiss" onClick={close}>
         <Icon.Close />
       </button>

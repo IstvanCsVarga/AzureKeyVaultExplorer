@@ -41,7 +41,8 @@ export default function App() {
   const [session, setSession] = useState<State>();
   const [asking, setAsking] = useState<string | null>(null); // what the browser is open for
   const [askingCLI, setAskingCLI] = useState(false);
-  const [trouble, setTrouble] = useState<Problem | null>(null);
+  const [trouble, setTrouble] = useState<{ problem: Problem; retry?: () => void } | null>(null);
+  const [starts, setStarts] = useState(0);
   const [read, setRead] = useState(false); // the notice
   const { copy, copyPassword, holdsPassword, ...clipboard } = useClipboard();
   const newest = useRef(-1);
@@ -49,8 +50,8 @@ export default function App() {
   useNoGestures();
   useNearbyFocus();
 
-  const fail = useCallback((e: unknown) => setTrouble(problem(e)), []);
-  const enter = useCallback((s: State) => {
+  const fail = useCallback((e: unknown) => setTrouble({ problem: problem(e) }), []);
+  const enter = useCallback((s: State, retry?: () => void) => {
     if (s.connection < newest.current) return; // it took longer than a later one
     if (s.connection > newest.current) {
       newest.current = s.connection;
@@ -58,20 +59,26 @@ export default function App() {
       setTrouble(null); // Go has forgotten how to solve the old ones
       clipboard.forget();
     }
-    if (s.problem) setTrouble(s.problem);
+    if (s.problem) setTrouble({ problem: s.problem, retry });
   }, []);
+  const startAgain = () => {
+    newest.current = -1;
+    setSession(undefined);
+    setTrouble(null);
+    setStarts((n) => n + 1);
+  };
 
   useEffect(() => {
     const stop = new AbortController();
     const unless = <T,>(then: (v: T) => void) => (v: T) => stop.signal.aborted || then(v);
     until(stop.signal, service.Settings()).then(unless(setSettings), unless(fail));
-    until(stop.signal, service.Start()).then(unless(enter), unless(fail));
+    until(stop.signal, service.Start()).then(unless((s) => enter(s, startAgain)), unless(fail));
     return () => stop.abort();
-  }, []);
+  }, [starts]);
 
   const tenants = useLoad(session?.signedIn ? session.account : "", service.Tenants, { again: `${session?.connection}` });
 
-  if (!settings || !session) return trouble ? <Trouble problem={trouble} /> : <Starting />;
+  if (!settings || !session) return trouble ? <Trouble problem={trouble.problem} /> : <Starting />;
 
   const app: AppState = {
     settings,
@@ -100,7 +107,7 @@ export default function App() {
   const notices = (
     <>
       {settings.notice && !read && <Notice text={settings.notice} close={() => setRead(true)} />}
-      {trouble && <Notice problem={trouble} close={() => setTrouble(null)} />}
+      {trouble && <Notice {...trouble} close={() => setTrouble(null)} />}
     </>
   );
 

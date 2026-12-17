@@ -91,6 +91,26 @@ test("the first start can use the Azure CLI, or says why not", async () => {
   expect(await screen.findByRole("button", { name: "payments-prod" })).toBeTruthy();
 });
 
+// A laptop is often awake before its network is.
+test("a start without a network can be tried again", async () => {
+  const offline = { ...nobody, problem: problem(Reason.Unreachable, { message: "dial tcp: lookup login.microsoftonline.com: no such host" }) };
+  go.Start.mockResolvedValueOnce(offline).mockResolvedValueOnce(offline);
+  const user = start();
+  const again = async () => within(await screen.findByRole("alert")).getByRole("button", { name: "Try again" });
+  await user.click(await again());
+  expect(await again()).toBeTruthy();
+  expect(go.Start).toHaveBeenCalledTimes(2);
+
+  let answer!: () => void;
+  go.Start.mockImplementationOnce(() => new Promise((resolve) => (answer = () => resolve(next(ada)))));
+  await user.click(await again());
+  expect(screen.getByText("Connecting to Azure")).toBeTruthy(); // which can take seconds
+  await act(async () => answer());
+  expect(await screen.findByRole("button", { name: "payments-prod" })).toBeTruthy();
+  expect(screen.queryByRole("alert")).toBeNull();
+  expect(go.SignIn).not.toHaveBeenCalled();
+});
+
 test("a session that has run out is renewed with what Azure asks for", async () => {
   go.Start.mockResolvedValue({ ...nobody, problem: problem(Reason.SignIn, { message: "your session has expired", signIn: "renew" }) });
   const user = start();
