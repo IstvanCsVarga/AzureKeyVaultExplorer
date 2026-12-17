@@ -3,10 +3,8 @@
 package pressing
 
 import (
-	"errors"
 	"fmt"
 	"os"
-	"path/filepath"
 	"strings"
 	"syscall"
 	"time"
@@ -21,11 +19,18 @@ const (
 )
 
 var (
-	folder string
-	seen   w32.HWND
-	look   = syscall.NewCallback(func(h w32.HWND, _ uintptr) uintptr {
+	seen w32.HWND
+	look = syscall.NewCallback(func(h w32.HWND, _ uintptr) uintptr {
 		if _, process := w32.GetWindowThreadProcessId(h); process == os.Getpid() && w32.IsWindowVisible(h) && w32.GetClassName(h) == "#32770" {
 			seen = h
+			return 0
+		}
+		return 1
+	})
+	own   w32.HWND
+	first = syscall.NewCallback(func(h w32.HWND, _ uintptr) uintptr {
+		if _, process := w32.GetWindowThreadProcessId(h); process == os.Getpid() && w32.IsWindowVisible(h) && w32.GetWindowText(h) != "" {
+			own = h
 			return 0
 		}
 		return 1
@@ -38,15 +43,28 @@ var (
 )
 
 func key(name string) error {
-	if _, process := w32.GetWindowThreadProcessId(w32.GetForegroundWindow()); process != os.Getpid() {
-		return errors.New("the keyboard belongs to another program")
+	const up = 2 // KEYEVENTF_KEYUP
+	if !inFront() {
+		// On GitHub's machines, another window can be in front from the start.
+		// Windows only lets a program change that which has just had a key.
+		if os.Getenv("CI") != "" {
+			own = 0
+			w32.EnumWindows(first, 0)
+			w32.KeybdEvent(w32.VK_MENU, 0, 0, 0)
+			w32.KeybdEvent(w32.VK_MENU, 0, up, 0)
+			w32.SetForegroundWindow(own)
+			time.Sleep(500 * time.Millisecond)
+		}
+		if !inFront() {
+			other := w32.GetForegroundWindow()
+			return fmt.Errorf("the keyboard belongs to %q (%s)", w32.GetWindowText(other), w32.GetClassName(other))
+		}
 	}
 	plain, control := strings.CutPrefix(name, "mod+")
 	code, ok := map[string]byte{"a": 'A', "b": 'B', "v": 'V', "w": 'W', "BackSpace": w32.VK_BACK, "Tab": w32.VK_TAB, "F12": w32.VK_F12}[plain]
 	if !ok {
 		return fmt.Errorf("there is no key %q", name)
 	}
-	const up = 2 // KEYEVENTF_KEYUP
 	if control {
 		w32.KeybdEvent(w32.VK_CONTROL, 0, 0, 0)
 		defer w32.KeybdEvent(w32.VK_CONTROL, 0, up, 0)
@@ -56,8 +74,20 @@ func key(name string) error {
 	return nil
 }
 
+func inFront() bool {
+	_, process := w32.GetWindowThreadProcessId(w32.GetForegroundWindow())
+	return process == os.Getpid()
+}
+
 func paste(text string) bool {
-	return w32.SetClipboardText(text) == nil && key("mod+v") == nil
+	if w32.SetClipboardText(text) != nil {
+		return false
+	}
+	if key("mod+v") != nil {
+		_ = w32.SetClipboardText("")
+		return false
+	}
+	return true
 }
 
 // dialog returns the app's open dialog and its title. Questions end like one.
@@ -101,8 +131,6 @@ func pressReturn() bool {
 	return h != 0 && w32.PostMessage(h, w32.WM_KEYDOWN, w32.VK_RETURN, 0)
 }
 
-func saveIn(to string) { folder = to }
-
 // offers knows of nothing here. The test asks the clipboards instead.
 func offers() string { return "" }
 
@@ -133,12 +161,20 @@ func save(yes bool) (string, bool) {
 	if name == 0 {
 		return "", false
 	}
-	path := filepath.Join(folder, filepath.Base(w32.GetWindowText(name)))
-	w32.SetWindowText(name, path)
+	file := w32.GetWindowText(name)
+	if file == "" {
+		return "", false // it is not ready
+	}
 	button := uintptr(cancel)
 	if yes {
 		button = ok
 	}
 	w32.PostMessage(h, w32.WM_COMMAND, button, 0)
-	return title + "\n" + path, true
+	for range 40 {
+		time.Sleep(50 * time.Millisecond)
+		if !w32.IsWindow(h) {
+			return title + "\n" + file, true
+		}
+	}
+	return "", false // it was not ready
 }

@@ -14,7 +14,7 @@ for (const event of ["error", "unhandledrejection", "securitypolicyviolation"]) 
 }
 
 export const find = async (selector, text) => {
-  for (let i = 0; i < 200; i++, await wait(50)) {
+  for (const end = Date.now() + 60_000; Date.now() < end; await wait(50)) {
     const found = [...document.querySelectorAll(selector)].find(
       (e) => e.getClientRects().length && (!text || e.getAttribute("aria-label") === text || e.textContent.trim() === text),
     );

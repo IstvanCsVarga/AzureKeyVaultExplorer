@@ -71,12 +71,16 @@ func ask(wails *application.App, window *application.WebviewWindow, q app.Questi
 	return agreed, seen
 }
 
+// saveFolder is where the dialogs for saving start. Only the tests set it.
+// Otherwise the system decides, which remembers the last one.
+var saveFolder string
+
 // savePath lets the user choose where to save a file, and whether to replace
 // one that is there. It is empty if they don't want to.
 func savePath(wails *application.App, window application.Window, title, name string) (string, error) {
 	files := "*" + filepath.Ext(name)
 	path, err := wails.Dialog.SaveFileWithOptions(&application.SaveFileDialogOptions{
-		Title: title, Message: title, Filename: name, CanCreateDirectories: true, Window: window,
+		Title: title, Message: title, Filename: name, Directory: saveFolder, CanCreateDirectories: true, Window: window,
 		Filters: []application.FileFilter{{DisplayName: files, Pattern: files}},
 	}).PromptForSingleSelection()
 	if err != nil && err.Error() == "cancelled by user" { // what Wails says on Windows

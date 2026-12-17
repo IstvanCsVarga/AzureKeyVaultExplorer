@@ -95,7 +95,7 @@ jobs:
           # Otherwise only installed programs can make the sandbox for the page.
           sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
           for desktop in x11 gnome; do
-            build/linux/desktop.sh $desktop go test -count=1 -tags 'demo production' .
+            build/linux/desktop.sh $desktop go test -count=1 -timeout 20m -tags 'demo production' -v .
           done
           for desktop in x11 gnome sway; do
             build/linux/desktop.sh $desktop go test -count=1 -race ./internal/clipboard/linux
@@ -155,7 +155,7 @@ jobs:
           go vet ./...
           go test -race ./...
       - name: Test the window
-        run: go test -count=1 -tags 'demo production' .
+        run: go test -count=1 -timeout 20m -tags 'demo production' -v .
         env: # the same as for a release
           CGO_CFLAGS: -g -O2 -mmacosx-version-min=13.0
           CGO_LDFLAGS: -g -O2 -mmacosx-version-min=13.0
@@ -234,7 +234,7 @@ jobs:
       - name: Test
         run: go test ./...
       - name: Test the window
-        run: go test -count=1 -tags 'demo production' .
+        run: go test -count=1 -timeout 20m -tags 'demo production' -v .
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: ${{ !cancelled() }}
         with:

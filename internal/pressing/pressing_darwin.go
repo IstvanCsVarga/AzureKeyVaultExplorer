@@ -7,7 +7,6 @@ package pressing
 #cgo LDFLAGS: -framework AppKit -framework WebKit
 #import <AppKit/AppKit.h>
 #import <WebKit/WebKit.h>
-#import <objc/runtime.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -50,17 +49,6 @@ static bool pressReturn(void) {
 		}
 	});
 	return found;
-}
-
-// saveIn has the dialogs for saving start in a folder. Once one is open it is too late for that.
-static void saveIn(const char *folder) {
-	NSURL *dir = [NSURL fileURLWithPath:@(folder) isDirectory:YES];
-	SEL begin = @selector(beginSheetModalForWindow:completionHandler:);
-	void (*real)(id, SEL, NSWindow *, id) = (void (*)(id, SEL, NSWindow *, id))class_getMethodImplementation(NSSavePanel.class, begin);
-	class_replaceMethod(NSSavePanel.class, begin, imp_implementationWithBlock(^(NSSavePanel *panel, NSWindow *window, id then) {
-		panel.directoryURL = dir;
-		real(panel, begin, window, then);
-	}), "v@:@@?");
 }
 
 // save returns what the dialog says, or NULL if there is none.
@@ -195,12 +183,6 @@ func offers() string {
 }
 
 func inspector() bool { return bool(C.inspector()) }
-
-func saveIn(folder string) {
-	f := C.CString(folder)
-	defer C.free(unsafe.Pointer(f))
-	C.saveIn(f)
-}
 
 func save(yes bool) (string, bool) { return take(C.save(C.bool(yes))) }
 

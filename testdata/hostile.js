@@ -104,7 +104,7 @@ const tries = {
   await wait(500);
   await report("another question: " + await service("GrantAccess", "payments-prod").catch(String));
   await report("press Return");
-  if (await Promise.race([change, wait(1000).then(() => "nothing yet")]) === "nothing yet") await report("press Cancel");
+  if (await Promise.race([change, wait(3000).then(() => "nothing yet")]) === "nothing yet") await report("press Cancel");
   await report("changed: " + await change);
   // Nor is a click that comes before anybody can have read the question.
   const early = service("SaveSecret", "payments-prod", "smtp-password", "mine", properties, properties).catch(String);

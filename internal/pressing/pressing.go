@@ -41,12 +41,9 @@ func Return() error {
 	return err
 }
 
-// SaveIn has every dialog for saving a file start in a folder. Call it before
-// the first one, because such a dialog would save to one of the user's folders.
-func SaveIn(folder string) { saveIn(folder) }
-
-// Save waits for a dialog for saving a file and answers it. It returns what the
-// dialog says and, in the last line, where it would save the file.
+// Save waits for a dialog for saving a file and answers it, without changing
+// anything in it. It returns what the dialog says and, in the last line, the
+// file, or on Windows only its name.
 func Save(yes bool) (string, error) {
 	return wait("dialog for saving", func() (string, bool) { return save(yes) })
 }
@@ -72,12 +69,13 @@ func Offers() string { return offers() }
 // that is in the page.
 func Inspector() bool { return inspector() }
 
+// wait is patient: a computer without graphics can need many seconds to show
+// the first dialog.
 func wait(what string, try func() (string, bool)) (string, error) {
-	for range 200 {
+	for end := time.Now().Add(time.Minute); time.Now().Before(end); time.Sleep(50 * time.Millisecond) {
 		if text, ok := try(); ok {
 			return text, nil
 		}
-		time.Sleep(50 * time.Millisecond)
 	}
 	return "", fmt.Errorf("there was no %s", what)
 }

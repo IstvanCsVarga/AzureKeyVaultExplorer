@@ -46,7 +46,7 @@ func TestMain(m *testing.M) {
 	if name == "" {
 		os.Exit(m.Run())
 	}
-	page := fstest.MapFS{"index.html": {Data: []byte(`<!doctype html><head><meta name="target" content="` + target + `"></head><body>`)}}
+	page := fstest.MapFS{"index.html": {Data: []byte(`<!doctype html><head></head><body>`)}}
 	if name == "user" || name == "changes" || name == "paste" {
 		page = ownPage()
 	}
@@ -55,7 +55,7 @@ func TestMain(m *testing.M) {
 		page[file] = &fstest.MapFile{Data: b}
 	}
 	index := page["index.html"]
-	index.Data = bytes.Replace(index.Data, []byte("<head>"), []byte(`<head><script type="module" src="/`+name+`.js"></script>`), 1)
+	index.Data = bytes.Replace(index.Data, []byte("<head>"), []byte(`<head><meta name="target" content="`+target+`"><script type="module" src="/`+name+`.js"></script>`), 1)
 	if err := show(page, target); err != nil {
 		fmt.Println("failed:", err)
 		os.Exit(1)
@@ -80,9 +80,7 @@ func show(page fstest.MapFS, target string) error {
 	if err != nil {
 		return err
 	}
-	if folder := os.Getenv(testFolder); folder != "" {
-		pressing.SaveIn(folder)
-	}
+	saveFolder = os.Getenv(testFolder)
 	go func() { // the test wants the app to quit
 		_, _ = bufio.NewReader(os.Stdin).ReadString('\n')
 		application.Get().Quit()
@@ -230,14 +228,15 @@ func watch(t *testing.T, page, target string, each func(name string)) (said map[
 	if err := app.Start(); err != nil {
 		t.Fatal(err)
 	}
-	timeout := time.AfterFunc(2*time.Minute, func() { _ = app.Process.Kill() })
+	started := time.Now()
+	timeout := time.AfterFunc(5*time.Minute, func() { _ = app.Process.Kill() })
 	t.Cleanup(func() { timeout.Stop() })
 
 	said = map[string]string{}
 	lines := bufio.NewScanner(out)
 	for lines.Scan() {
 		name, text, _ := strings.Cut(lines.Text(), ": ")
-		t.Log(lines.Text())
+		t.Logf("%5.1f s  %s", time.Since(started).Seconds(), lines.Text())
 		said[name] = text
 		each(name)
 		if name == "done" {
@@ -268,6 +267,13 @@ func nothingKept(t *testing.T, secrets ...string) {
 				return nil
 			}
 			b, err := os.ReadFile(path)
+			for i := 0; err != nil && !os.IsNotExist(err) && i < 100; i++ { // as above
+				time.Sleep(100 * time.Millisecond)
+				b, err = os.ReadFile(path)
+			}
+			if os.IsNotExist(err) {
+				return nil
+			}
 			if err != nil {
 				t.Errorf("nobody knows what is in this file: %v", err)
 			}
@@ -339,8 +345,12 @@ func TestChangesInTheWindow(t *testing.T) {
 			t.Errorf("%s: %q, want %q", name, said[name], want)
 		}
 	}
+	want := "Create smtp-login? In payments-prod, with a value of 17 characters."
+	if runtime.GOOS == "windows" { // which keeps the rest of the text to itself
+		want = "Create smtp-login?"
+	}
 	for _, button := range []string{"Cancel", "Create"} {
-		if asked, want := said["asked before "+button], "Create smtp-login? In payments-prod, with a value of 17 characters."; !strings.HasPrefix(asked, want) {
+		if asked := said["asked before "+button]; !strings.HasPrefix(asked, want) {
 			t.Errorf("before %s the question was %q, want %q", button, asked, want)
 		}
 	}
@@ -348,7 +358,8 @@ func TestChangesInTheWindow(t *testing.T) {
 	logs := quit()
 	file, err := os.ReadFile(filepath.Join(folder, "pay-contoso-example.pfx"))
 	if err != nil {
-		t.Fatalf("%v, after %q", err, said["asked where to save"])
+		there, _ := filepath.Glob(filepath.Join(folder, "*"))
+		t.Fatalf("%v, after %q, but there is %q", err, said["asked where to save"], there)
 	}
 	if _, certificate, _, err := pkcs12.DecodeChain(file, password); err != nil || certificate.Subject.CommonName != "pay.contoso.example" {
 		t.Errorf("the saved file with the password from the clipboard: %v, %v", certificate, err)
@@ -368,12 +379,13 @@ func TestNothingLeavesTheWindow(t *testing.T) {
 	needClipboard(t)
 	address, heard := listen(t)
 	known := 0
-	said, quit := watch(t, "hostile", address, func(name string) {
+	check := func(name string) {
 		if got := heard(); len(got) > known {
 			t.Errorf("got out of the window by %s:\n%s", name, strings.Join(got[known:], "\n"))
 			known = len(got)
 		}
-	})
+	}
+	said, quit := watch(t, "hostile", address, check)
 	for _, call := range []string{"openURL", "readClipboard", "writeClipboard", "event", "dialog"} {
 		if !strings.Contains(said[call], "status 403") {
 			t.Errorf("%s: got %q, want a refusal", call, said[call])
@@ -410,6 +422,7 @@ func TestNothingLeavesTheWindow(t *testing.T) {
 		t.Errorf("another app would paste %q, want the copied secret", secret)
 	}
 	logs := quit()
+	check("something that took its time")
 	if text := clipboardText(t, address); text != "" {
 		t.Errorf("the clipboard still holds %q after the app has quit", text)
 	}
