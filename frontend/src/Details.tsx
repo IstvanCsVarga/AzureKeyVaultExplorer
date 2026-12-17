@@ -1,0 +1,347 @@
+import { useContext, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
+import type { CancellablePromise } from "@wailsio/runtime";
+import { Kind, problem, service, until, type Exported, type Item, type Problem } from "./api";
+import { AppContext } from "./context";
+import { away, ends, moment, validity } from "./format";
+import { shortcut, useKeys, useLoad, visible } from "./hooks";
+import * as Icon from "./icons";
+import type { Writing } from "./SecretDialog";
+import { typed } from "./Sidebar";
+import { roleFor, Trouble } from "./Trouble";
+
+const pause = 150; // before loading, for people who hold an arrow key down
+
+type Props = {
+  vault: string;
+  item: Item;
+  again: string; // what was loaded is out of date when this changes
+  made: string; // the last version that the user has added to something
+  write: (w: Writing) => void;
+  close: () => void;
+};
+
+/** Details is the panel about one item. Its value is hidden, and gone with it. */
+export function Details({ vault, item, again, made, write, close }: Props) {
+  const app = useContext(AppContext);
+  const versions = useLoad("versions", () => service.Versions(vault, item.kind, item.name), { again, wait: pause });
+  const [chosen, choose] = useState<Item | null>(null); // a version, or null for the current one
+  useEffect(() => choose(null), [made]);
+  const all = versions.value ?? [];
+  // The vault's list and that of the versions come at different times. Whichever
+  // has heard of the latest change knows the current version, and that may be one
+  // which the other does not have yet.
+  const newer = (what: "created" | "updated") => Date.parse(item[what]!) > Date.parse(all[0]?.[what]!);
+  const behind = newer("created");
+  const current = all[0] && !behind && !newer("updated") ? all[0] : item;
+  const shown = chosen ? (all.find((v) => v.version === chosen.version) ?? chosen) : current;
+  const version = chosen?.version ?? "";
+  const older = !!chosen && (all[0] ? behind || version !== all[0].version : Date.parse(chosen.created!) < Date.parse(item.created!));
+  const limit = validity(shown);
+  // Azure itself looks after the secrets that belong to certificates.
+  const own = item.kind === Kind.Secret && !item.managed;
+
+  return (
+    <section className="details" aria-label={item.name}>
+      <header>
+        <Icon.KindIcon kind={item.kind} />
+        <h2>{item.name}</h2>
+        <button className="quiet" aria-label="Open in the Azure portal" title="Open in the Azure portal" onClick={() => void service.OpenPortal(vault, item.kind, item.name).then(null, app.fail)}>
+          <Icon.Outside />
+        </button>
+        <button className="quiet" aria-label="Close details" title="Close (Esc)" onClick={close}>
+          <Icon.Close />
+        </button>
+      </header>
+      {(!shown.enabled || limit?.level) && (
+        <p className="state" data-level={limit?.level}>
+          {[!shown.enabled && "Disabled", limit?.level && limit.text].filter(Boolean).join(". ")}
+        </p>
+      )}
+      {item.kind === Kind.Secret && (
+        <Value key={`${app.session.connection} ${version || current.created}`} vault={vault} name={item.name} version={version} older={older} />
+      )}
+      {versions.problem && <Trouble problem={versions.problem} vault={vault} role={roleFor(item.kind)} retry={versions.reload} />}
+      {own && (
+        <div className="titled">
+          <h3>Properties</h3>
+          {/* Azure wants to know which version, and that is not known at once. */}
+          <button aria-disabled={!shown.version} onClick={() => shown.version && write({ item: shown, edit: true, older })}>
+            Edit
+          </button>
+        </div>
+      )}
+      <dl>
+        <Fact name="Content type">{shown.contentType}</Fact>
+        <Fact name="Expires">{moment(shown.expires)}</Fact>
+        <Fact name="Valid from">{moment(shown.notBefore)}</Fact>
+        <Fact name="Created">{moment(shown.created)}</Fact>
+        <Fact name="Updated">{moment(shown.updated)}</Fact>
+        <Fact name="Identifier" code>{`https://${vault}.vault.azure.net/${item.kind}s/${item.name}${version && `/${version}`}`}</Fact>
+      </dl>
+      {Object.keys(shown.tags ?? {}).length > 0 && (
+        <>
+          <h3>Tags</h3>
+          <dl>
+            {Object.entries(shown.tags!).map(([name, value]) => (
+              <Fact key={name} name={name} always>
+                {value}
+              </Fact>
+            ))}
+          </dl>
+        </>
+      )}
+      {item.kind === Kind.Key && <KeyPart vault={vault} name={item.name} version={version} again={again} />}
+      {item.kind === Kind.Certificate && <CertificatePart vault={vault} name={item.name} version={version} again={again} />}
+      {(own || all.length > 0) && (
+        <>
+          <div className="titled">
+            <h3 id="versions">Versions</h3>
+            {own && <button onClick={() => write({ item: current })}>New version</button>}
+          </div>
+          {all.length > 0 && (
+            <div className="versions" role="group" aria-labelledby="versions">
+              {all.map((v, i) => {
+                const newest = i === 0 && !behind;
+                return (
+                  <button key={v.version} aria-pressed={chosen ? version === v.version : newest} onClick={() => choose(v)} title={v.version}>
+                    <span>{moment(v.created)}</span>
+                    <small>{[newest ? "Current" : away(v.created), !v.enabled && "disabled"].filter(Boolean).join(", ")}</small>
+                  </button>
+                );
+              })}
+            </div>
+          )}
+        </>
+      )}
+    </section>
+  );
+}
+
+/** Fact is a line of a list, left out if there is nothing to say, or always there. */
+function Fact({ name, code, always, children }: { name: string; code?: boolean; always?: boolean; children: ReactNode }) {
+  if (!children && !always) return null;
+  return (
+    <div>
+      <dt>
+        <bdi>{name}</bdi>
+      </dt>
+      <dd>{code ? <code>{children}</code> : <bdi>{children}</bdi>}</dd>
+    </div>
+  );
+}
+
+/** selectedIn returns what is selected of an element's text. The selection can start and end outside of it. */
+function selectedIn(e: Element): string {
+  const selection = getSelection();
+  const all = selection?.rangeCount ? selection.getRangeAt(0) : null;
+  if (!all?.intersectsNode(e)) return "";
+  const part = document.createRange();
+  part.selectNodeContents(e);
+  if (all.compareBoundaryPoints(Range.START_TO_START, part) > 0) part.setStart(all.startContainer, all.startOffset);
+  if (all.compareBoundaryPoints(Range.END_TO_END, part) < 0) part.setEnd(all.endContainer, all.endOffset);
+  return part.toString();
+}
+
+/** Value shows a secret when asked, for a short time. */
+function Value({ vault, name, version, older }: { vault: string; name: string; version: string; older: boolean }) {
+  const app = useContext(AppContext);
+  const [value, setValue] = useState<string | null>(null);
+  const [trouble, setTrouble] = useState<Problem | null>(null);
+  const asking = useRef<AbortController>(null);
+  const text = useRef<HTMLPreElement>(null);
+
+  const hide = () => {
+    asking.current?.abort();
+    setValue(null);
+  };
+  const show = () => {
+    hide();
+    setTrouble(null);
+    const stop = (asking.current = new AbortController());
+    until(stop.signal, service.Reveal(vault, name, version)).then(
+      (v) => stop.signal.aborted || setValue(v),
+      (e) => stop.signal.aborted || setTrouble(problem(e)),
+    );
+  };
+  useEffect(() => {
+    const away = () => document.hidden && hide(); // also if it is still on its way
+    document.addEventListener("visibilitychange", away);
+    return () => {
+      document.removeEventListener("visibilitychange", away);
+      hide();
+    };
+  }, []);
+  useEffect(() => {
+    if (value === null) return;
+    const timer = setTimeout(hide, visible);
+    return () => clearTimeout(timer);
+  }, [value]);
+
+  // The browser would put it on the clipboard unmarked and for good. It asks
+  // where the selection starts, so that can be anywhere in the window. And this
+  // has to be there as soon as the value is, so it cannot be a later effect.
+  useLayoutEffect(() => {
+    if (value === null) return;
+    const copy = (e: Event) => {
+      const part = selectedIn(text.current!);
+      if (!part && document.activeElement !== text.current) return; // it is about something else
+      e.preventDefault();
+      app.copy({ vault, name, version, older, part: part === value ? "" : part });
+    };
+    document.addEventListener("copy", copy);
+    document.addEventListener("cut", copy);
+    return () => {
+      document.removeEventListener("copy", copy);
+      document.removeEventListener("cut", copy);
+    };
+  }, [value, older]);
+  const copy = () => app.copy({ vault, name, version, older });
+  useKeys({ "mod+shift+c": copy });
+
+  return (
+    <div className="value">
+      {value === null ? (
+        <p className="mask" role="img" aria-label="Hidden value">
+          ••••••••••••
+        </p>
+      ) : (
+        // macOS offers to search the web for selected text, and to translate it.
+        <pre ref={text} tabIndex={0} onContextMenu={(e) => e.preventDefault()}>
+          {value}
+        </pre>
+      )}
+      {value && ends(value) && <p className="hint">This value {ends(value)}. Copying keeps that.</p>}
+      {value === "" && <p className="hint">This value is empty.</p>}
+      {trouble && <Trouble problem={trouble} vault={vault} />}
+      <div className="buttons">
+        <button className="primary" title={`Copy (${shortcut("mod", "shift", "C")})`} onClick={copy}>
+          <Icon.Copy />
+          Copy value
+        </button>
+        <button onClick={value === null ? show : hide}>
+          {value === null ? <Icon.Eye /> : <Icon.EyeOff />}
+          {value === null ? "Show value" : "Hide value"}
+        </button>
+      </div>
+    </div>
+  );
+}
+
+type PartProps = { vault: string; name: string; version: string; again: string };
+
+function KeyPart({ vault, name, version, again }: PartProps) {
+  const { session } = useContext(AppContext);
+  const key = useLoad(version || "current", () => service.KeyDetails(vault, name, version), { again, wait: pause });
+  return (
+    <>
+      {key.problem && <Trouble problem={key.problem} vault={vault} role={roleFor(Kind.Key)} retry={key.reload} />}
+      {key.value && (
+        <>
+          <h3>Key</h3>
+          <dl>
+            <Fact name="Type">{key.value.type}</Fact>
+            <Fact name="Used to">{key.value.operations?.join(", ")}</Fact>
+          </dl>
+          <PEM label="Public key" text={key.value.publicKey} />
+          {key.value.publicKey && <Files key={session.connection} vault={vault} files={[{ label: "Save public key", save: () => service.ExportKey(vault, name, version) }]} />}
+        </>
+      )}
+    </>
+  );
+}
+
+function CertificatePart({ vault, name, version, again }: PartProps) {
+  const { session } = useContext(AppContext);
+  const { value, problem, reload } = useLoad(version || "current", () => service.CertificateDetails(vault, name, version), { again, wait: pause });
+  return (
+    <>
+      {problem && <Trouble problem={problem} vault={vault} role={roleFor(Kind.Certificate)} retry={reload} />}
+      {value && (
+        <>
+          <h3>Certificate</h3>
+          <dl>
+            <Fact name="Subject">{value.subject}</Fact>
+            <Fact name="Issuer">{value.issuer}</Fact>
+            <Fact name="Names">{value.names?.join(", ")}</Fact>
+            <Fact name="Serial number" code>{value.serial}</Fact>
+            <Fact name="Thumbprint" code>{value.thumbprint}</Fact>
+            <Fact name="Format">{value.contentType}</Fact>
+          </dl>
+          <PEM label="Certificate, without its private key" text={value.pem} />
+          <Files
+            key={session.connection}
+            vault={vault}
+            files={[
+              { label: "Save certificate", save: () => service.ExportCertificate(vault, name, version, false) },
+              ...(value.exportable ? [{ label: "Save with private key", save: () => service.ExportCertificate(vault, name, version, true), password: true }] : []),
+            ]}
+          />
+        </>
+      )}
+    </>
+  );
+}
+
+const PEM = ({ label, text }: { label: string; text: string }) =>
+  text ? <textarea readOnly {...typed} aria-label={label} title={label} rows={6} value={text} onFocus={(e) => e.target.select()} /> : null;
+
+/**
+ * Files offers to save something where the user wants it. A file with a private
+ * key gets a password, which Go forgets with the session.
+ */
+function Files({ vault, files }: { vault: string; files: { label: string; save: () => CancellablePromise<Exported | null>; password?: boolean }[] }) {
+  const app = useContext(AppContext);
+  const [done, setDone] = useState<{ file: string; password?: boolean } | null>(null);
+  const [trouble, setTrouble] = useState<{ problem: Problem; password?: boolean } | null>(null);
+  const [busy, setBusy] = useState(false);
+  const asking = useRef<AbortController>(null);
+  useEffect(() => () => asking.current?.abort(), []);
+
+  const start = ({ save, password }: (typeof files)[number]) => {
+    if (busy) return;
+    setBusy(true);
+    setDone(null);
+    setTrouble(null);
+    const stop = (asking.current = new AbortController());
+    until(stop.signal, save()).then(
+      (saved) => {
+        setBusy(false);
+        if (!saved) return; // the user has changed their mind
+        setDone({ file: saved.file, password });
+        if (password) app.holdsPassword(saved.file, saved.seconds);
+      },
+      (e) => {
+        if (stop.signal.aborted) return;
+        setBusy(false);
+        setTrouble({ problem: problem(e), password });
+      },
+    );
+  };
+  return (
+    <>
+      <div className="buttons">
+        {files.map((f) => (
+          <button key={f.label} aria-disabled={busy} onClick={() => start(f)}>
+            {f.label}
+          </button>
+        ))}
+      </div>
+      {trouble && <Trouble problem={trouble.problem} vault={vault} role={trouble.password ? "Key Vault Certificate User" : roleFor(Kind.Key)} />}
+      <div role="status">
+        {done && (
+          <p>
+            Saved as <bdi>{done.file}</bdi>.{done.password && " Its password has been copied. Put that somewhere safe before you close these details: without it, nobody can open the file."}
+          </p>
+        )}
+      </div>
+      {done?.password && (
+        <div className="buttons">
+          <button onClick={() => app.copyPassword(done.file)}>
+            <Icon.Copy />
+            Copy its password
+          </button>
+        </div>
+      )}
+    </>
+  );
+}

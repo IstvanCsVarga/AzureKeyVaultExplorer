@@ -1,24 +1,97 @@
-## Troubleshooting
+# Troubleshooting
 
-### App data locations
+If your problem is not here, [ask](https://github.com/IstvanCsVarga/strongroom/discussions) or [report it](https://github.com/IstvanCsVarga/strongroom/issues/new/choose). Never send the value of a secret along, also not in a picture.
 
-All app-associated data (database, encrypted files) is stored in:
+- [Strongroom does not open](#strongroom-does-not-open)
+- [Signing in](#signing-in)
+- [Vaults](#vaults)
+- [Networks and proxies](#networks-and-proxies)
+- [Copying](#copying)
+- [The log](#the-log)
+- [Remove Strongroom](#remove-strongroom)
 
-- **macOS:** `/Users/YOUR_USER_NAME/Library/Application Support/KeyVaultExplorer/`
-- **Windows:** `C:\Users\YOUR_USER_NAME\AppData\Local\KeyVaultExplorer`
+## Strongroom does not open
 
-### Reset options in the app
+**macOS says that it cannot check the app.** The [README](../README.md#macos) has the three steps that help. If **Open Anyway** is not there, open Strongroom once more and look again.
 
-The Settings page provides built-in options for resetting app state:
+**Windows says that it protected your PC.** Choose **More info**, then **Run anyway**. If there is no such button, your company forbids programs without a certificate, and only its administrators can change that.
 
-- **Sign out** — Removes the current account from cache and signs you out.
-- **Delete Database** — Clears the SQLite database of all saved items (pinned vaults, saved subscriptions, etc.).
-- **Reset Application** — Deletes the database file and all associated protected files. This is the most thorough reset and will return the app to a fresh state.
+**Windows says that Smart App Control has blocked it.** This part of Windows 11 makes no exceptions for single programs. Strongroom will only run there once it is signed.
 
-### Manual reset
+**On Linux, the window closes at once or stays empty.** WebKit shows the window's page in a sandbox, and Ubuntu 24.04 only lets installed programs make one. Install the package instead of copying the program from it.
 
-If the app won't launch or the settings page is inaccessible, manually delete all files in the app data directory listed above. On macOS, also open Keychain Access and delete everything that begins with `keyvaultexplorer_`.
+## Signing in
 
-### Windows "unblock" issue
+**Microsoft's page says "Microsoft Azure CLI".** That is right. Strongroom signs in under that name, so that nobody has to register an app for it. The sign-in records of your company show the same name.
 
-When downloading on Windows, you may need to right-click the `.exe`, select **Properties**, and check the **"Unblock"** checkbox before running the application. This can happen if Windows shows a message saying the app needs another app from the Microsoft Store.
+**The browser shows an error that starts with AADSTS, or says that you don't have access to this.** To Microsoft, Strongroom is the Azure CLI. If your company has blocked that, or only lets some people use it, this is where you find out. The text next to the code says what somebody who manages your tenant has to allow. The session of `az` is no way around it, because it is the same app to Microsoft.
+
+**"The sign-in was not finished in the browser."** The page was closed, or something in the browser got in the way. Try again, and keep the page open until it says that you are done.
+
+**You have to sign in again after an update on macOS.** Without a certificate from Apple, every version is another app to macOS, and it would want the password of your Mac before a new one may use the old sign-in. Strongroom deletes that sign-in instead.
+
+**You have to sign in again after a restart on Linux.** The key to your sign-in is only in the kernel's memory.
+
+**"The Azure CLI is not installed", but it is.** Strongroom looks for `az` on your PATH, where Homebrew, pipx and Microsoft's installers put it, and on the PATH that your login shell sets up. Put it into one of these places, or sign in with your browser.
+
+**The Azure CLI's account changes.** Strongroom notices when you run `az login` as somebody else, and asks before it goes on with that account. Signing in with the browser is independent of the Azure CLI.
+
+## Vaults
+
+**A vault is missing.** Look at the tenant at the bottom left. Click it to see your other tenants. If the vault is in this one, Azure may not list it for you, for example if you only have the role Key Vault Secrets User. Type its full name where it says **Find a vault**, then press Enter.
+
+**"You don't have access to this."** The window says what you need. A new role can take ten minutes to work. If you manage the vault, **Give yourself access** adds the roles Key Vault Secrets User and Key Vault Reader. If it uses access policies instead of roles, somebody has to add you in the Azure portal.
+
+**"The vault's firewall keeps you out."** Connect through a network that it accepts, such as your company's VPN. If you manage the vault, **Let this address through** adds a rule for yours. Remember to remove it again in the Azure portal when you no longer need it.
+
+**"This vault only takes private connections."** It has no public address, so only your company's network or VPN leads to it.
+
+## Networks and proxies
+
+On macOS and Windows, Strongroom uses the proxy from the system's settings, also if a script chooses it. It leaves out what Windows calls detecting the settings, because that asks the network for a script, and anybody there can answer. If the variable `HTTPS_PROXY` is set, that proxy counts instead, except for the hosts in `NO_PROXY`. On Linux this is the only way. Strongroom does not ask for the password that some proxies want.
+
+If your company looks into encrypted traffic, its certificate has to be among those that your system trusts.
+
+**"Something on your network answers instead of Azure."** Often that is a page where you have to sign in first, for example in a hotel. Open any page in your browser.
+
+## Copying
+
+**The clipboard is cleared too early, or not at all.** Choose the time in the settings. Strongroom clears only what it has copied itself. If it crashes, the last secret stays there.
+
+**Your clipboard manager keeps secrets.** Strongroom marks them as secret, and most managers respect that. If yours does not, look for a setting that ignores Strongroom.
+
+**"This desktop does not let Strongroom use the clipboard in the background."** GNOME on Wayland only lets the window in front use the clipboard, so a secret could not be cleared. Install `xwayland` with your package manager, on Fedora `xorg-x11-server-Xwayland`, then start Strongroom again.
+
+## The log
+
+Strongroom writes no log file. To see what it does, start it from a terminal:
+
+```sh
+/Applications/Strongroom.app/Contents/MacOS/strongroom   # macOS
+strongroom                                               # Linux
+```
+
+The log can name vaults, your tenant and your user ID, but never a secret. Read it before you share it.
+
+## Remove Strongroom
+
+Sign out in the settings first. That deletes your sign-in.
+
+**Windows:** Uninstall it in the system's settings. This also removes everything that it has saved.
+
+**macOS:** Move the app to the Trash. To remove what it has saved as well:
+
+```sh
+rm -rf ~/Library/Application\ Support/Strongroom
+rm -rf ~/Library/{Caches,WebKit}/io.github.istvancsvarga.strongroom
+defaults delete io.github.istvancsvarga.strongroom
+```
+
+**Linux:** `sudo apt purge strongroom` or `sudo dnf remove strongroom`. To remove what it has saved as well:
+
+```sh
+rm -rf ~/.config/Strongroom ~/.cache/Strongroom
+rm -rf ~/.cache/io.github.istvancsvarga.strongroom ~/.local/share/io.github.istvancsvarga.strongroom
+```
+
+The roles and firewall rules that you have added with it stay in Azure. You can remove them in the Azure portal.

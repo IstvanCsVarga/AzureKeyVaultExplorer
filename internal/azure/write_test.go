@@ -1,0 +1,526 @@
+package azure
+
+import (
+	"bytes"
+	"encoding/json"
+	"errors"
+	"io"
+	"maps"
+	"net"
+	"net/http"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/IstvanCsVarga/strongroom/internal/egress"
+	"github.com/IstvanCsVarga/strongroom/internal/fakeazure"
+)
+
+// changes lists the requests that could have changed something.
+func changes(az *fakeazure.Azure) []string {
+	return slices.DeleteFunc(az.Requests(), func(r string) bool { return strings.HasPrefix(r, "GET ") || strings.Contains(r, "ResourceGraph") })
+}
+
+func sameProperties(t *testing.T, got Item, want Properties) {
+	t.Helper()
+	same := func(a, b *time.Time) bool { return a == nil && b == nil || a != nil && b != nil && a.Equal(*b) }
+	if got.Enabled != want.Enabled || got.ContentType != want.ContentType || !maps.Equal(got.Tags, want.Tags) || !same(got.Expires, want.Expires) || !same(got.NotBefore, want.NotBefore) {
+		t.Errorf("got %+v, want %+v", got, want)
+	}
+}
+
+func TestCreateSecret(t *testing.T) {
+	later := t0.AddDate(1, 0, 0)
+	for name, p := range map[string]Properties{
+		"plain":      {Enabled: true, Tags: map[string]string{}},
+		"everything": {Enabled: false, NotBefore: &t0, Expires: &later, ContentType: "text/plain", Tags: map[string]string{"team": "payments", "empty": ""}},
+	} {
+		client, _ := connect(fakeazure.New(vault("myvault")))
+		// Line breaks and other characters arrive as they are.
+		value := "käse\n\t\"<&>\x00  "
+		made, err := client.CreateSecret(t.Context(), "myvault", name, value, p)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if made.Name != name || made.Version == "" || made.Created.IsZero() {
+			t.Errorf("got %+v", made)
+		}
+		sameProperties(t, made, p)
+		items := all(t, client, "myvault", Secret)
+		if len(items) != 1 {
+			t.Fatalf("the vault has %d secrets", len(items))
+		}
+		sameProperties(t, items[0], p)
+		if p.Enabled {
+			if got, err := client.SecretValue(t.Context(), "myvault", name, made.Version); err != nil || got.Reveal() != value {
+				t.Errorf("got %q, %v", got.Reveal(), err)
+			}
+		}
+	}
+}
+
+// Key Vault would add a version to a secret that is there already, and everybody
+// who uses the secret would get the new value.
+func TestCreateSecretLeavesOthersAlone(t *testing.T) {
+	v := vault("myvault")
+	v.Secrets = []*fakeazure.Object{secret("db-password"), secret("off", &fakeazure.Version{Value: "x", Disabled: true})}
+	az := fakeazure.New(v)
+	client, _ := connect(az)
+	for _, name := range []string{"db-password", "DB-Password", "off"} {
+		_, err := client.CreateSecret(t.Context(), "myvault", name, "new", Properties{Enabled: true})
+		if p := Explain(err); p == nil || p.Reason != Exists || !strings.Contains(p.Message, name) {
+			t.Errorf("%s: got %+v", name, p)
+		}
+	}
+	if c := changes(az); len(c) != 0 {
+		t.Errorf("sent %v", c)
+	}
+}
+
+// Key Vault may send empty pages before the one that holds something.
+func TestCreateSecretLooksAtEveryPage(t *testing.T) {
+	v := vault("myvault")
+	v.Secrets = []*fakeazure.Object{secret("a")}
+	az := fakeazure.New(v)
+	az.Intercept = func(w http.ResponseWriter, r *http.Request) bool {
+		if r.Header.Get("Authorization") == "" || r.URL.Query().Has("$skiptoken") {
+			return false
+		}
+		_, _ = w.Write([]byte(`{"value":[],"nextLink":"https://myvault.vault.azure.net:443/secrets/a/versions?api-version=2025-07-01&$skiptoken=0"}`))
+		return true
+	}
+	client, _ := connect(az)
+	_, err := client.CreateSecret(t.Context(), "myvault", "a", "new", Properties{Enabled: true})
+	if p := Explain(err); p == nil || p.Reason != Exists {
+		t.Errorf("got %+v", p)
+	}
+	if c := changes(az); len(c) != 0 {
+		t.Errorf("sent %v", c)
+	}
+}
+
+// Azure could say "not found" as well as send an empty list.
+func TestCreateSecretAfterNotFound(t *testing.T) {
+	az := fakeazure.New(vault("myvault"))
+	az.Intercept = func(w http.ResponseWriter, r *http.Request) bool {
+		if r.Header.Get("Authorization") == "" || r.Method != http.MethodGet {
+			return false
+		}
+		w.WriteHeader(http.StatusNotFound)
+		_, _ = w.Write([]byte(`{"error":{"code":"SecretNotFound","message":"not here"}}`))
+		return true
+	}
+	client, _ := connect(az)
+	if _, err := client.CreateSecret(t.Context(), "myvault", "a", "new", Properties{Enabled: true}); err != nil {
+		t.Error(err)
+	}
+}
+
+// Without an answer to whether the name is taken, nothing is written.
+func TestCreateSecretNeedsToKnow(t *testing.T) {
+	for _, refuse := range []string{fakeazure.NoRole, fakeazure.NoPolicy, fakeazure.Firewall} {
+		v := vault("myvault")
+		v.Refuse = refuse
+		az := fakeazure.New(v)
+		client, _ := connect(az)
+		if _, err := client.CreateSecret(t.Context(), "myvault", "a", "new", Properties{Enabled: true}); err == nil {
+			t.Errorf("%s: no error", refuse)
+		}
+		if c := changes(az); len(c) != 0 {
+			t.Errorf("%s: sent %v", refuse, c)
+		}
+	}
+}
+
+func TestCreateSecretWithADeletedName(t *testing.T) {
+	v := vault("myvault")
+	v.Deleted = []string{"a"}
+	client, _ := connect(fakeazure.New(v))
+	_, err := client.CreateSecret(t.Context(), "myvault", "a", "new", Properties{Enabled: true})
+	if p := Explain(err); p == nil || !strings.Contains(p.Message, "deleted but recoverable") {
+		t.Errorf("got %+v", p)
+	}
+}
+
+func TestAddVersion(t *testing.T) {
+	later := t0.AddDate(1, 0, 0)
+	v := vault("myvault")
+	v.Secrets = []*fakeazure.Object{secret("a", &fakeazure.Version{ID: "11111111111111111111111111111111", Value: "old", Tags: map[string]string{"old": "tag"}, Expires: later, Created: t0, Updated: t0})}
+	client, _ := connect(fakeazure.New(v))
+	// Dates belong to a version, so the new one does not take them over.
+	want := Properties{Enabled: true, Tags: map[string]string{"new": "tag"}}
+	added, err := client.AddVersion(t.Context(), "myvault", "a", "new", Properties{Enabled: true, Expires: &later, Tags: map[string]string{"old": "tag"}}, want)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sameProperties(t, added, want)
+	versions, err := client.Versions(t.Context(), "myvault", Secret, "a")
+	if err != nil || len(versions) != 2 || versions[0].Version != added.Version {
+		t.Fatalf("got %+v, %v", versions, err)
+	}
+	for version, want := range map[string]string{"": "new", added.Version: "new", "11111111111111111111111111111111": "old"} {
+		if got, err := client.SecretValue(t.Context(), "myvault", "a", version); err != nil || got.Reveal() != want {
+			t.Errorf("version %q: got %q, %v; want %q", version, got.Reveal(), err, want)
+		}
+	}
+}
+
+// A window can be open for days, and others change secrets meanwhile. What they
+// did stays, unless the user has changed the same thing.
+func TestChangesOfOthersStay(t *testing.T) {
+	const version = "11111111111111111111111111111111"
+	tags := func(tags ...string) map[string]string {
+		m := map[string]string{}
+		for _, t := range tags {
+			name, value, _ := strings.Cut(t, "=")
+			m[name] = value
+		}
+		return m
+	}
+	for name, tt := range map[string]struct {
+		saw, now, to, want Properties
+	}{
+		"nothing changed": {
+			saw:  Properties{ContentType: "text/plain", Tags: tags("team=a")},
+			now:  Properties{ContentType: "application/json", Tags: tags("team=b", "owner=ada")},
+			to:   Properties{ContentType: "text/plain", Tags: tags("team=a")},
+			want: Properties{ContentType: "application/json", Tags: tags("team=b", "owner=ada")},
+		},
+		"other tags": {
+			saw:  Properties{Tags: tags("team=a", "env=prod", "old=x")},
+			now:  Properties{Tags: tags("team=a", "env=test", "owner=ada")},
+			to:   Properties{Tags: tags("team=b", "env=prod", "new=y")},
+			want: Properties{Tags: tags("team=b", "env=test", "owner=ada", "new=y")},
+		},
+		"the same tags": {
+			saw:  Properties{Tags: tags("team=a", "env=prod")},
+			now:  Properties{Tags: tags("team=c", "env=test")},
+			to:   Properties{Tags: tags("team=b")},
+			want: Properties{Tags: tags("team=b")},
+		},
+		"a tag without a value": {
+			saw:  Properties{Tags: tags("a=", "b=")},
+			now:  Properties{Tags: tags("a=", "b=")},
+			to:   Properties{Tags: tags("a=", "c=")},
+			want: Properties{Tags: tags("a=", "c=")},
+		},
+		"no tags any more": {
+			saw:  Properties{Tags: tags("team=a")},
+			to:   Properties{Tags: tags("team=a", "new=y")},
+			want: Properties{Tags: tags("new=y")},
+		},
+		"the content type": {
+			saw:  Properties{ContentType: "text/plain"},
+			now:  Properties{ContentType: "application/json"},
+			to:   Properties{ContentType: "text/html"},
+			want: Properties{ContentType: "text/html", Tags: tags()},
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			tt.saw.Enabled, tt.to.Enabled, tt.want.Enabled = true, true, true
+			for how, save := range map[string]func(*Client) (Item, error){
+				"edited": func(c *Client) (Item, error) {
+					return c.UpdateSecret(t.Context(), "myvault", "a", version, tt.saw, tt.to)
+				},
+				"added": func(c *Client) (Item, error) { return c.AddVersion(t.Context(), "myvault", "a", "new", tt.saw, tt.to) },
+			} {
+				v := vault("myvault")
+				v.Secrets = []*fakeazure.Object{secret("a",
+					&fakeazure.Version{ID: "00000000000000000000000000000000", Value: "older", ContentType: "older", Tags: tags("older=x"), Created: t0},
+					&fakeazure.Version{ID: version, Value: "old", ContentType: tt.now.ContentType, Tags: tt.now.Tags, Created: t0.Add(time.Hour)},
+				)}
+				client, _ := connect(fakeazure.New(v))
+				got, err := save(client)
+				if err != nil {
+					t.Fatalf("%s: %v", how, err)
+				}
+				if got.ContentType != tt.want.ContentType || !maps.Equal(got.Tags, tt.want.Tags) {
+					t.Errorf("%s: got %q %v, want %q %v", how, got.ContentType, got.Tags, tt.want.ContentType, tt.want.Tags)
+				}
+			}
+		})
+	}
+}
+
+// Key Vault would create a secret that somebody has deleted once more.
+func TestChangesNeedWhatTheyChange(t *testing.T) {
+	const version = "11111111111111111111111111111111"
+	with := Properties{Enabled: true, Tags: map[string]string{"a": "b"}}
+	v := vault("myvault")
+	v.Secrets = []*fakeazure.Object{secret("other", &fakeazure.Version{ID: version})}
+	az := fakeazure.New(v)
+	client, _ := connect(az)
+	_, err1 := client.AddVersion(t.Context(), "myvault", "a", "new", Properties{Enabled: true}, with)
+	_, err2 := client.UpdateSecret(t.Context(), "myvault", "a", version, Properties{Enabled: true}, with)
+	_, err3 := client.UpdateSecret(t.Context(), "myvault", "other", "22222222222222222222222222222222", Properties{Enabled: true}, with)
+	for i, err := range []error{err1, err2, err3} {
+		if p := Explain(err); p == nil || p.Reason != NotFound {
+			t.Errorf("%d: got %+v", i+1, p)
+		}
+	}
+	if c := changes(az); len(c) != 0 {
+		t.Errorf("sent %v", c)
+	}
+}
+
+// Somebody else may be changing the same secret, so only what the user has
+// changed goes to Azure.
+func TestUpdateSecret(t *testing.T) {
+	const version = "11111111111111111111111111111111"
+	later := t0.AddDate(1, 0, 0)
+	before := Properties{Enabled: true, NotBefore: &t0, Expires: &later, ContentType: "text/plain", Tags: map[string]string{"team": "payments"}}
+	with := func(change func(*Properties)) Properties {
+		p := before
+		change(&p)
+		return p
+	}
+	next := later.AddDate(1, 0, 0)
+	for name, tt := range map[string]struct {
+		to   Properties
+		sent string
+	}{
+		"nothing":               {before, `{}`},
+		"switched off":          {with(func(p *Properties) { p.Enabled = false }), `{"attributes":{"enabled":false}}`},
+		"another expiry date":   {with(func(p *Properties) { p.Expires = &next }), `{"attributes":{"exp":1830395045}}`},
+		"the same date, copied": {with(func(p *Properties) { p.Expires = new(later.Local()) }), `{}`},
+		"no expiry date":        {with(func(p *Properties) { p.Expires = nil }), `{"attributes":{"exp":null}}`},
+		"no dates":              {with(func(p *Properties) { p.Expires, p.NotBefore = nil, nil }), `{"attributes":{"exp":null,"nbf":null}}`},
+		"another content type":  {with(func(p *Properties) { p.ContentType = "application/json" }), `{"contentType":"application/json"}`},
+		"no content type":       {with(func(p *Properties) { p.ContentType = "" }), `{"contentType":""}`},
+		"another tag":           {with(func(p *Properties) { p.Tags = map[string]string{"team": "payments", "env": "prod"} }), `{"tags":{"env":"prod","team":"payments"}}`},
+		"no tags":               {with(func(p *Properties) { p.Tags = nil }), `{"tags":{}}`},
+	} {
+		t.Run(name, func(t *testing.T) {
+			v := vault("myvault")
+			v.Secrets = []*fakeazure.Object{secret("a",
+				&fakeazure.Version{ID: version, Value: "old", ContentType: "text/plain", NotBefore: t0, Expires: later, Tags: map[string]string{"team": "payments"}},
+				&fakeazure.Version{ID: "22222222222222222222222222222222", Value: "current"},
+			)}
+			az := fakeazure.New(v)
+			var sent []byte
+			az.Intercept = func(_ http.ResponseWriter, r *http.Request) bool {
+				if r.Method == http.MethodPatch && r.Header.Get("Authorization") != "" {
+					sent, _ = io.ReadAll(r.Body)
+					r.Body = io.NopCloser(bytes.NewReader(sent))
+				}
+				return false
+			}
+			client, _ := connect(az)
+			got, err := client.UpdateSecret(t.Context(), "myvault", "a", version, before, tt.to)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got.Name != "a" || got.Version != version {
+				t.Errorf("got %+v", got)
+			}
+			sameProperties(t, got, tt.to)
+			var a, b any
+			if json.Unmarshal(sent, &a) != nil || json.Unmarshal([]byte(tt.sent), &b) != nil {
+				t.Fatalf("sent %s", sent)
+			}
+			if a, b := must(json.Marshal(a)), must(json.Marshal(b)); !bytes.Equal(a, b) {
+				t.Errorf("sent %s, want %s", a, b)
+			}
+			if got, err := client.SecretValue(t.Context(), "myvault", "a", ""); err != nil || got.Reveal() != "current" {
+				t.Errorf("the current version is now %q, %v", got.Reveal(), err)
+			}
+		})
+	}
+}
+
+func must[T any](v T, err error) T {
+	if err != nil {
+		panic(err)
+	}
+	return v
+}
+
+// Microsoft does not say whether a date can be removed. Nobody should believe
+// that a secret no longer expires when it does.
+func TestUpdateSecretNoticesDatesThatStay(t *testing.T) {
+	const version = "11111111111111111111111111111111"
+	later := t0.AddDate(1, 0, 0)
+	for name, from := range map[string]Properties{"expiry": {Enabled: true, Expires: &later}, "start": {Enabled: true, NotBefore: &t0}} {
+		v := vault("myvault")
+		v.Secrets = []*fakeazure.Object{secret("a", &fakeazure.Version{ID: version, Value: "x", Expires: value(from.Expires), NotBefore: value(from.NotBefore)})}
+		az := fakeazure.New(v)
+		az.KeepDates = true
+		client, _ := connect(az)
+		if _, err := client.UpdateSecret(t.Context(), "myvault", "a", version, from, Properties{Enabled: true}); err == nil || !strings.Contains(err.Error(), "kept") {
+			t.Errorf("%s: got %v", name, err)
+		}
+	}
+}
+
+// Between looking and saving, somebody may have added a version. Only the one
+// on the screen may change.
+func TestUpdateSecretNeedsAVersion(t *testing.T) {
+	v := vault("myvault")
+	v.Secrets = []*fakeazure.Object{secret("a")}
+	az := fakeazure.New(v)
+	client, _ := connect(az)
+	if _, err := client.UpdateSecret(t.Context(), "myvault", "a", "", Properties{Enabled: true}, Properties{}); err == nil {
+		t.Error("no error")
+	}
+	if len(az.Requests()) != 0 {
+		t.Errorf("sent %v", az.Requests())
+	}
+}
+
+func TestWritesAreRefused(t *testing.T) {
+	const version = "11111111111111111111111111111111"
+	v := vault("myvault")
+	v.Secrets = []*fakeazure.Object{secret("a", &fakeazure.Version{ID: version, Value: "x"})}
+	v.ReadOnly = true
+	client, _ := connect(fakeazure.New(v))
+	_, err1 := client.CreateSecret(t.Context(), "myvault", "b", "new", Properties{Enabled: true})
+	_, err2 := client.AddVersion(t.Context(), "myvault", "a", "new", Properties{Enabled: true}, Properties{Enabled: true})
+	_, err3 := client.UpdateSecret(t.Context(), "myvault", "a", version, Properties{Enabled: true}, Properties{})
+	for i, err := range []error{err1, err2, err3} {
+		if p := Explain(err); p == nil || p.Reason != NoRole {
+			t.Errorf("%d: got %+v", i, p)
+		}
+	}
+}
+
+// Key Vault's answer to a new secret holds the secret.
+func TestWriteErrorsDoNotQuoteTheSecret(t *testing.T) {
+	az := fakeazure.New(vault("myvault"))
+	az.Intercept = func(w http.ResponseWriter, r *http.Request) bool {
+		if r.Header.Get("Authorization") == "" || r.Method == http.MethodGet {
+			return false
+		}
+		w.WriteHeader(http.StatusCreated)
+		_, _ = w.Write([]byte(`{"value":"hunter2"}`))
+		return true
+	}
+	client, _ := connect(az)
+	if _, err := client.CreateSecret(t.Context(), "myvault", "a", "hunter2", Properties{Enabled: true}); err == nil || strings.Contains(err.Error(), "hunter2") {
+		t.Errorf("got %v", err)
+	}
+}
+
+func TestWritesCheckNames(t *testing.T) {
+	az := fakeazure.New(vault("myvault"))
+	client, cred := connect(az)
+	const version = "11111111111111111111111111111111"
+	for _, tt := range [][3]string{{"evil.example/", "a", version}, {"myvault", "../a", version}, {"myvault", "a/b", version}, {"myvault", "", version}, {"myvault", "a", "../x"}} {
+		_, err1 := client.UpdateSecret(t.Context(), tt[0], tt[1], tt[2], Properties{}, Properties{Enabled: true})
+		if err1 == nil {
+			t.Errorf("updated %v", tt)
+		}
+		if tt[2] != version {
+			continue
+		}
+		_, err2 := client.AddVersion(t.Context(), tt[0], tt[1], "x", Properties{}, Properties{})
+		_, err3 := client.CreateSecret(t.Context(), tt[0], tt[1], "x", Properties{})
+		if err2 == nil || err3 == nil {
+			t.Errorf("wrote %v", tt)
+		}
+	}
+	if n := len(az.Requests()); n != 0 || len(cred.asked) != 0 {
+		t.Errorf("%d requests and %d tokens for malformed names", n, len(cred.asked))
+	}
+}
+
+// losing is an Azure whose answers can get lost on their way.
+type losing struct {
+	*fakeazure.Azure
+	lost  func(*http.Request) bool
+	wrote []string // the changes it was asked for
+}
+
+func writes(r *http.Request) bool {
+	return r.Header.Get("Authorization") != "" && (r.Method == http.MethodPut || r.Method == http.MethodPatch)
+}
+
+func (l *losing) RoundTrip(r *http.Request) (*http.Response, error) {
+	if writes(r) {
+		l.wrote = append(l.wrote, r.Method+" "+r.URL.Path)
+	}
+	resp, err := l.Azure.RoundTrip(r)
+	if err == nil && r.Header.Get("Authorization") != "" && l.lost(r) {
+		return nil, &net.OpError{Op: "read", Net: "tcp", Err: errors.New("connection reset by peer")}
+	}
+	return resp, err
+}
+
+// A change can get through although its answer does not. Nobody should believe
+// then that nothing has changed. And the SDK would send it again: that could save
+// a secret twice, or undo what others have changed while it waited.
+func TestChangesWithoutAnAnswer(t *testing.T) {
+	const version = "11111111111111111111111111111111"
+	on := Properties{Enabled: true}
+	item := func(_ Item, err error) error { return err }
+	for name, change := range map[string]struct {
+		do    func(*Client, Vault) error
+		looks bool // at what is there, before it changes anything
+		again bool // whether it makes no difference if Azure gets it twice
+	}{
+		"CreateSecret": {func(c *Client, _ Vault) error {
+			return item(c.CreateSecret(t.Context(), "myvault", "b", "hunter2", on))
+		}, true, false},
+		"AddVersion": {func(c *Client, _ Vault) error {
+			return item(c.AddVersion(t.Context(), "myvault", "a", "hunter2", on, on))
+		}, true, false},
+		"UpdateSecret": {func(c *Client, _ Vault) error {
+			return item(c.UpdateSecret(t.Context(), "myvault", "a", version, on, Properties{}))
+		}, false, false},
+		"UpdateSecret with tags": {func(c *Client, _ Vault) error {
+			return item(c.UpdateSecret(t.Context(), "myvault", "a", version, on, Properties{Enabled: true, Tags: map[string]string{"a": "b"}}))
+		}, true, false},
+		"GrantReading": {func(c *Client, v Vault) error { return c.GrantReading(t.Context(), v, user) }, true, true},
+		"AllowAddress": {func(c *Client, v Vault) error { return c.AllowAddress(t.Context(), v, fakeazure.Address) }, true, false},
+	} {
+		for how, tt := range map[string]struct {
+			status int
+			lost   func(*http.Request) bool
+			want   Reason
+		}{
+			"a no":                                {status: http.StatusBadRequest, want: Other},
+			"too many requests":                   {status: http.StatusTooManyRequests, want: Throttled},
+			"a fault of Azure's":                  {status: http.StatusServiceUnavailable, want: Unsure},
+			"a gateway gives up":                  {status: http.StatusGatewayTimeout, want: Unsure},
+			"an answer nobody expects":            {status: http.StatusAccepted, want: Unsure},
+			"no answer":                           {lost: writes, want: Unsure},
+			"no answer to what it looks at first": {lost: func(r *http.Request) bool { return r.Method == http.MethodGet }, want: Unreachable},
+		} {
+			if tt.want == Unreachable && !change.looks {
+				continue
+			}
+			t.Run(name+", "+how, func(t *testing.T) {
+				v := vault("myvault")
+				v.RBAC, v.Network = new(true), network()
+				v.Secrets = []*fakeazure.Object{secret("a", &fakeazure.Version{ID: version, Value: "x"})}
+				az := &losing{Azure: fakeazure.New(v), lost: func(*http.Request) bool { return false }}
+				client := New(&fakeCredential{}, egress.New(az))
+				client.options.Retry.RetryDelay = time.Millisecond
+				vaults, err := client.Vaults(t.Context())
+				if err != nil {
+					t.Fatal(err)
+				}
+				if tt.lost != nil {
+					az.lost = tt.lost
+				}
+				if tt.status != 0 {
+					az.Intercept = func(w http.ResponseWriter, r *http.Request) bool {
+						if !writes(r) {
+							return false
+						}
+						w.WriteHeader(tt.status)
+						_, _ = w.Write([]byte(`{"value":"hunter2"}`))
+						return true
+					}
+				}
+				err = change.do(client, vaults[0])
+				if p := Explain(err); p == nil || p.Reason != tt.want || p.Message == "" || tt.want == Unsure && strings.Contains(err.Error(), "hunter2") {
+					t.Errorf("got %+v, want %q", p, tt.want)
+				}
+				if n := len(az.wrote); tt.want == Unreachable && n != 0 || tt.want != Unreachable && (n == 0 || !change.again && n != 1 || az.wrote[0] != az.wrote[n-1]) {
+					t.Errorf("sent %v", az.wrote)
+				}
+			})
+		}
+	}
+}

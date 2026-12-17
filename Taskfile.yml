@@ -1,0 +1,135 @@
+version: '3'
+
+# The tasks behind "wails3 build", "wails3 dev" and "wails3 package".
+# What they make is in bin. A release is packaged with its version:
+#
+#   wails3 package VERSION=2.0.0
+
+vars:
+  GOOS: '{{.GOOS | default OS}}'
+  ARCH: '{{.ARCH | default ARCH}}'
+  VERSION: '{{.VERSION | default "0.0.0"}}'
+
+tasks:
+  build:
+    desc: Builds the app for this computer
+    deps: [page]
+    cmds:
+      - task: compile
+        vars: {OUT: 'bin/strongroom{{if eq .GOOS "windows"}}.exe{{end}}'}
+
+  dev:
+    desc: Runs the app and reloads it after every change
+    cmds:
+      - wails3 dev -config build/config.yml -port 9245
+
+  package:
+    desc: Makes what people install on this system
+    deps: [page, notices]
+    cmds:
+      - task: package:{{.GOOS}}
+
+  # One app for both kinds of Mac, in a disk image.
+  package:darwin:
+    internal: true
+    vars:
+      STAGE: bin/dmg
+      APP: '{{.STAGE}}/Strongroom.app/Contents'
+    cmds:
+      - for: [arm64, amd64]
+        task: compile
+        vars: {GOOS: darwin, ARCH: '{{.ITEM}}', OUT: 'bin/strongroom-{{.ITEM}}'}
+      - rm -rf {{.STAGE}}
+      - mkdir -p {{.APP}}/MacOS {{.APP}}/Resources
+      - lipo -create -output {{.APP}}/MacOS/strongroom bin/strongroom-arm64 bin/strongroom-amd64
+      - cp build/darwin/icons.icns LICENSE bin/THIRD-PARTY-NOTICES.txt {{.APP}}/Resources
+      - text=$(<build/darwin/Info.plist); echo "${text//0.0.0/{{.VERSION}}}" > {{.APP}}/Info.plist
+      # Signed by nobody in particular. The hardened runtime keeps other
+      # programs of the user from loading their code into the app.
+      - codesign --force --options runtime --sign - {{.STAGE}}/Strongroom.app
+      - codesign --verify --strict {{.STAGE}}/Strongroom.app
+      - ln -s /Applications {{.STAGE}}/Applications
+      - hdiutil create -quiet -ov -volname Strongroom -srcfolder {{.STAGE}} -fs HFS+ -format ULFO bin/Strongroom-{{.VERSION}}.dmg
+
+  package:linux:
+    internal: true
+    cmds:
+      - task: compile
+        vars: {OUT: bin/strongroom}
+      - for: [deb, rpm]
+        cmd: wails3 tool package -format {{.ITEM}} -config build/linux/nfpm.yaml -out bin -name strongroom_{{.VERSION}}_{{.ARCH}}
+    env:
+      VERSION: '{{.VERSION}}'
+      ARCH: '{{.ARCH}}'
+
+  # One installer for both kinds of PC.
+  package:windows:
+    internal: true
+    cmds:
+      - for: [arm64, amd64]
+        task: compile
+        vars: {GOOS: windows, ARCH: '{{.ITEM}}', OUT: 'bin/strongroom-{{.ITEM}}.exe'}
+      - wails3 generate webview2bootstrapper -dir bin
+      - makensis -V2 -WX -DVERSION={{.VERSION}} build/windows/installer.nsi
+
+  # The finished page is part of the program.
+  compile:
+    internal: true
+    cmds:
+      - task: resources:{{.GOOS}}
+        vars: {ARCH: '{{.ARCH}}'}
+      - go build {{if .DEV}}-gcflags=all=-l{{else}}-tags production -trimpath -ldflags "-w -s -X main.version={{.VERSION}}{{if eq .GOOS "windows"}} -H windowsgui{{end}}"{{end}}{{if eq .GOOS "linux"}} -buildmode=pie{{end}} -o {{.OUT}} .
+    env:
+      GOOS: '{{.GOOS}}'
+      GOARCH: '{{.ARCH}}'
+      CGO_ENABLED: '{{if eq .GOOS "windows"}}0{{else}}1{{end}}'
+      # macOS 13 is the oldest that Go supports.
+      CGO_CFLAGS: '-g -O2{{if eq .GOOS "darwin"}} -mmacosx-version-min=13.0{{end}}'
+      CGO_LDFLAGS: '-g -O2{{if eq .GOOS "darwin"}} -mmacosx-version-min=13.0{{else}} -Wl,-z,relro,-z,now{{end}}'
+
+  resources:darwin: {internal: true}
+  resources:linux: {internal: true}
+  resources:windows:
+    internal: true
+    cmds:
+      - mkdir -p bin
+      - text=$(<build/windows/info.json); echo "${text//0.0.0/{{.VERSION}}}" > bin/info.json
+      - wails3 generate syso -arch {{.ARCH}} -icon build/windows/icon.ico -manifest build/windows/app.manifest -info bin/info.json -out wails_windows_{{.ARCH}}.syso
+
+  page:
+    desc: Builds the page that the window shows
+    deps: [modules, bindings]
+    dir: frontend
+    cmds:
+      - npm run build{{if .DEV}}:dev{{end}}
+
+  modules:
+    internal: true
+    dir: frontend
+    run: once
+    sources: [package.json, package-lock.json]
+    generates: [node_modules/.package-lock.json]
+    cmds:
+      - npm ci
+
+  bindings:
+    desc: Writes the part of the page that calls Go
+    run: once
+    sources: ['*.go', 'internal/**/*.go', go.mod]
+    generates: ['frontend/bindings/**/*.ts']
+    cmds:
+      - wails3 generate bindings -clean=true -ts -i
+
+  notices:
+    desc: Collects the licences of all that the app contains
+    deps: [modules]
+    cmds:
+      - mkdir -p bin
+      - go run ./build/notices -os {{.GOOS}} -out bin/THIRD-PARTY-NOTICES.txt
+
+  # For "wails3 dev", which expects a server for the page. The app would not let
+  # the page talk to one.
+  run:
+    internal: true
+    cmds:
+      - FRONTEND_DEVSERVER_URL= bin/strongroom{{exeExt}}

@@ -1,0 +1,239 @@
+package app
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"maps"
+	"net/http"
+	"slices"
+	"strconv"
+	"strings"
+	"sync"
+
+	"github.com/IstvanCsVarga/strongroom/internal/auth"
+	"github.com/IstvanCsVarga/strongroom/internal/azure"
+	"github.com/IstvanCsVarga/strongroom/internal/search"
+)
+
+// connection is everything that belongs to one session and goes away with it.
+// Vault names are in lower case.
+type connection struct {
+	session *auth.Session
+	azure   *azure.Client
+
+	listing sync.Mutex // held while Azure is asked for its list of vaults
+
+	mu       sync.Mutex
+	vaults   []azure.Vault
+	seen     map[string]bool                // every vault that was ever listed
+	open     map[string]*openList           // by vault and kind
+	count    int                            // names the pages of open lists
+	texts    map[string]map[string][]string // by vault and item: what to search in
+	password azure.Value                    // of the certificate that was exported last
+}
+
+// openList is a list that the window is going through.
+type openList struct {
+	list *azure.List
+	next string // stands for the page to get next; empty while getting one
+}
+
+func newConnection(s *auth.Session, client *http.Client) *connection {
+	return &connection{
+		session: s, azure: azure.New(s.Credential(), client),
+		seen: map[string]bool{}, open: map[string]*openList{}, texts: map[string]map[string][]string{},
+	}
+}
+
+// remember takes over what the same person has seen in the same tenant. Searches
+// go on working that way while the window reads everything again.
+func (c *connection) remember(old *connection) {
+	if old.session.Tenant != c.session.Tenant || old.session.Account != c.session.Account {
+		return
+	}
+	old.mu.Lock()
+	defer old.mu.Unlock()
+	c.vaults, c.seen = old.vaults, maps.Clone(old.seen)
+	for vault, texts := range old.texts {
+		c.texts[vault] = maps.Clone(texts)
+	}
+}
+
+func (c *connection) listVaults(ctx context.Context) ([]azure.Vault, error) {
+	c.listing.Lock()
+	defer c.listing.Unlock()
+	return c.updateVaults(ctx)
+}
+
+// updateVaults needs c.listing.
+func (c *connection) updateVaults(ctx context.Context) ([]azure.Vault, error) {
+	vaults, err := c.azure.Vaults(ctx)
+	if err != nil {
+		return nil, err
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.vaults = vaults
+	for _, v := range vaults {
+		c.seen[strings.ToLower(v.Name)] = true
+	}
+	return vaults, nil
+}
+
+// lists tells whether Azure has listed the vault, now or before. If not, the
+// vault may be new, or the first list is still on its way.
+func (c *connection) lists(ctx context.Context, vault string) (bool, error) {
+	seen := func() bool {
+		c.mu.Lock()
+		defer c.mu.Unlock()
+		return c.seen[strings.ToLower(vault)]
+	}
+	if seen() {
+		return true, nil
+	}
+	c.listing.Lock()
+	defer c.listing.Unlock()
+	if seen() {
+		return true, nil
+	}
+	_, err := c.updateVaults(ctx)
+	return seen(), err
+}
+
+// listed finds a vault in the latest list.
+func (c *connection) listed(vault string) (azure.Vault, bool) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	for _, v := range c.vaults {
+		if strings.EqualFold(v.Name, vault) {
+			return v, true
+		}
+	}
+	return azure.Vault{}, false
+}
+
+func (c *connection) keepPassword(password azure.Value) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.password = password
+}
+
+func (c *connection) lastPassword() azure.Value {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.password
+}
+
+func (c *connection) findVaults(query string) []string {
+	c.mu.Lock()
+	vaults := c.vaults
+	c.mu.Unlock()
+	var texts [][]string
+	for _, v := range vaults {
+		texts = append(texts, []string{v.Name, v.Subscription, v.ResourceGroup})
+	}
+	found, _ := search.Find(texts, query, search.Options{}) // only patterns can be wrong
+	names := []string{}
+	for _, i := range found {
+		names = append(names, vaults[i].Name)
+	}
+	return names
+}
+
+type Page struct {
+	Items []azure.Item `json:"items"`
+	Next  string       `json:"next"` // empty on the last page
+}
+
+func (c *connection) items(ctx context.Context, vault string, kind azure.Kind, next string) (Page, error) {
+	vault = strings.ToLower(vault)
+	key := vault + " " + string(kind)
+	replaced := errors.New("this list was replaced by a newer one")
+
+	var l *openList
+	if next == "" {
+		list, err := c.azure.List(vault, kind)
+		if err != nil {
+			return Page{}, err
+		}
+		l = &openList{list: list}
+		c.mu.Lock()
+		c.open[key] = l
+		c.mu.Unlock()
+	} else {
+		c.mu.Lock()
+		l = c.open[key]
+		if l == nil || l.next != next {
+			c.mu.Unlock()
+			return Page{}, replaced
+		}
+		l.next = ""
+		c.mu.Unlock()
+	}
+
+	items, err := l.list.Next(ctx)
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.open[key] != l {
+		return Page{}, replaced
+	}
+	if err != nil || !l.list.More() {
+		delete(c.open, key)
+	}
+	if err != nil {
+		return Page{}, err
+	}
+	if c.texts[vault] == nil {
+		c.texts[vault] = map[string][]string{}
+	}
+	for _, i := range items {
+		texts := []string{i.Name, i.ContentType}
+		for k, v := range i.Tags {
+			texts = append(texts, k, v)
+		}
+		c.texts[vault][string(i.Kind)+"/"+i.Name] = texts
+	}
+	if l.list.More() {
+		c.count++
+		l.next = strconv.Itoa(c.count)
+	}
+	return Page{items, l.next}, nil
+}
+
+func (c *connection) findItems(vault, query string, o search.Options) ([]string, error) {
+	c.mu.Lock()
+	known := maps.Clone(c.texts[strings.ToLower(vault)])
+	c.mu.Unlock()
+	names := slices.Sorted(maps.Keys(known))
+	texts := make([][]string, len(names))
+	for i, name := range names {
+		texts[i] = known[name]
+	}
+	positions, err := search.Find(texts, query, o)
+	if err != nil {
+		return nil, err
+	}
+	found := []string{}
+	for _, i := range positions {
+		found = append(found, names[i])
+	}
+	return found, nil
+}
+
+func (c *connection) portalLink(vault string, kind azure.Kind, name string) (string, error) {
+	base := "https://portal.azure.com/#@" + string(c.session.Tenant)
+	if kind != "" {
+		item, err := azure.ItemURL(vault, kind, name)
+		if err != nil {
+			return "", err
+		}
+		k := string(kind)
+		return base + "/asset/Microsoft_Azure_KeyVault/" + strings.ToUpper(k[:1]) + k[1:] + "/" + item, nil
+	}
+	v, ok := c.listed(vault)
+	if !ok {
+		return "", fmt.Errorf("%q is not one of the listed vaults", vault)
+	}
+	return base + "/resource" + v.Path(), nil
+}

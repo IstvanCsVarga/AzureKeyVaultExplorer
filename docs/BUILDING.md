@@ -1,56 +1,74 @@
-## Building from source / Running the application
+# Building Strongroom
 
-You will need the latest version of the .NET 10 SDK, and Visual Studio 2026 (this can be downloaded from the Microsoft Store).
+## What you need
 
-Clone the project, open the `.\AzureKeyVaultExplorer` directory and open the solution file called "kv.sln" or "AzureKeyVaultStudio.slnx" for version 2. 
+- [Go](https://go.dev/dl/). If yours is older than the one in [go.mod](../go.mod), it fetches that by itself.
+- [Node](https://nodejs.org) 26.
+- A C compiler, except on Windows. On macOS, `xcode-select --install` brings one.
+- On Ubuntu and Debian: `sudo apt install build-essential libgtk-4-dev libwebkitgtk-6.0-dev libxcb1-dev`
 
-You will also need to make sure you have the latest AvaloniaUI and Uno Platform extensions installed.
+On Windows, use Git Bash for everything here.
 
-### You can also download from the [releases](https://github.com/cricketthomas/AzureKeyVaultExplorer/releases) section for exe and macOS versions.
-If downloaded from this section, you will need to follow this guide to run the app: https://github.com/cricketthomas/AzureKeyVaultExplorer/discussions/67#discussioncomment-10014603
+Get the code, and the tool of [Wails](https://wails.io) that builds it:
 
-### Prerequisites
+```sh
+git clone https://github.com/IstvanCsVarga/strongroom.git
+cd strongroom
+go install "github.com/wailsapp/wails/v3/cmd/wails3@$(go list -m -f '{{.Version}}' github.com/wailsapp/wails/v3)"
+export PATH="$PATH:$(go env GOPATH)/bin"
+```
 
-Install the latest .NET 10 SDK: https://dotnet.microsoft.com/en-us/download/dotnet
+## Build and run
 
-### Steps
+```sh
+wails3 build
+bin/strongroom
+```
 
-1. Open PowerShell 7+ (on windows, Linux and mac, or zsh on mac)
+While you work on it, `wails3 dev` runs the app, and builds and starts it again after every change.
 
-2. `cd c:\repos` (choose the folder of your choice)
+Ubuntu 24.04 and newer only let installed programs make the sandbox in which WebKit keeps the page. To run your own build there, lift that until the next restart: `sudo sysctl kernel.apparmor_restrict_unprivileged_userns=0`
 
-3. `git clone https://github.com/cricketthomas/AzureKeyVaultExplorer.git` (to clone/download the sources)
+## Try it without Azure
 
-4. `cd AzureKeyVaultExplorer` (to get into the freshly cloned repo)
+The demo has made-up tenants and vaults, also ones that refuse you. After `wails3 build`:
 
-5. `.\build.ps1 -RunBuild -Platform net8.0 -Runtime win-x64` (other platforms include win-arm64, osx-x64, osx-arm64, linux-x64). 
-<strong>To build a self contained `.exe` please run `.\build.ps1 -Runtime win-x64 -PublishAot:$false`, you can ignore the `.pdb` files. </strong>
+```sh
+go run -tags demo .            # in a window
+go run -tags "server demo" .   # in your browser, at http://localhost:8080
+```
 
-If you get an error message stating "Platform linker not found" when building on Windows, please ensure you have all the required prerequisites documented at https://aka.ms/nativeaot-prerequisites, in particular the Desktop Development for C++ workload in Visual Studio. 
+In the browser, the demo has a clipboard of its own and answers every question with yes. Only the demo can run in a browser.
 
-Open the Visual Studio Installer, Modify, install Desktop Development for C++
-<img width="800" src="https://github.com/user-attachments/assets/867c043e-ba41-4b3e-bc68-5ef2c56f2cff"/>
+## Test
 
-For ARM64 development also install C++ ARM64 build tools. 
-<img width="600" src="https://github.com/user-attachments/assets/0ddb7ef8-1378-4258-af50-d877093f121a"/>
+```sh
+go test ./...
+(cd frontend && npm test)
+```
 
-Repeat step 5. The build starts and might take a couple of minutes. The final output looks something like this: `Desktop -> C:\Repos\AzureKeyVaultExplorer\publish\`
+Both need what `wails3 build` makes. More tests open the app in real windows and type into them, so keep your hands off for a minute:
 
-6. Open that folder in Windows Explorer and run `keyvaultexplorerdesktop.exe`. On macOS, a `Key Vault Explorer.app` mac os package will be generated in the publish directory. Move this to "Applications", you will have to force open the app using System Preferences, and click "Open anyway".
+```sh
+go test -tags "demo production" .
+```
 
-7. It will launch your default browser window and prompt you to login and grant consent. 
+On Linux, `build/linux/desktop.sh x11` in front of a command runs it in a desktop that nobody sees. `gnome` and `sway` work as well. A few tests would change your clipboard or the look of your desktop. They only run with `CI=1`.
 
-### Notes
-The app is now verified as I am member of the Microsoft Partner Program. 
-<p align="left">
-   <img width="400" src="https://github.com/user-attachments/assets/1e7e802f-cabf-481c-8f39-b78875772ffd"/>
-</p>
+## Package
 
-When you run it for the first time, it creates an enterprise application in your tenant. 
-Please contact your Azure tenant admin to make sure the application has been consented for use. 
-Otherwise you will get an error message, see [First time Azure Tenant setup](FIRST-TIME-SETUP.md).
+```sh
+wails3 package VERSION=2.0.0
+```
 
-<img src="https://github.com/user-attachments/assets/f1d093d6-8e4c-4c70-b917-bc62d030b6b2"/>
+This makes a `.dmg` on macOS, and a `.deb` and an `.rpm` on Linux, all in `bin`. The installer for Windows is made on Linux, with `nsis` installed: `wails3 package GOOS=windows VERSION=2.0.0`
 
-Alternatively, you create an enterprise application with the following permissions, then you can modify the clientId in the `Constants.cs` file to your newly created app that is hosted in your own tenant.
-<img src="https://github.com/user-attachments/assets/e17754a6-728e-490b-ad74-8e87e895387a"/>
+`build/darwin/check.sh` and `build/linux/check.sh` start what was packaged and look at how it is protected. [build.yml](../.github/workflows/build.yml) shows how CI uses all of this.
+
+`build/icon.svg` is the icon. The ones for macOS and Windows were made from it by hand.
+
+## Release
+
+1. Push a tag with the version, such as `v2.0.0`. GitHub builds and tests everything, then makes a draft that only maintainers see.
+2. Try the files of the draft.
+3. Write in its notes what is new for people, and publish it.

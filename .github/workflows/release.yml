@@ -1,0 +1,47 @@
+# A tag like v2.0.0 makes a release, as a draft. Nobody sees it before somebody
+# has tried the files and publishes it on GitHub.
+name: Release
+
+on:
+  push:
+    tags: ['v[0-9]+.[0-9]+.[0-9]+']
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    uses: ./.github/workflows/build.yml
+    with:
+      version: ${{ github.ref_name }}
+
+  draft:
+    name: Draft
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write # makes the draft
+      id-token: write # signs where the files come from
+      attestations: write # publishes that signature
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: package-*
+          merge-multiple: true
+      - run: |
+          sums=$(sha256sum -- *) # before SHA256SUMS itself is there
+          tee SHA256SUMS <<< "$sums"
+      - uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-checksums: SHA256SUMS
+      - run: |
+          gh release create "$GITHUB_REF_NAME" --draft --verify-tag --title "Strongroom ${GITHUB_REF_NAME#v}" \
+            --generate-notes --notes-file - -- * <<EOF
+          The [README](https://github.com/$GH_REPO#install) says which file is for you.
+
+          GitHub has signed that they were built here. To check one: \`gh attestation verify FILE --repo $GH_REPO\`
+          EOF
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}

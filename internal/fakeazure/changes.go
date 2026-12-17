@@ -1,0 +1,194 @@
+package fakeazure
+
+import (
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"net/netip"
+	"slices"
+	"strings"
+	"time"
+)
+
+// The built-in roles that open a vault to readers.
+const (
+	SecretsUser = "4633458b-17de-408a-b874-0445c86b69e6"
+	Reader      = "21090545-7ca7-4776-b22c-e363652d74d2"
+)
+
+func (v *Vault) hasReadRoles() bool {
+	return slices.Contains(v.Roles, SecretsUser) && slices.Contains(v.Roles, Reader)
+}
+
+// lets tells whether the vault's firewall has a rule for address.
+func (v *Vault) lets(address string) bool {
+	rules, _ := v.Network["ipRules"].([]any)
+	return slices.ContainsFunc(rules, func(rule any) bool {
+		r, _ := rule.(map[string]any)
+		p, err := netip.ParsePrefix(fmt.Sprint(r["value"]))
+		return err == nil && p.Contains(netip.MustParseAddr(address))
+	})
+}
+
+// setSecret adds a version, and the secret if there is none with that name.
+func (a *Azure) setSecret(w http.ResponseWriter, r *http.Request) {
+	v, o := a.find(r, "secrets")
+	name := r.PathValue("name")
+	if slices.Contains(v.Deleted, name) {
+		fail(w, http.StatusConflict, "Conflict", "Secret "+name+" is currently in a deleted but recoverable state, and its name cannot be reused; in this state, the secret can only be recovered or purged.", "ObjectIsDeletedButRecoverable")
+		return
+	}
+	var body struct {
+		Value       *string           `json:"value"`
+		ContentType string            `json:"contentType"`
+		Tags        map[string]string `json:"tags"`
+		Attributes  struct {
+			Enabled *bool  `json:"enabled"`
+			Expires *int64 `json:"exp"`
+			From    *int64 `json:"nbf"`
+		} `json:"attributes"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&body); err != nil || body.Value == nil {
+		fail(w, http.StatusBadRequest, "BadParameter", "Property value is required.", "")
+		return
+	}
+	if len(*body.Value) > 25600 {
+		fail(w, http.StatusBadRequest, "BadParameter", "The value of the secret is too long. It can have up to 25600 characters.", "")
+		return
+	}
+	now := time.Now().Truncate(time.Second)
+	ver := &Version{ID: VersionID(), Value: *body.Value, ContentType: body.ContentType, Tags: body.Tags, Created: now, Updated: now}
+	ver.Disabled = body.Attributes.Enabled != nil && !*body.Attributes.Enabled
+	if t := body.Attributes.Expires; t != nil {
+		ver.Expires = time.Unix(*t, 0)
+	}
+	if t := body.Attributes.From; t != nil {
+		ver.NotBefore = time.Unix(*t, 0)
+	}
+	if o == nil {
+		o = &Object{Name: name}
+		v.Secrets = append(v.Secrets, o)
+	}
+	o.Versions = append(o.Versions, ver)
+	answer := describe(v, "secrets", o, ver, true)
+	answer["value"] = ver.Value
+	reply(w, http.StatusOK, answer)
+}
+
+// updateSecret changes what the request names and leaves the rest alone.
+func (a *Azure) updateSecret(w http.ResponseWriter, r *http.Request) {
+	v, o := a.find(r, "secrets")
+	i := -1
+	if o != nil {
+		i = slices.IndexFunc(o.Versions, func(x *Version) bool { return x.ID == r.PathValue("version") })
+	}
+	if i < 0 {
+		fail(w, http.StatusNotFound, "SecretNotFound", "A secret with (name/id) "+r.PathValue("name")+"/"+r.PathValue("version")+" was not found in this key vault.", "")
+		return
+	}
+	var body struct {
+		Value       any               `json:"value"`
+		ContentType *string           `json:"contentType"`
+		Tags        map[string]string `json:"tags"`
+		Attributes  map[string]any    `json:"attributes"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&body); err != nil || body.Value != nil {
+		fail(w, http.StatusBadRequest, "BadParameter", "The value of a secret cannot be changed.", "")
+		return
+	}
+	ver := o.Versions[i]
+	if body.ContentType != nil {
+		ver.ContentType = *body.ContentType
+	}
+	if body.Tags != nil {
+		ver.Tags = body.Tags
+	}
+	if on, ok := body.Attributes["enabled"].(bool); ok {
+		ver.Disabled = !on
+	}
+	for name, at := range map[string]*time.Time{"exp": &ver.Expires, "nbf": &ver.NotBefore} {
+		switch to, ok := body.Attributes[name]; {
+		case ok && to == nil && !a.KeepDates:
+			*at = time.Time{}
+		case to != nil:
+			*at = time.Unix(int64(to.(float64)), 0)
+		}
+	}
+	ver.Updated = time.Now().Truncate(time.Second)
+	reply(w, http.StatusOK, describe(v, "secrets", o, ver, true))
+}
+
+// manage checks what Azure checks before it changes a vault's settings.
+func (a *Azure) manage(version, action string, do func(http.ResponseWriter, *http.Request, *Vault)) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		v := a.vault(r.PathValue("name"))
+		scope, _, _ := strings.Cut(r.URL.Path, "/providers/Microsoft.Authorization/")
+		switch {
+		case tenantOf(r) == "":
+			fail(w, http.StatusUnauthorized, "AuthenticationFailed", "Authentication failed. The 'Authorization' header is missing.", "")
+		case r.URL.Query().Get("api-version") < version:
+			fail(w, http.StatusBadRequest, "InvalidApiVersionParameter", "The api-version '"+r.URL.Query().Get("api-version")+"' is invalid.", "")
+		case v == nil || !strings.EqualFold(scope, v.ID()):
+			fail(w, http.StatusNotFound, "ResourceNotFound", "The Resource '"+scope+"' was not found.", "")
+		case v.Fixed && r.Method != http.MethodGet:
+			fail(w, http.StatusForbidden, "AuthorizationFailed", "The client '"+User+"' with object id '"+ObjectID+"' does not have authorization to perform action '"+action+"' over scope '"+scope+"' or the scope is invalid. If access was recently granted, please refresh your credentials.", "")
+		default:
+			do(w, r, v)
+		}
+	}
+}
+
+func (a *Azure) readVault(w http.ResponseWriter, _ *http.Request, v *Vault) {
+	properties := map[string]any{"enableRbacAuthorization": v.RBAC, "vaultUri": "https://" + v.Name + ".vault.azure.net/"}
+	if v.PublicAccess != "" {
+		properties["publicNetworkAccess"] = v.PublicAccess
+	}
+	if v.Network != nil {
+		properties["networkAcls"] = v.Network
+	}
+	reply(w, http.StatusOK, map[string]any{"id": v.ID(), "name": v.Name, "type": "Microsoft.KeyVault/vaults", "location": v.Location, "properties": properties})
+}
+
+// changeVault only knows how to change the firewall, which it replaces as a
+// whole.
+func (a *Azure) changeVault(w http.ResponseWriter, r *http.Request, v *Vault) {
+	var body map[string]map[string]map[string]any
+	d := json.NewDecoder(r.Body)
+	d.UseNumber() // or big numbers would not survive
+	if err := d.Decode(&body); err != nil || len(body) != 1 || len(body["properties"]) != 1 || body["properties"]["networkAcls"] == nil {
+		fail(w, http.StatusBadRequest, "BadRequest", "The fake only changes networkAcls.", "")
+		return
+	}
+	network := body["properties"]["networkAcls"]
+	rules, _ := network["ipRules"].([]any)
+	for _, rule := range rules {
+		value := fmt.Sprint(rule.(map[string]any)["value"])
+		if p, err := netip.ParsePrefix(value); err != nil || !p.Addr().Is4() || p.Addr().IsPrivate() {
+			fail(w, http.StatusBadRequest, "VaultNetworkRulesInvalid", "'"+value+"' is not a public IPv4 address range.", "")
+			return
+		}
+	}
+	v.Network, v.changed = network, time.Now()
+	a.readVault(w, r, v)
+}
+
+func (a *Azure) assignRole(w http.ResponseWriter, r *http.Request, v *Vault) {
+	var body struct {
+		Properties struct {
+			Role      string `json:"roleDefinitionId"`
+			Principal string `json:"principalId"`
+			Type      string `json:"principalType"`
+		} `json:"properties"`
+	}
+	err := json.NewDecoder(r.Body).Decode(&body)
+	role, ok := strings.CutPrefix(body.Properties.Role, "/subscriptions/"+v.SubscriptionID+"/providers/Microsoft.Authorization/roleDefinitions/")
+	switch {
+	case err != nil || !ok || body.Properties.Principal != ObjectID || body.Properties.Type != "User":
+		fail(w, http.StatusBadRequest, "BadRequest", "The fake only gives roles to its user.", "")
+	case slices.Contains(v.Roles, role):
+		fail(w, http.StatusConflict, "RoleAssignmentExists", "The role assignment already exists.", "")
+	default:
+		v.Roles, v.changed = append(v.Roles, role), time.Now()
+		reply(w, http.StatusCreated, map[string]any{"name": r.PathValue("id"), "properties": body.Properties})
+	}
+}

@@ -1,0 +1,12 @@
+# WebKit keeps the page in a sandbox, for which it needs user namespaces.
+# Ubuntu only lets programs with a profile make some. This one allows
+# everything else as well, so it does the same as having none elsewhere.
+
+abi <abi/4.0>,
+include <tunables/global>
+
+profile strongroom /usr/bin/strongroom flags=(unconfined) {
+  userns,
+
+  include if exists <local/strongroom>
+}

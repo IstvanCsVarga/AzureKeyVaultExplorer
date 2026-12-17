@@ -1,0 +1,259 @@
+# Builds, tests and packages the app on every system. Releases get their
+# packages from here, too.
+name: Build
+
+on:
+  pull_request:
+  push:
+    branches: [master]
+  schedule:
+    - cron: '23 6 * * 1' # vulnerabilities and new systems come without a commit
+  workflow_call:
+    inputs:
+      version:
+        description: Like v2.0.0
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  VERSION: ${{ inputs.version || 'v0.0.0' }}
+  NO_COLOR: 1
+
+defaults:
+  run:
+    shell: bash
+
+# Branch protection knows three of the jobs by name: Build Linux, Build macOS
+# Arm64 and Build Windows.
+jobs:
+  checks:
+    name: Checks
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/setup
+      - name: Build the page
+        run: wails3 task page
+      - name: Test the page
+        run: npm test
+        working-directory: frontend
+      - name: Check the Go code
+        run: |
+          test -z "$(gofmt -l ./*.go build internal | tee /dev/stderr)"
+          go mod tidy -diff
+          go vet ./...
+          go vet -tags demo ./...
+          go vet -tags 'server demo' ./...
+          go vet -C internal/browser .
+          GOOS=windows go vet -tags demo ./...
+          # ST1005 wants errors to start with a small letter, also Azure's and
+          # Microsoft's. U1000 does not see what only other systems use.
+          go install honnef.co/go/tools/cmd/staticcheck@v0.8.2
+          for os in linux windows; do
+            GOOS=$os staticcheck -checks inherit,-ST1005,-U1000 ./...
+          done
+      - name: Check the dependencies
+        run: |
+          go run golang.org/x/vuln/cmd/govulncheck@v1.10.0 ./...
+          cd frontend
+          node ../.github/npm-lock.mjs
+          npm audit
+
+  linux:
+    name: Build Linux${{ matrix.suffix }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { runner: ubuntu-24.04, suffix: '' }
+          - { runner: ubuntu-24.04-arm, suffix: ' ARM' }
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/setup
+      - name: Package
+        run: wails3 package VERSION="${VERSION#v}"
+      - name: Test
+        run: go test -race ./...
+      - name: Test in desktops
+        run: |
+          sudo apt-get install -y --no-install-recommends xvfb xauth openbox mutter xwayland sway \
+            xdotool xclip wl-clipboard imagemagick
+          # Otherwise only installed programs can make the sandbox for the page.
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+          for desktop in x11 gnome; do
+            build/linux/desktop.sh $desktop go test -count=1 -timeout 20m -tags 'demo production' -v .
+          done
+          for desktop in x11 gnome sway; do
+            build/linux/desktop.sh $desktop go test -count=1 -race ./internal/clipboard/linux
+          done
+      - name: Test the package
+        run: |
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=1
+          sudo apt-get install -y ./bin/strongroom_*.deb
+          sudo grep '^strongroom ' /sys/kernel/security/apparmor/profiles
+          mkdir pictures
+          build/linux/desktop.sh x11 build/linux/check.sh pictures/ubuntu.png
+      - name: Test the package on Fedora
+        run: |
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+          # The sandbox for the page needs what docker would forbid. But nothing in
+          # here may change the packages.
+          docker run --rm --init -v "$PWD:/src:ro" -v "$PWD/pictures:/pictures" -w /src \
+            --security-opt seccomp=unconfined --security-opt apparmor=unconfined --security-opt systempaths=unconfined \
+            fedora:45@sha256:a7d72ba2745b100a3351087472e5ee7b2450af7cf331e7673007e3817612839c bash -ec '
+              dnf install -y -q ./bin/strongroom_*.rpm \
+                dbus-daemon xorg-x11-server-Xvfb openbox xdotool ImageMagick procps-ng
+              useradd person
+              runuser -u person -- build/linux/desktop.sh x11 build/linux/check.sh /tmp/fedora.png
+              cp /tmp/fedora.png /pictures'
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: package-linux-${{ runner.arch }}
+          path: |
+            bin/*.deb
+            bin/*.rpm
+          if-no-files-found: error
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: ${{ !cancelled() }}
+        with:
+          name: pictures-linux-${{ runner.arch }}
+          path: pictures
+
+  macos:
+    name: Build macOS ${{ matrix.processor }}
+    strategy:
+      fail-fast: false
+      matrix:
+        # The package for both processors comes from the first. A release does not
+        # wait for GitHub's Intel Macs, which take half an hour.
+        processor: ${{ fromJSON(inputs.version && '["Arm64"]' || '["Arm64", "Intel"]') }}
+    runs-on: ${{ matrix.processor == 'Intel' && 'macos-26-intel' || 'macos-26' }}
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/setup
+      - name: Package
+        run: wails3 package VERSION="${VERSION#v}"
+      - name: Test
+        run: |
+          go vet ./...
+          go test -race ./...
+      - name: Test the window
+        run: go test -count=1 -timeout 20m -tags 'demo production' -v .
+        env: # the same as for a release
+          CGO_CFLAGS: -g -O2 -mmacosx-version-min=13.0
+          CGO_LDFLAGS: -g -O2 -mmacosx-version-min=13.0
+      - name: Test the package
+        run: build/darwin/check.sh bin/Strongroom-*.dmg bin/macos.png
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: matrix.processor == 'Arm64' # it is for both
+        with:
+          name: package-macos
+          path: bin/*.dmg
+          if-no-files-found: error
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: ${{ !cancelled() }}
+        with:
+          name: pictures-macos-${{ runner.arch }}
+          path: bin/*.png
+
+  # GitHub's Windows machines have no NSIS, and Ubuntu's archive does.
+  installer:
+    name: Installer for Windows
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/setup
+      - name: Package
+        run: |
+          sudo apt-get install -y nsis
+          wails3 package GOOS=windows VERSION="${VERSION#v}"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: package-windows
+          path: bin/*-setup.exe
+          if-no-files-found: error
+
+  windows:
+    name: Build Windows${{ matrix.suffix }}
+    needs: installer
+    if: ${{ !cancelled() }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { runner: windows-2025, suffix: '' }
+          - { runner: windows-11-arm, suffix: ' ARM' }
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 40
+    steps:
+      # Branch protection takes a job that was skipped for one that has passed.
+      - if: needs.installer.result != 'success'
+        run: exit 1
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/setup
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: package-windows
+          path: bin
+      - name: Test the installer
+        run: |
+          STRONGROOM_SETUP=$(cygpath -w "$PWD"/bin/*-setup.exe) \
+            STRONGROOM_PICTURE=$(cygpath -w "$PWD/bin/windows.png") \
+            go test -count=1 -v ./build/windows
+      - name: Check who has signed the installer of WebView2 that is in ours
+        run: |
+          wails3 generate webview2bootstrapper -dir bin
+          $signature = Get-AuthenticodeSignature bin/MicrosoftEdgeWebview2Setup.exe
+          $signature | Format-List Status, SignerCertificate
+          if ($signature.Status -ne 'Valid' -or $signature.SignerCertificate.Subject -notmatch 'O=Microsoft Corporation,') { exit 1 }
+        shell: pwsh
+      - name: Build
+        run: wails3 build
+      - name: Test
+        run: go test ./...
+      # GitHub's ARM machines start with a window of Windows itself in front, and
+      # then no other program gets the keyboard.
+      - name: Close the window that asks for a Microsoft account
+        if: runner.arch == 'ARM64'
+        run: |
+          $user = Add-Type -PassThru -Namespace Test -Name User -MemberDefinition (
+            '[DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();' +
+            '[DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern int GetWindowText(IntPtr window, System.Text.StringBuilder text, int size);' +
+            '[DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(IntPtr window, out uint process);')
+          $window = $user::GetForegroundWindow()
+          $title = [System.Text.StringBuilder]::new(256)
+          [void]$user::GetWindowText($window, $title, $title.Capacity)
+          [uint32]$id = 0
+          [void]$user::GetWindowThreadProcessId($window, [ref]$id)
+          "In front: '$title' of $((Get-Process -Id $id).Name)"
+          if ("$title" -eq 'Microsoft account') { Stop-Process -Id $id -Force }
+        shell: pwsh
+      - name: Test the window
+        run: go test -count=1 -timeout 20m -tags 'demo production' -v .
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: ${{ !cancelled() }}
+        with:
+          name: pictures-windows-${{ runner.arch }}
+          path: bin/*.png

@@ -1,0 +1,136 @@
+// The Go side of the window, made up: a company with a few vaults.
+import { vi, type Mock } from "vitest";
+import type * as Real from "../../bindings/github.com/IstvanCsVarga/strongroom/internal/app/service";
+import { Method } from "../../bindings/github.com/IstvanCsVarga/strongroom/internal/auth/models";
+import { Kind, Reason } from "../../bindings/github.com/IstvanCsVarga/strongroom/internal/azure/models";
+import type { Item, Problem, State, Vault } from "../api"; // api itself needs this file
+
+type Service = {
+  [Name in keyof typeof Real]: (...args: Parameters<(typeof Real)[Name]>) => Promise<Awaited<ReturnType<(typeof Real)[Name]>>>;
+};
+
+export const contoso = "11111111-1111-1111-1111-111111111111";
+export const fabrikam = "22222222-2222-2222-2222-222222222222";
+
+export const ada: State = { connection: 0, signedIn: true, method: Method.MethodCLI, account: "ada@contoso.com", tenant: contoso, problem: null };
+export const nobody: State = { connection: 0, signedIn: false, method: Method.$zero, account: "", tenant: "", problem: null };
+
+/** next is a state after all others so far, as Go numbers them. */
+let connection = 0;
+export const next = (s: State): State => ({ ...s, connection: ++connection });
+
+export const vault = (name: string, subscription: string): Vault => ({
+  id: name, name, subscription, subscriptionId: subscription, resourceGroup: `rg-${name}`, location: "westeurope",
+});
+
+const day = 24 * 60 * 60 * 1000;
+export const days = (n: number) => new Date(Date.now() + n * day).toISOString();
+
+export const item = (kind: Kind, name: string, more: Partial<Item> = {}): Item => ({
+  kind, name, version: "", enabled: true, created: days(-300), updated: days(-40), expires: null, notBefore: null,
+  contentType: "", tags: null, managed: false, ...more,
+});
+
+/** trouble is how Go's errors arrive: as the cause of an Error. */
+export const trouble = (reason: Reason, more: Partial<Problem> = {}) => {
+  const p: Problem = { reason, message: `azure says ${reason}`, address: "", public: false, tenant: "", signIn: "", ...more };
+  return new Error(p.message, { cause: p });
+};
+
+/** contents are the vaults' items and values. Tests change them at will. */
+export let contents: Record<string, Item[]>;
+export const value = (name: string) => `value of ${name}`;
+
+const company: Service = {
+  Settings: async () => ({ theme: "system", clipboardSeconds: 30, pins: [], version: "2.0.0", demo: false, notice: "" }),
+  Start: async () => next(ada),
+  SignIn: async () => next(ada),
+  UseCLI: async () => next(ada),
+  SignOut: async () => next(nobody),
+  Stay: async () => ({ ...ada, connection }),
+  SwitchTenant: async (id) => next({ ...ada, tenant: id }),
+  Tenants: async () => [
+    { id: contoso, name: "Contoso", domain: "contoso.com" },
+    { id: fabrikam, name: "Fabrikam", domain: "fabrikam.com" },
+  ],
+  SetTheme: async () => {},
+  SetClipboardSeconds: async () => {},
+  SetPinned: async () => {},
+  Vaults: async () => [vault("payments-prod", "Production"), vault("web-prod", "Production"), vault("sandbox", "Development")],
+  FindVaults: async (query) => ["payments-prod", "web-prod", "sandbox"].filter((name) => name.includes(query.toLowerCase())),
+  AllowVault: async () => true,
+  GrantAccess: async () => true,
+  AllowAddress: async () => true,
+  Items: async (name, kind) => ({ items: (contents[name] ?? []).filter((i) => i.kind === kind), next: "" }),
+  FindItems: async (name, query) => (contents[name] ?? []).filter((i) => i.name.includes(query.toLowerCase())).map((i) => `${i.kind}/${i.name}`),
+  Versions: async (name, kind, itemName) => {
+    const found = contents[name].find((i) => i.kind === kind && i.name === itemName)!;
+    return [
+      { ...found, version: "2".repeat(32) },
+      { ...found, version: "1".repeat(32), created: days(-400), enabled: true },
+    ];
+  },
+  Reveal: async (_, name, version) => value(name) + (version ? ` at ${version.slice(0, 4)}` : ""),
+  Copy: async () => 30,
+  OnClipboard: async () => true,
+  ClearClipboard: async () => {},
+  KeyDetails: async () => ({ type: "RSA", operations: ["sign", "verify"], publicKey: "-----BEGIN PUBLIC KEY-----\n" }),
+  CertificateDetails: async () => ({
+    subject: "CN=pay.contoso.example", issuer: "CN=Contoso CA", names: ["pay.contoso.example"], serial: "0a1b", thumbprint: "c0ffee",
+    notBefore: days(-30), notAfter: days(25), contentType: "application/x-pkcs12", exportable: true, pem: "-----BEGIN CERTIFICATE-----\n",
+  }),
+  SaveSecret: async (_, name, _value, _from, p) => item(Kind.Secret, name, { ...p, version: "3".repeat(32), created: days(0), updated: days(0) }),
+  SaveProperties: async (vault, name, version, _from, to) => ({ ...contents[vault].find((i) => i.kind === Kind.Secret && i.name === name)!, ...to, version, updated: days(0) }),
+  ExportKey: async (_, name) => ({ file: `${name}.pem`, seconds: 0 }),
+  ExportCertificate: async (_, name, _version, withKey) => ({ file: name + (withKey ? ".pfx" : ".crt"), seconds: withKey ? 30 : 0 }),
+  CopyPassword: async () => 30,
+  OpenPortal: async () => {},
+};
+
+/** go records every call. Change one answer with go.Vaults.mockRejectedValue() and so on. */
+export const go = Object.fromEntries(Object.keys(company).map((name) => [name, vi.fn()])) as unknown as {
+  [Name in keyof Service]: Mock<Service[Name]>;
+};
+
+/** cancelled lists the calls that the window has given up on. */
+export const cancelled: string[] = [];
+
+export function reset() {
+  cancelled.length = 0;
+  contents = {
+    "payments-prod": [
+      item(Kind.Secret, "db-password"),
+      item(Kind.Secret, "api-token", { expires: days(9), tags: { owner: "payments" } }),
+      item(Kind.Secret, "old-token", { enabled: false }),
+      item(Kind.Key, "signing"),
+      item(Kind.Certificate, "pay"),
+    ],
+    "web-prod": [item(Kind.Secret, "cookie-key")],
+    sandbox: [],
+  };
+  for (const name of Object.keys(company) as (keyof Service)[]) {
+    (go[name] as Mock).mockReset().mockImplementation(company[name]);
+  }
+}
+
+/** wails calls go the way the generated bindings do. */
+export const wails = Object.fromEntries(
+  Object.keys(company).map((name) => [
+    name,
+    (...args: unknown[]) => {
+      const answer = (go[name as keyof Service] as Mock)(...args) as Promise<unknown>;
+      return Object.assign(answer, {
+        cancelOn: (signal: AbortSignal) =>
+          new Promise((resolve, reject) => {
+            const give = () => {
+              cancelled.push(name);
+              reject(new Error("cancelled"));
+            };
+            signal.addEventListener("abort", give);
+            const settled = () => signal.removeEventListener("abort", give);
+            answer.then(resolve, reject).then(settled);
+          }),
+      });
+    },
+  ]),
+);

@@ -1,89 +1,120 @@
-
 <p align="center">
-  <img width="280" align="center" src="src\uno\icon-iOS-Default-1024x1024@1x.png">
+  <img src="build/icon.svg" width="96" height="96" alt="">
 </p>
-<h1 align="center">
-  Azure Key Vault Explorer
-</h1>
+<h1 align="center">Strongroom</h1>
 <p align="center">
-  Find Key Vaults in Azure faster. No app registration required.
+  A desktop app for Azure Key Vault, on macOS, Windows and Linux.
 </p>
 
-### Download
-Get it from the [releases page](https://github.com/IstvanCsVarga/AzureKeyVaultExplorer/releases) for macOS, Windows, and Linux.
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/images/dark.png">
+  <img src="docs/images/light.png" alt="An open vault with its secrets. One has just been copied, and a line at the bottom counts down until the clipboard is cleared.">
+</picture>
 
-## What's Different in This Fork
+- **Find a vault by typing a part of its name.** All vaults that Azure shows you are listed at once, across subscriptions.
+- **Copy a secret without showing it.** The clipboard is cleared after 30 seconds, or after a time that you choose.
+- **See secrets, keys and certificates** with their versions, dates and tags. Search forgives typos, and takes regular expressions.
+- **Create and change secrets.** Save certificates as files, also as a `.pfx` with the private key.
+- **Learn why a vault refuses you.** If you manage it, you can give yourself access, or let your address through its firewall, right there.
 
-This fork replaces the original MSAL app-registration-based authentication with **Azure CLI credentials**, making it suitable for enterprise environments where creating Entra ID app registrations is restricted.
-
-### Changes from upstream
-- **No app registration needed** -- uses `AzureCliCredential` from Azure.Identity instead of MSAL
-- **Multi-tenant support** -- dynamically discovers all tenants from your `az` session and lets you switch via a dropdown
-- **Interactive browser login** -- automatically launches `az login` when switching to a tenant you're not authenticated to (similar to kubelogin interactive)
-- **Grant Myself Access** -- right-click a vault to assign Key Vault Secrets User + Reader RBAC roles
-- **Whitelist My IP** -- right-click a vault to add your public IP to its firewall rules
-- **Actionable error handling** -- 403 errors show a clean card with fix buttons instead of raw error dumps
-
-### Prerequisites
-- [Azure CLI](https://aka.ms/installazurecli) installed and on your PATH
-- Run `az login` at least once (the app will prompt you via browser when needed)
-
-## Overview
-
-**Key Vault Explorer** is a lightweight tool to simplify finding and accessing secrets, certificates, and keys stored in Azure Key Vault. Originally created by [@cricketthomas](https://github.com/cricketthomas/AzureKeyVaultExplorer).
-
-### Key features
-
-- Multi-tenant switching from the toolbar dropdown
-- Browse subscriptions, resource groups, and key vaults per tenant
-- Copy secrets to clipboard with auto-clear (configurable up to 60 seconds)
-- Pin vaults to Quick Access
-- Filter and sort values by name, tags, and content type
-- View secret/key/certificate details, versions, and expiry
-- Download .pfx and .cer certificate files
-- Open vaults directly in Azure Portal
-- Light/Dark/System theme support
-
-### Privacy
-- **No telemetry or logs collected**
-- SQLite database encrypted using DPAPI (Windows) and Keychain (macOS)
+Your company does not have to register an app for it, and you do not need the Azure CLI.
 
 ## Install
 
+Get the file for your computer from the [releases page](https://github.com/IstvanCsVarga/strongroom/releases):
+
+| Computer | File |
+|---|---|
+| macOS 13 or newer, Apple silicon or Intel | `Strongroom-*.dmg` |
+| Windows 10 or 11, x64 or ARM | `Strongroom-*-setup.exe` |
+| Ubuntu 24.04, Debian 13, or newer | `strongroom_*_amd64.deb`, on ARM `strongroom_*_arm64.deb` |
+| Fedora | `strongroom_*_amd64.rpm`, on ARM `strongroom_*_arm64.rpm` |
+
+Strongroom only ever contacts Azure, so it does not tell you about new versions. To hear of them, choose **Watch**, then **Custom** and **Releases** at the top of this page.
+
 ### macOS
-Download the `.tar` from releases, extract, and move to Applications:
-```bash
-tar -xvf keyvaultexplorer.osx-arm64.tar
-# If blocked by Gatekeeper:
-xattr -cr "osx-arm64/publish/Key Vault Explorer for Azure"
-```
+
+Open the disk image and drag Strongroom to Applications. It is not signed with a certificate from Apple yet, so macOS refuses to open it the first time:
+
+1. Open Strongroom. When macOS says that it cannot check the app, choose **Done**.
+2. In System Settings, go to **Privacy & Security** and scroll down to **Security**. Choose **Open Anyway** next to Strongroom. The button is there for about an hour.
+3. Confirm with the password of your Mac.
+
+After an update, macOS wants this again, and you have to sign in again.
 
 ### Windows
-Download the `.tar` from releases and extract. If Windows blocks it, right-click > Properties > check "Unblock".
+
+Run the installer. It needs no administrator, and installs Strongroom only for you. If your PC does not have WebView2 yet, it gets that from Microsoft. It is not signed yet, so Windows may say that it protected your PC. Then choose **More info** and **Run anyway**.
 
 ### Linux
-Download the `.tar` from releases and extract.
 
-## Building from Source
-
-```bash
-# Prerequisites: .NET 10 SDK, Azure CLI
-cd src/avalonia
-dotnet build kv.sln
-cd Desktop
-dotnet run --framework net10.0
+```sh
+sudo apt install ./strongroom_*_amd64.deb   # Ubuntu, Debian
+sudo dnf install ./strongroom_*_amd64.rpm   # Fedora
 ```
 
-## Documentation
-- [Building from source](docs/BUILDING.md)
-- [Troubleshooting](docs/TROUBLESHOOTING.md)
+### Check a download
 
-## Acknowledgements
+GitHub signs where every file was built. The [GitHub CLI](https://cli.github.com) checks that:
 
-Forked from [cricketthomas/AzureKeyVaultExplorer](https://github.com/cricketthomas/AzureKeyVaultExplorer).
+```sh
+gh attestation verify Strongroom-*.dmg --repo IstvanCsVarga/strongroom
+```
 
-### Dependencies
-- **[.NET 10](https://github.com/dotnet/runtime)**
-- **[Avalonia](https://github.com/AvaloniaUI/Avalonia/)**
-- **[FluentAvalonia](https://github.com/amwx/FluentAvalonia/)**
-- **[Azure.Identity](https://github.com/Azure/azure-sdk-for-net)**
+## Sign in
+
+Choose **Sign in with your browser**, which opens Microsoft's own sign-in page. It may say "Microsoft Azure CLI", because Strongroom signs in under that name. If you have already run `az login`, Strongroom starts with that session.
+
+What you can do in a vault depends on your roles there:
+
+| To | You need |
+|---|---|
+| see a vault in the list | any role that can read it in the Azure portal, such as Reader |
+| read secrets | Key Vault Secrets User |
+| create and change secrets | Key Vault Secrets Officer |
+| see keys and certificates | Key Vault Reader |
+| save a certificate with its private key | Key Vault Certificate User |
+
+A vault that Azure does not list for you can still be opened: type its full name where it says **Find a vault**.
+
+Vaults with access policies instead of roles work as well. If something does not, see [Troubleshooting](docs/TROUBLESHOOTING.md).
+
+## Shortcuts
+
+Use Ctrl instead of ⌘ on Windows and Linux.
+
+| | |
+|---|---|
+| ⌘K | Find a vault |
+| ⌘F | Find something in the open vault |
+| ⇧⌘C | Copy the chosen secret |
+| ⌘N | New secret |
+| ⌘R | Refresh |
+| ⌘W | Close the vault |
+| ⌘, | Settings |
+
+## Security
+
+- Strongroom talks to Azure and to Microsoft's sign-in, and to nobody else. It collects nothing about you.
+- It never writes a secret to disk or to a log, except into a file that you ask for.
+- A copied secret goes from Azure to the clipboard without passing through the window. Clipboard histories are asked to skip it.
+- Your sign-in is kept in the Keychain on macOS, and in an encrypted file on Windows and Linux. On Linux, the key to it is gone after a restart.
+- Nothing changes in Azure before you have said yes in a dialog of your system.
+
+The [threat model](docs/threat-model.md) says what Strongroom protects against, how that is tested, and what it cannot do. Nobody from outside has audited it yet. To report a problem, see [SECURITY.md](SECURITY.md).
+
+## If you know Key Vault Explorer
+
+Up to version 1, this was Key Vault Explorer, an app in C#. Strongroom is written from scratch in Go and takes over no settings or pinned vaults. The two can be installed side by side. The old code is still in `src`, until Strongroom has proven itself.
+
+## Help and contribute
+
+- [Troubleshooting](docs/TROUBLESHOOTING.md), also how to remove Strongroom without a trace
+- [Questions and ideas](https://github.com/IstvanCsVarga/strongroom/discussions)
+- [Building it yourself](docs/BUILDING.md) and [contributing](CONTRIBUTING.md)
+
+## Thanks
+
+This began as a fork of [AzureKeyVaultExplorer](https://github.com/cricketthomas/AzureKeyVaultExplorer) by [@cricketthomas](https://github.com/cricketthomas). Strongroom is made with [Wails](https://wails.io), [React](https://react.dev) and the [Azure SDK for Go](https://github.com/Azure/azure-sdk-for-go).
+
+It has the [MIT licence](LICENSE). Azure is a trademark of Microsoft, which has nothing to do with this project.

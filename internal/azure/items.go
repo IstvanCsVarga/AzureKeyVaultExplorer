@@ -1,0 +1,350 @@
+package azure
+
+import (
+	"context"
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rsa"
+	"crypto/x509"
+	"encoding/hex"
+	"encoding/pem"
+	"errors"
+	"fmt"
+	"math/big"
+	"net/http"
+	"slices"
+	"strings"
+	"time"
+
+	"github.com/Azure/azure-sdk-for-go/sdk/azcore"
+	"github.com/Azure/azure-sdk-for-go/sdk/azcore/runtime"
+	"github.com/Azure/azure-sdk-for-go/sdk/security/keyvault/azcertificates"
+	"github.com/Azure/azure-sdk-for-go/sdk/security/keyvault/azkeys"
+	"github.com/Azure/azure-sdk-for-go/sdk/security/keyvault/azsecrets"
+)
+
+type Kind string
+
+const (
+	Secret      Kind = "secret"
+	Key         Kind = "key"
+	Certificate Kind = "certificate"
+)
+
+// Item is what Key Vault tells about a secret, key or certificate without
+// giving away its content.
+type Item struct {
+	Kind        Kind              `json:"kind"`
+	Name        string            `json:"name"`
+	Version     string            `json:"version"` // only set in lists of versions
+	Enabled     bool              `json:"enabled"`
+	Created     time.Time         `json:"created"`
+	Updated     time.Time         `json:"updated"`
+	Expires     *time.Time        `json:"expires"`
+	NotBefore   *time.Time        `json:"notBefore"`
+	ContentType string            `json:"contentType"`
+	Tags        map[string]string `json:"tags"`
+	Managed     bool              `json:"managed"` // a certificate's secret or key
+}
+
+// List hands out a vault's items a page at a time. Key Vault returns only 25
+// per page, so the first ones are usable long before the last ones arrive.
+type List struct {
+	more func() bool
+	next func(context.Context) ([]Item, error)
+}
+
+func (l *List) More() bool { return l.more() }
+
+// Next gets the next page. An error ends the list: to try again, start over.
+func (l *List) Next(ctx context.Context) ([]Item, error) { return l.next(ctx) }
+
+func list[P any](path string, pager *runtime.Pager[P], items func(P) []Item) *List {
+	return &List{more: pager.More, next: func(ctx context.Context) ([]Item, error) {
+		page, err := pager.NextPage(context.WithValue(ctx, pathKey{}, path))
+		if err != nil {
+			return nil, err
+		}
+		return items(page), nil
+	}}
+}
+
+// List lists everything of one kind in the vault.
+func (c *Client) List(vault string, kind Kind) (*List, error) {
+	v, err := c.open(vault)
+	if err != nil {
+		return nil, err
+	}
+	path := "/" + string(kind) + "s"
+	switch kind {
+	case Secret:
+		return list(path, v.secrets.NewListSecretPropertiesPager(nil), func(p azsecrets.ListSecretPropertiesResponse) []Item { return convert(p.Value, secretItem) }), nil
+	case Key:
+		return list(path, v.keys.NewListKeyPropertiesPager(nil), func(p azkeys.ListKeyPropertiesResponse) []Item { return convert(p.Value, keyItem) }), nil
+	case Certificate:
+		return list(path, v.certificates.NewListCertificatePropertiesPager(nil), func(p azcertificates.ListCertificatePropertiesResponse) []Item {
+			return convert(p.Value, certificateItem)
+		}), nil
+	}
+	return nil, fmt.Errorf("unknown kind %q", kind)
+}
+
+// Versions lists every version of an item, newest first.
+func (c *Client) Versions(ctx context.Context, vault string, kind Kind, name string) ([]Item, error) {
+	l, err := c.versions(vault, kind, name)
+	if err != nil {
+		return nil, err
+	}
+	versions := []Item{}
+	for l.More() {
+		page, err := l.Next(ctx)
+		if err != nil {
+			return nil, err
+		}
+		versions = append(versions, page...)
+	}
+	slices.SortStableFunc(versions, func(a, b Item) int { return b.Created.Compare(a.Created) })
+	return versions, nil
+}
+
+func (c *Client) versions(vault string, kind Kind, name string) (*List, error) {
+	v, err := c.open(vault)
+	if err != nil {
+		return nil, err
+	}
+	if err := CheckItem(name, ""); err != nil {
+		return nil, err
+	}
+	path := "/" + string(kind) + "s/" + name + "/versions"
+	switch kind {
+	case Secret:
+		return list(path, v.secrets.NewListSecretPropertiesVersionsPager(name, nil), func(p azsecrets.ListSecretPropertiesVersionsResponse) []Item { return convert(p.Value, secretItem) }), nil
+	case Key:
+		return list(path, v.keys.NewListKeyPropertiesVersionsPager(name, nil), func(p azkeys.ListKeyPropertiesVersionsResponse) []Item { return convert(p.Value, keyItem) }), nil
+	case Certificate:
+		return list(path, v.certificates.NewListCertificatePropertiesVersionsPager(name, nil), func(p azcertificates.ListCertificatePropertiesVersionsResponse) []Item {
+			return convert(p.Value, certificateItem)
+		}), nil
+	}
+	return nil, fmt.Errorf("unknown kind %q", kind)
+}
+
+func convert[P any](from []*P, item func(*P) Item) []Item {
+	items := make([]Item, 0, len(from))
+	for _, p := range from {
+		if p == nil {
+			continue
+		}
+		if i := item(p); i.Name != "" {
+			items = append(items, i)
+		}
+	}
+	return items
+}
+
+func secretItem(p *azsecrets.SecretProperties) Item {
+	i := newItem(Secret, (*string)(p.ID), p.Tags)
+	i.ContentType, i.Managed = value(p.ContentType), value(p.Managed)
+	if a := p.Attributes; a != nil {
+		i.Enabled, i.Created, i.Updated, i.Expires, i.NotBefore = value(a.Enabled), value(a.Created), value(a.Updated), a.Expires, a.NotBefore
+	}
+	return i
+}
+
+func keyItem(p *azkeys.KeyProperties) Item {
+	i := newItem(Key, (*string)(p.KID), p.Tags)
+	i.Managed = value(p.Managed)
+	if a := p.Attributes; a != nil {
+		i.Enabled, i.Created, i.Updated, i.Expires, i.NotBefore = value(a.Enabled), value(a.Created), value(a.Updated), a.Expires, a.NotBefore
+	}
+	return i
+}
+
+func certificateItem(p *azcertificates.CertificateProperties) Item {
+	i := newItem(Certificate, (*string)(p.ID), p.Tags)
+	if a := p.Attributes; a != nil {
+		i.Enabled, i.Created, i.Updated, i.Expires, i.NotBefore = value(a.Enabled), value(a.Created), value(a.Updated), a.Expires, a.NotBefore
+	}
+	return i
+}
+
+// newItem takes the name and version from an ID such as
+// https://myvault.vault.azure.net/secrets/name/version.
+func newItem(kind Kind, id *string, tags map[string]*string) Item {
+	i := Item{Kind: kind, Tags: map[string]string{}}
+	if parts := strings.Split(value(id), "/"); len(parts) >= 5 {
+		i.Name = parts[4]
+		if len(parts) > 5 {
+			i.Version = parts[5]
+		}
+	}
+	for k, v := range tags {
+		i.Tags[k] = value(v)
+	}
+	return i
+}
+
+func value[T any](p *T) T {
+	if p == nil {
+		var zero T
+		return zero
+	}
+	return *p
+}
+
+// Value is a secret. However it is printed, logged or encoded, it does not
+// show. Only Reveal returns it.
+//
+// It is a function because fmt prints the fields of a struct that holds a Value
+// without asking Format if it cannot reach it.
+type Value struct{ reveal func() string }
+
+func newValue(text string) Value { return Value{func() string { return text }} }
+
+func (v Value) Reveal() string {
+	if v.reveal == nil {
+		return ""
+	}
+	return v.reveal()
+}
+
+func (Value) Format(f fmt.State, _ rune) { _, _ = f.Write([]byte("(secret)")) }
+
+func (Value) MarshalJSON() ([]byte, error) {
+	return nil, errors.New("a secret has to be revealed before it can be sent")
+}
+
+// SecretValue gets a secret. An empty version means the current one.
+func (c *Client) SecretValue(ctx context.Context, vault, name, version string) (Value, error) {
+	v, err := c.open(vault)
+	if err != nil {
+		return Value{}, err
+	}
+	if err := CheckItem(name, version); err != nil {
+		return Value{}, err
+	}
+	got, err := v.secrets.GetSecret(ctx, name, version, nil)
+	if err != nil {
+		return Value{}, hideAnswer(err)
+	}
+	return newValue(value(got.Value)), nil
+}
+
+// hideAnswer keeps a secret out of an error. The SDK expects 200 and quotes any
+// other answer as a whole, also one that holds the secret.
+func hideAnswer(err error) error {
+	var odd *azcore.ResponseError
+	if errors.As(err, &odd) && odd.StatusCode < 300 {
+		return fmt.Errorf("Azure answered %d %s", odd.StatusCode, http.StatusText(odd.StatusCode))
+	}
+	return err
+}
+
+type KeyInfo struct {
+	Type       string   `json:"type"`
+	Operations []string `json:"operations"`
+	PublicKey  string   `json:"publicKey"` // PEM; empty for symmetric keys
+}
+
+// KeyDetails gets a key's public part. Key Vault never gives out the rest.
+func (c *Client) KeyDetails(ctx context.Context, vault, name, version string) (KeyInfo, error) {
+	v, err := c.open(vault)
+	if err != nil {
+		return KeyInfo{}, err
+	}
+	if err := CheckItem(name, version); err != nil {
+		return KeyInfo{}, err
+	}
+	got, err := v.keys.GetKey(ctx, name, version, nil)
+	if err != nil {
+		return KeyInfo{}, err
+	}
+	k := value(got.Key)
+	info := KeyInfo{Type: string(value(k.Kty)), Operations: []string{}}
+	for _, op := range k.KeyOps {
+		info.Operations = append(info.Operations, string(value(op)))
+	}
+	var public any
+	switch strings.TrimSuffix(info.Type, "-HSM") {
+	case "RSA":
+		exponent := new(big.Int).SetBytes(k.E)
+		if exponent.Sign() == 0 || !exponent.IsInt64() {
+			return KeyInfo{}, errors.New("could not read the public key: its exponent is missing or too large")
+		}
+		public = &rsa.PublicKey{N: new(big.Int).SetBytes(k.N), E: int(exponent.Int64())}
+		info.Type += fmt.Sprintf(" %d", len(k.N)*8)
+	case "EC":
+		info.Type += " " + string(value(k.Crv))
+		curve := map[azkeys.CurveName]elliptic.Curve{azkeys.CurveNameP256: elliptic.P256(), azkeys.CurveNameP384: elliptic.P384(), azkeys.CurveNameP521: elliptic.P521()}[value(k.Crv)]
+		if curve == nil { // secp256k1, which Go cannot encode
+			return info, nil
+		}
+		// Points that are not on the curve are refused below.
+		//lint:ignore SA1019 the newer function wants all leading zeros
+		public = &ecdsa.PublicKey{Curve: curve, X: new(big.Int).SetBytes(k.X), Y: new(big.Int).SetBytes(k.Y)}
+	default:
+		return info, nil
+	}
+	der, err := x509.MarshalPKIXPublicKey(public)
+	if err != nil {
+		return KeyInfo{}, fmt.Errorf("could not read the public key: %w", err)
+	}
+	info.PublicKey = string(pem.EncodeToMemory(&pem.Block{Type: "PUBLIC KEY", Bytes: der}))
+	return info, nil
+}
+
+type CertificateInfo struct {
+	Subject     string    `json:"subject"`
+	Issuer      string    `json:"issuer"` // may be empty, like Serial
+	Names       []string  `json:"names"`
+	Serial      string    `json:"serial"`
+	Thumbprint  string    `json:"thumbprint"` // SHA-1, as Azure and Windows show it
+	NotBefore   time.Time `json:"notBefore"`
+	NotAfter    time.Time `json:"notAfter"`
+	ContentType string    `json:"contentType"` // format of the private part
+	Exportable  bool      `json:"exportable"`  // whether Key Vault gives out the private part
+	PEM         string    `json:"pem"`
+}
+
+// CertificateDetails gets the public part of a certificate.
+func (c *Client) CertificateDetails(ctx context.Context, vault, name, version string) (CertificateInfo, error) {
+	v, err := c.open(vault)
+	if err != nil {
+		return CertificateInfo{}, err
+	}
+	if err := CheckItem(name, version); err != nil {
+		return CertificateInfo{}, err
+	}
+	got, err := v.certificate(ctx, name, version)
+	if err != nil {
+		return CertificateInfo{}, err
+	}
+	info := CertificateInfo{
+		Names: []string{}, Thumbprint: strings.ToUpper(hex.EncodeToString(got.X509Thumbprint)),
+		PEM: string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: got.CER})),
+	}
+	policy := value(got.Policy)
+	info.ContentType, info.Exportable = value(value(policy.SecretProperties).ContentType), exportable(got.Policy)
+	x, err := x509.ParseCertificate(got.CER)
+	if err != nil {
+		// Go does not know every kind of key, such as secp256k1. Key Vault can
+		// tell the most important parts.
+		a, props := value(got.Attributes), value(policy.X509CertificateProperties)
+		info.Subject, info.NotBefore, info.NotAfter = value(props.Subject), value(a.NotBefore), value(a.Expires)
+		for _, name := range value(props.SubjectAlternativeNames).DNSNames {
+			info.Names = append(info.Names, value(name))
+		}
+		return info, nil
+	}
+	info.Subject, info.Issuer, info.Serial = x.Subject.String(), x.Issuer.String(), hex.EncodeToString(x.SerialNumber.Bytes())
+	info.NotBefore, info.NotAfter = x.NotBefore, x.NotAfter
+	info.Names = append(info.Names, x.DNSNames...)
+	for _, ip := range x.IPAddresses {
+		info.Names = append(info.Names, ip.String())
+	}
+	info.Names = append(info.Names, x.EmailAddresses...)
+	for _, u := range x.URIs {
+		info.Names = append(info.Names, u.String())
+	}
+	return info, nil
+}

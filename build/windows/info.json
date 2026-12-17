@@ -1,0 +1,17 @@
+{
+	"fixed": {
+		"file_version": "0.0.0",
+		"product_version": "0.0.0"
+	},
+	"info": {
+		"0409": {
+			"CompanyName": "Strongroom contributors",
+			"FileDescription": "Strongroom",
+			"FileVersion": "0.0.0",
+			"LegalCopyright": "MIT License",
+			"OriginalFilename": "strongroom.exe",
+			"ProductName": "Strongroom",
+			"ProductVersion": "0.0.0"
+		}
+	}
+}

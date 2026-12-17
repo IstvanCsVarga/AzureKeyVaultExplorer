@@ -1,0 +1,127 @@
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { problem, service, until, type Problem, type Settings, type State } from "./api";
+import { ClipboardBar, useClipboard } from "./ClipboardBar";
+import { AppContext, type App as AppState } from "./context";
+import { useLoad, useNearbyFocus } from "./hooks";
+import { SignIn, Welcome } from "./SignIn";
+import { Notice, Trouble } from "./Trouble";
+import { Workspace } from "./Workspace";
+
+/**
+ * useTheme follows the system unless the user has chosen. It does nothing until
+ * that is known: the window already has the right colour.
+ */
+function useTheme(setting?: string) {
+  useLayoutEffect(() => {
+    if (!setting) return;
+    const dark = matchMedia("(prefers-color-scheme: dark)");
+    const apply = () => (document.documentElement.dataset.theme = setting === "system" ? (dark.matches ? "dark" : "light") : setting);
+    apply();
+    dark.addEventListener("change", apply);
+    return () => dark.removeEventListener("change", apply);
+  }, [setting]);
+}
+
+/**
+ * Dropped files and links would otherwise open in place of the app. What is
+ * dragged away, such as a selection with a secret in it, would end up elsewhere.
+ * And macOS looks up what is pressed firmly, also on the web.
+ */
+function useNoGestures() {
+  useEffect(() => {
+    const refuse = (e: Event) => e.preventDefault();
+    const events = ["dragstart", "dragover", "drop", "webkitmouseforcewillbegin"];
+    events.forEach((e) => window.addEventListener(e, refuse));
+    return () => events.forEach((e) => window.removeEventListener(e, refuse));
+  }, []);
+}
+
+export default function App() {
+  const [settings, setSettings] = useState<Settings>();
+  const [session, setSession] = useState<State>();
+  const [asking, setAsking] = useState<string | null>(null); // what the browser is open for
+  const [askingCLI, setAskingCLI] = useState(false);
+  const [trouble, setTrouble] = useState<{ problem: Problem; retry?: () => void } | null>(null);
+  const [starts, setStarts] = useState(0);
+  const [read, setRead] = useState(false); // the notice
+  const { copy, copyPassword, holdsPassword, ...clipboard } = useClipboard();
+  const newest = useRef(-1);
+  useTheme(settings?.theme);
+  useNoGestures();
+  useNearbyFocus();
+
+  const fail = useCallback((e: unknown) => setTrouble({ problem: problem(e) }), []);
+  const enter = useCallback((s: State, retry?: () => void) => {
+    if (s.connection < newest.current) return; // it took longer than a later one
+    if (s.connection > newest.current) {
+      newest.current = s.connection;
+      setSession(s);
+      setTrouble(null); // Go has forgotten how to solve the old ones
+      clipboard.forget();
+    }
+    if (s.problem) setTrouble({ problem: s.problem, retry });
+  }, []);
+  const startAgain = () => {
+    newest.current = -1;
+    setSession(undefined);
+    setTrouble(null);
+    setStarts((n) => n + 1);
+  };
+
+  useEffect(() => {
+    const stop = new AbortController();
+    const unless = <T,>(then: (v: T) => void) => (v: T) => stop.signal.aborted || then(v);
+    until(stop.signal, service.Settings()).then(unless(setSettings), unless(fail));
+    until(stop.signal, service.Start()).then(unless((s) => enter(s, startAgain)), unless(fail));
+    return () => stop.abort();
+  }, [starts]);
+
+  const tenants = useLoad(session?.signedIn ? session.account : "", service.Tenants, { again: `${session?.connection}` });
+
+  if (!settings || !session) return trouble ? <Trouble problem={trouble.problem} /> : <Starting />;
+
+  const app: AppState = {
+    settings,
+    session,
+    tenants,
+    signIn: (ask = "") => setAsking(ask),
+    takeCLI: () => {
+      if (askingCLI) return;
+      setAskingCLI(true);
+      void service.UseCLI().then(enter, fail).then(() => setAskingCLI(false));
+    },
+    askingCLI,
+    enter,
+    copy,
+    copyPassword,
+    holdsPassword,
+    fail,
+    save: (call) =>
+      call.then(
+        () => service.Settings().then(setSettings, fail),
+        (e) => {
+          throw problem(e);
+        },
+      ),
+  };
+  const notices = (
+    <>
+      {settings.notice && !read && <Notice text={settings.notice} close={() => setRead(true)} />}
+      {trouble && <Notice {...trouble} close={() => setTrouble(null)} />}
+    </>
+  );
+
+  return (
+    <AppContext.Provider value={app}>
+      {session.signedIn ? <Workspace key={`${session.tenant} ${session.account}`} notices={notices} /> : <Welcome notices={notices} />}
+      <ClipboardBar {...clipboard} />
+      {asking !== null && <SignIn ask={asking} close={() => setAsking(null)} />}
+    </AppContext.Provider>
+  );
+}
+
+const Starting = () => (
+  <main className="starting" aria-busy="true">
+    Connecting to Azure
+  </main>
+);

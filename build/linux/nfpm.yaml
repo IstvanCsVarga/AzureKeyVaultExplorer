@@ -1,0 +1,62 @@
+# The packages for Ubuntu 24.04, Debian 13, Fedora and what is newer or based
+# on them. They use the system's WebKit, which the system keeps up to date.
+name: strongroom
+platform: linux
+arch: ${ARCH}
+version: ${VERSION}
+section: utils
+priority: optional
+maintainer: Strongroom contributors <IstvanCsVarga@users.noreply.github.com>
+description: |
+  Desktop app for Azure Key Vault
+  Finds vaults, shows and copies secrets, edits them, and exports keys and
+  certificates.
+homepage: https://github.com/IstvanCsVarga/strongroom
+license: MIT
+umask: 0o022
+rpm:
+  buildhost: localhost # not the name of this computer
+contents:
+  - src: bin/strongroom
+    dst: /usr/bin/strongroom
+  - src: build/linux/strongroom.desktop
+    dst: /usr/share/applications/io.github.istvancsvarga.strongroom.desktop
+  - src: build/icon.svg
+    dst: /usr/share/icons/hicolor/scalable/apps/io.github.istvancsvarga.strongroom.svg
+  - src: LICENSE
+    dst: /usr/share/doc/strongroom/copyright
+  - src: bin/THIRD-PARTY-NOTICES.txt
+    dst: /usr/share/doc/strongroom/THIRD-PARTY-NOTICES.txt
+  - dst: /usr/share/doc/strongroom # so that it goes away with the package
+    type: dir
+    packager: rpm
+  - src: build/linux/apparmor
+    dst: /etc/apparmor.d/strongroom
+    type: config
+    packager: deb
+# The libraries that the program is linked with, and xdg-open for the browser.
+overrides:
+  deb:
+    depends:
+      - libc6 (>= 2.34)
+      - libglib2.0-0t64
+      - libgtk-4-1 (>= 4.13.8)
+      - libjavascriptcoregtk-6.0-1
+      - libsoup-3.0-0
+      - libwebkitgtk-6.0-4 (>= 2.41.4)
+      - libx11-6
+      - libxcb1
+      - xdg-utils
+    scripts:
+      postinstall: build/linux/postinstall.sh
+  rpm:
+    depends:
+      - libc.so.6(GLIBC_2.34)(64bit)
+      - libglib-2.0.so.0()(64bit)
+      - libgtk-4.so.1()(64bit)
+      - libjavascriptcoregtk-6.0.so.1()(64bit)
+      - libsoup-3.0.so.0()(64bit)
+      - libwebkitgtk-6.0.so.4()(64bit)
+      - libX11.so.6()(64bit)
+      - libxcb.so.1()(64bit)
+      - xdg-utils

@@ -4,12 +4,12 @@
 
 **Do NOT open a public GitHub issue for security vulnerabilities.**
 
-This application interacts with Azure Key Vault, which stores sensitive secrets, keys, and certificates. We take security seriously.
+Strongroom interacts with Azure Key Vault, which stores sensitive secrets, keys, and certificates. We take security seriously. The [threat model](docs/threat-model.md) says what it protects against, how that is tested, and what it cannot do.
 
-If you discover a security vulnerability, please report it privately:
+If you discover a security vulnerability, please report it privately, either [on GitHub](https://github.com/IstvanCsVarga/strongroom/security/advisories/new) or by email:
 
 1. **Email**: istvan-csaba.varga@outlook.com
-2. **Subject line**: `[SECURITY] AzureKeyVaultExplorer - <brief description>`
+2. **Subject line**: `[SECURITY] Strongroom - <brief description>`
 3. **Include**:
    - Description of the vulnerability
    - Steps to reproduce
@@ -28,13 +28,14 @@ The following are in scope:
 
 - Authentication bypass or credential exposure
 - Unauthorized access to Key Vault secrets/keys/certificates
-- Code injection via process execution (az CLI commands)
+- Code injection via process execution (az CLI commands) or through text from a vault
+- Changes in Azure that the user has not agreed to
 - Dependency vulnerabilities with exploitable impact
 - Sensitive data exposure in logs, crash dumps, or local storage
 
 The following are out of scope:
 
-- Issues requiring physical access to the user's machine
+- Issues requiring physical access to the user's machine, or malware that already runs there as the user
 - Azure Key Vault service-level vulnerabilities (report to [Microsoft MSRC](https://msrc.microsoft.com))
 - Social engineering attacks
 
@@ -49,7 +50,7 @@ Only the latest release is supported with security updates.
 
 ## Security Best Practices for Users
 
-- Keep Azure CLI updated (`az upgrade`)
-- Use `az login` with MFA-enabled accounts
+- [Check your download](README.md#check-a-download) before you install it
+- Use accounts with MFA, and keep the Azure CLI updated if you sign in through it (`az upgrade`)
 - Don't run the app with elevated/root privileges
-- Review RBAC assignments granted through the app's "Grant Myself Access" feature
+- Remove roles and firewall rules that you have added with the app when you no longer need them

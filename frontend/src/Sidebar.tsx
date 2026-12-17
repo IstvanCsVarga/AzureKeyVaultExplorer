@@ -1,0 +1,158 @@
+import { useContext, useState, type KeyboardEvent, type RefObject } from "react";
+import { service, type Vault } from "./api";
+import { AppContext } from "./context";
+import { tenantName } from "./format";
+import { mac, shortcut, useSearch, useWhen, type Loaded } from "./hooks";
+import * as Icon from "./icons";
+import { help, Trouble } from "./Trouble";
+
+/** typed are the attributes of every field, so that nothing that is typed is kept, checked or changed. */
+export const typed = { autoComplete: "off", autoCorrect: "off", autoCapitalize: "off", spellCheck: false } as const;
+
+/** possible says whether Azure would allow this name for a vault. */
+const possible = (name: string) => /^(?!.*--)[a-z][a-z0-9-]{1,22}[a-z0-9]$/i.test(name);
+
+type Props = {
+  vaults: Loaded<Vault[] | null>;
+  active: string;
+  open: (name: string) => void;
+  search: RefObject<HTMLInputElement | null>;
+  ask: (dialog: "settings" | "tenants") => void;
+};
+
+export function Sidebar({ vaults, active, open, search, ask }: Props) {
+  const app = useContext(AppContext);
+  const [query, setQuery] = useState("");
+  const wanted = query.trim();
+  const { found, settled } = useSearch(query, () => service.FindVaults(wanted), [vaults.value]);
+
+  const all = vaults.value ?? [];
+  const pins = [...(app.settings.pins ?? [])].sort();
+  const listed = (name: string) => all.some((v) => v.name.toLowerCase() === name.toLowerCase());
+  const matches = all.filter((v) => !found || found.has(v.name));
+  const pinned = found ? pins.filter((p) => !listed(p) && p.toLowerCase().includes(wanted.toLowerCase())) : pins;
+  // Azure keeps some subscriptions' names to itself. Those go last, with their ID.
+  const subscriptions = [...new Map(matches.map((v) => [v.subscriptionId, v.subscription]))].sort(
+    ([a, nameA], [b, nameB]) => Number(a === nameA) - Number(b === nameB) || nameA.localeCompare(nameB) || a.localeCompare(b),
+  );
+  const groups = [
+    { id: "", name: "Pinned", vaults: pinned },
+    ...subscriptions.map(([id, name]) => ({ id, name, vaults: matches.filter((v) => v.subscriptionId === id).map((v) => v.name).sort() })),
+  ].filter((g) => g.vaults.length);
+  const byName = possible(wanted) && !listed(wanted) && !pins.some((p) => p.toLowerCase() === wanted.toLowerCase());
+  const names = groups.flatMap((g) => g.vaults);
+  const first = wanted && (names.find((n) => n.toLowerCase() === wanted.toLowerCase()) ?? names[0] ?? (byName ? wanted : ""));
+
+  const go = (name: string) => {
+    setQuery("");
+    open(name);
+  };
+  const openFirst = useWhen(settled && !vaults.busy, query, () => first && go(first));
+  const keys = (e: KeyboardEvent) => {
+    if (e.key === "Enter") openFirst();
+    if (e.key === "Escape") {
+      setQuery("");
+      e.stopPropagation(); // it also closes things in the open vault
+    }
+  };
+
+  return (
+    <nav className="sidebar" aria-label="Vaults">
+      <header>
+        <label className="search">
+          <Icon.Search />
+          <input ref={search} type="search" {...typed} maxLength={256} aria-label="Find a vault" placeholder="Find a vault" value={query} onChange={(e) => setQuery(e.target.value)} onKeyDown={keys} />
+          {!query && <kbd>{shortcut("mod", "K")}</kbd>}
+        </label>
+      </header>
+      <div className="vaults">
+        {groups.map(({ id, name: group, vaults }) => (
+          <section key={id} role="group" aria-label={group}>
+            <h3 title={id ? `${group}, subscription ${id}` : undefined}>
+              {!id && <Icon.Pinned />}
+              {group}
+            </h3>
+            {vaults.map((name) => (
+              <div key={name} className="vault" data-active={name.toLowerCase() === active}>
+                <button aria-current={name.toLowerCase() === active} onClick={() => go(name)} title={name}>
+                  <Icon.Vault />
+                  <span>{name}</span>
+                </button>
+                {name === first && <Enter />}
+                <Pin name={name} />
+              </div>
+            ))}
+          </section>
+        ))}
+        {byName && (
+          <button className="by-name" onClick={() => go(wanted)}>
+            Open <b>{wanted}</b> by name {wanted === first && <Enter />}
+          </button>
+        )}
+        {vaults.busy && !vaults.value && <Skeleton />}
+        {vaults.problem && <Trouble problem={vaults.problem} retry={vaults.reload} />}
+        {vaults.value !== undefined && !all.length && !wanted && (
+          <p className="hint">
+            No vaults are listed for you in this tenant. You may still have access to one. If you know its name, type it above.
+          </p>
+        )}
+        {wanted && found && !groups.length && !byName && <p className="hint">No vault matches.</p>}
+      </div>
+      <Account ask={ask} />
+    </nav>
+  );
+}
+
+/** Enter marks what the key would open. */
+const Enter = () => <kbd aria-hidden="true">{mac ? "↩" : "Enter"}</kbd>;
+
+function Pin({ name }: { name: string }) {
+  const app = useContext(AppContext);
+  const pinned = !!app.settings.pins?.some((p) => p.toLowerCase() === name.toLowerCase());
+  const label = `${pinned ? "Unpin" : "Pin"} ${name}`;
+  return (
+    <button className="quiet pin" aria-label={label} title={label} data-pinned={pinned} onClick={() => void app.save(service.SetPinned(name, !pinned)).then(null, app.fail)}>
+      {pinned ? <Icon.Pinned /> : <Icon.Pin />}
+    </button>
+  );
+}
+
+function Account({ ask }: Pick<Props, "ask">) {
+  const app = useContext(AppContext);
+  const { tenant: id, account } = app.session;
+  const known = app.tenants.value?.find((t) => t.id === id);
+  const tenant = known ? tenantName(known) : app.tenants.busy ? "…" : id;
+  const missing = app.tenants.problem && help(app.tenants.problem, "", app);
+  const again = missing?.action ?? { label: "Try again", run: app.tenants.reload };
+  return (
+    <footer>
+      {missing && (
+        <p className="partly">
+          <Icon.Warning />
+          <span>Your other tenants are missing. {missing.title}.</span>
+          <button onClick={again.run}>{again.label}</button>
+        </p>
+      )}
+      <div>
+        <button className="tenant" aria-haspopup="dialog" title={`Tenant: ${tenant}`} onClick={() => ask("tenants")}>
+          <bdi>{tenant}</bdi>
+          <Icon.Chevron />
+        </button>
+        <small title={account}>{account}</small>
+      </div>
+      {app.settings.demo && <span className="badge">Demo</span>}
+      <button className="quiet" aria-label="Settings" title={`Settings (${shortcut("mod", ",")})`} onClick={() => ask("settings")}>
+        <Icon.Sliders />
+      </button>
+    </footer>
+  );
+}
+
+const Skeleton = () => (
+  <div className="skeleton">
+    <span className="unseen">Loading the vaults…</span>
+    {[64, 48, 72, 56, 40, 60].map((width, i) => (
+      <i key={i} style={{ width: `${width}%` }} />
+    ))}
+  </div>
+);

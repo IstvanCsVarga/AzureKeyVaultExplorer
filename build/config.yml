@@ -1,0 +1,18 @@
+# What "wails3 dev" does.
+version: '3'
+
+dev_mode:
+  root_path: .
+  log_level: warn
+  debounce: 1000
+  ignore:
+    dir: [.git, bin, node_modules, bindings, dist]
+    file: ['*_test.go', '*.test.ts', '*.test.tsx']
+    watched_extension: ['*.go', '*.ts', '*.tsx', '*.css', '*.html']
+    git_ignore: true
+  executes:
+    - cmd: wails3 build DEV=true
+      type: blocking
+    - cmd: wails3 task run
+      type: primary
+      exit_policy: shutdown

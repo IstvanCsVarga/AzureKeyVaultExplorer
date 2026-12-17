@@ -1,0 +1,880 @@
+import { act, fireEvent, screen, waitFor, within } from "@testing-library/react";
+import { expect, onTestFinished, test } from "vitest";
+import { Kind, Reason } from "./api";
+import { ada, cancelled, contents, days, fabrikam, go, item, next, trouble, vault } from "./test/go";
+import { later, open, start } from "./test/setup";
+
+const settings = { theme: "system", clipboardSeconds: 30, pins: [] as string[], version: "2.0.0", demo: false, notice: "" };
+const rows = () => screen.queryAllByRole("row").slice(1).map((r) => within(r).getAllByRole("gridcell")[0].textContent!.trim());
+
+test("vaults are listed by subscription, pinned ones first", async () => {
+  go.Settings.mockResolvedValue({ ...settings, pins: ["web-prod", "build-agents"] });
+  start();
+  const nav = await screen.findByRole("navigation", { name: "Vaults" });
+  await within(nav).findByText("Production");
+  expect(within(nav).getAllByRole("group").map((g) => [g.getAttribute("aria-label"), within(g).getAllByRole("button", { name: /^[a-z-]+$/ }).map((b) => b.textContent)])).toEqual([
+    ["Pinned", ["build-agents", "web-prod"]],
+    ["Development", ["sandbox"]],
+    ["Production", ["payments-prod", "web-prod"]],
+  ]);
+});
+
+// Not by colour alone: screen readers and high contrast need to know as well.
+test("the open vault is marked in the list", async () => {
+  const user = await open("payments-prod");
+  const nav = within(screen.getByRole("navigation", { name: "Vaults" }));
+  const marked = () => nav.getAllByRole("button", { current: true }).map((b) => b.textContent);
+  expect(marked()).toEqual(["payments-prod"]);
+  await user.click(nav.getByRole("button", { name: "web-prod" }));
+  expect(marked()).toEqual(["web-prod"]);
+});
+
+// Azure allows any name, and the same one twice.
+test("a subscription's name never replaces another group", async () => {
+  go.Settings.mockResolvedValue({ ...settings, pins: ["build-agents"] });
+  const from = (name: string, subscription: string, subscriptionId: string) => ({ ...vault(name, subscription), subscriptionId });
+  go.Vaults.mockResolvedValue([from("a-prod", "Pinned", "1"), from("b-prod", "Production", "2"), from("c-prod", "Production", "3")]);
+  start();
+  await screen.findByRole("button", { name: "a-prod" });
+  expect(screen.getAllByRole("group").map((g) => [g.getAttribute("aria-label"), within(g).getAllByRole("button", { name: /^[a-z-]+$/ }).map((b) => b.textContent)])).toEqual([
+    ["Pinned", ["build-agents"]],
+    ["Pinned", ["a-prod"]],
+    ["Production", ["b-prod"]],
+    ["Production", ["c-prod"]],
+  ]);
+});
+
+test("pinned vaults are found in any case", async () => {
+  go.Settings.mockResolvedValue({ ...settings, pins: ["Build-Agents", "other"] });
+  const user = start();
+  await screen.findByRole("button", { name: "payments-prod" });
+  await user.type(screen.getByRole("searchbox", { name: "Find a vault" }), "build");
+  await waitFor(() => expect(screen.queryByRole("button", { name: "other" })).toBeNull());
+  expect(screen.getByRole("button", { name: "Build-Agents" })).toBeTruthy();
+});
+
+test("a pin holds in any case", async () => {
+  go.Settings.mockResolvedValue({ ...settings, pins: ["Web-Prod"] });
+  start();
+  await screen.findByRole("button", { name: "web-prod" });
+  expect(screen.getByRole("button", { name: "Unpin web-prod" })).toBeTruthy();
+  expect(screen.getByRole("button", { name: "Pin payments-prod" })).toBeTruthy();
+});
+
+test("pinning a vault is saved", async () => {
+  const user = start();
+  go.Settings.mockResolvedValue({ ...settings, pins: ["sandbox"] });
+  await user.click(await screen.findByRole("button", { name: "Pin sandbox" }));
+  expect(go.SetPinned).toHaveBeenCalledExactlyOnceWith("sandbox", true);
+  await user.click((await screen.findAllByRole("button", { name: "Unpin sandbox" }))[0]);
+  expect(go.SetPinned).toHaveBeenLastCalledWith("sandbox", false);
+});
+
+test("searching and opening a vault takes only the keyboard", async () => {
+  const user = start();
+  await waitFor(() => expect(document.activeElement).toBe(screen.getByRole("searchbox", { name: "Find a vault" })));
+  await screen.findByRole("button", { name: "payments-prod" });
+  await user.keyboard("{Control>}k{/Control}pay");
+  expect(document.activeElement).toBe(screen.getByRole("searchbox", { name: "Find a vault" }));
+  await waitFor(() => expect(screen.queryByRole("button", { name: "web-prod" })).toBeNull());
+  await user.keyboard("{Enter}");
+  expect(await screen.findByRole("tab", { name: "payments-prod", selected: true })).toBeTruthy();
+  expect(document.activeElement).toBe(screen.getByRole("searchbox", { name: "Find in payments-prod" }));
+});
+
+// Opening or copying from the list that was there before would be the wrong one.
+test("Enter waits for the answer to what was typed", async () => {
+  let asked = "";
+  let answer!: () => void;
+  const hold = (query: string, found: string[]) =>
+    new Promise<string[]>((resolve) => {
+      asked = query;
+      answer = () => resolve(found);
+    });
+  const arrives = async (query: string) => {
+    await waitFor(() => expect(asked).toBe(query));
+    await act(async () => answer());
+  };
+  go.FindVaults.mockImplementation((query) => hold(query, ["payments-prod", "web-prod", "sandbox"].filter((name) => name.includes(query))));
+  const user = start();
+  await screen.findByRole("button", { name: "payments-prod" });
+  for (const [i, [query, opened]] of [["web", "web-prod"], ["build-agents", "build-agents"], ["pay", "payments-prod"]].entries()) {
+    await user.keyboard(`{Control>}k{/Control}${query}{Enter}`);
+    expect(screen.queryAllByRole("tab")).toHaveLength(i);
+    await arrives(query);
+    expect(await screen.findByRole("tab", { name: opened, selected: true })).toBeTruthy();
+  }
+
+  await waitFor(() => expect(rows()).toHaveLength(5));
+  go.FindItems.mockImplementation((_, query) => hold(query, ["secret/old-token"]));
+  await user.keyboard("old{Enter}{Control>}{Shift>}c{/Shift}{/Control}");
+  expect(go.Copy).not.toHaveBeenCalled();
+  await arrives("old");
+  expect((await screen.findByRole("row", { selected: true })).textContent).toContain("old-token");
+});
+
+// The list of vaults can take seconds, and the user goes on typing meanwhile.
+test("Enter waits for the vaults, too", async () => {
+  let arrive!: () => void;
+  go.Vaults.mockImplementation(() => new Promise((resolve) => (arrive = () => resolve([vault("payments-prod", "Production")]))));
+  go.FindVaults.mockResolvedValueOnce([]); // there are none yet
+  const user = start();
+  await user.type(await screen.findByRole("searchbox", { name: "Find a vault" }), "payments{Enter}");
+  await later(500);
+  expect(go.AllowVault).not.toHaveBeenCalled(); // "payments" could be a vault that is not listed
+  await act(async () => arrive());
+  expect(await screen.findByRole("tab", { name: "payments-prod" })).toBeTruthy();
+});
+
+test("Enter does not act on what is typed after it", async () => {
+  let arrive!: () => void;
+  go.Vaults.mockImplementation(() => new Promise((resolve) => (arrive = () => resolve([vault("payments-prod", "Production"), vault("web-prod", "Production")]))));
+  const user = start();
+  const search = await screen.findByRole("searchbox", { name: "Find a vault" });
+  await user.type(search, "web-prod{Enter}cookie");
+  await act(async () => arrive());
+  await later(500);
+  expect(screen.queryByRole("tab")).toBeNull();
+  expect(go.AllowVault).not.toHaveBeenCalled();
+  await user.clear(search);
+  await user.type(search, "pay{Enter}");
+  expect(await screen.findByRole("tab", { name: "payments-prod" })).toBeTruthy();
+});
+
+test("a new search or filter drops a selection that it does not show", async () => {
+  const user = await open("payments-prod", "db-password");
+  await user.type(screen.getByRole("searchbox", { name: "Find in payments-prod" }), "t");
+  expect(screen.queryByRole("region", { name: "db-password" })).toBeNull();
+  await user.keyboard("{Escape}");
+  await user.click(await screen.findByRole("row", { name: /^db-password/ }));
+  await user.click(screen.getByRole("button", { name: "Keys 1" }));
+  expect(screen.queryByRole("region", { name: "db-password" })).toBeNull();
+});
+
+// With data roles alone, Azure does not show a vault in any list.
+test("a vault that is not listed can be opened by name", async () => {
+  const user = start();
+  await screen.findByRole("button", { name: "payments-prod" });
+  const search = screen.getByRole("searchbox", { name: "Find a vault" });
+  for (const impossible of ["ab", "1password", "a--b", "has space", "x".repeat(25), "under_score"]) {
+    await user.clear(search);
+    await user.type(search, impossible);
+    expect(screen.queryByRole("button", { name: /by name/ }), impossible).toBeNull();
+  }
+  await user.clear(search);
+  await user.type(search, "Build-Agents");
+  await user.click(await screen.findByRole("button", { name: "Open Build-Agents by name" }));
+  await waitFor(() => expect(go.Items).toHaveBeenCalledWith("build-agents", Kind.Secret, ""));
+  // The listed one is the same vault, whatever the case.
+  await user.clear(search);
+  await user.type(search, "WEB-PROD");
+  await user.keyboard("{Enter}");
+  expect(await screen.findByRole("tab", { name: "web-prod" })).toBeTruthy();
+});
+
+test("a vault that is not listed opens only if the user agrees", async () => {
+  go.Settings.mockImplementation(async () => ({ theme: "system", clipboardSeconds: 30, pins: ["build-agents"], version: "2.0.0", demo: false, notice: "" }));
+  const user = start();
+  const pinned = await screen.findByRole("button", { name: "build-agents" });
+  await screen.findByRole("button", { name: "payments-prod" });
+  go.AllowVault.mockResolvedValueOnce(false);
+  await user.click(pinned);
+  await later(100);
+  expect(go.AllowVault.mock.calls).toEqual([["build-agents"]]);
+  expect(screen.queryByRole("tab")).toBeNull();
+  go.AllowVault.mockRejectedValueOnce(trouble(Reason.Other, { message: "there is another question to answer first" }));
+  await user.click(pinned);
+  expect(await screen.findByText("There is another question to answer first")).toBeTruthy();
+  expect(screen.queryByRole("tab")).toBeNull();
+  expect(go.Items).not.toHaveBeenCalled();
+  await user.click(pinned);
+  expect(await screen.findByRole("tab", { name: "build-agents" })).toBeTruthy();
+  // Neither a listed vault nor one that is open needs to be asked about.
+  await user.click(screen.getByRole("button", { name: "payments-prod" }));
+  await user.click(pinned);
+  expect(go.AllowVault).toHaveBeenCalledTimes(3);
+});
+
+test("a vault is not called unlisted before the list is there", async () => {
+  go.Settings.mockResolvedValue({ ...settings, pins: ["build-agents", "web-prod"] });
+  let answer!: () => void;
+  go.Vaults.mockImplementation(() => new Promise((resolve) => (answer = () => resolve([vault("web-prod", "Production")]))));
+  const user = start();
+  for (const name of ["build-agents", "web-prod"]) {
+    await user.click(await screen.findByRole("button", { name }));
+    await screen.findByRole("tab", { name });
+  }
+  expect(screen.queryByText(/^Opened by name/)).toBeNull();
+  await act(async () => answer());
+  expect(screen.getByText(/^Opened by name/).closest("section")!.getAttribute("aria-label")).toBe("build-agents");
+});
+
+test("a list of vaults that fails says why and can be tried again", async () => {
+  go.Vaults.mockRejectedValueOnce(trouble(Reason.Unreachable))
+    .mockReturnValueOnce(new Promise(() => {}))
+    .mockImplementationOnce(() => new Promise((resolve) => setTimeout(() => resolve([vault("payments-prod", "Production")]), 200)));
+  const user = start();
+  expect(await screen.findByText("No answer from Azure")).toBeTruthy();
+  await user.click(screen.getByRole("button", { name: "Try again" }));
+  await later(100);
+  await user.click(screen.getByRole("button", { name: "Try again" })); // it takes too long for some
+  await later(100);
+  expect(cancelled).toEqual(["Vaults"]);
+  expect(screen.queryByText(/cancelled/i)).toBeNull();
+  expect(await screen.findByRole("button", { name: "payments-prod" })).toBeTruthy();
+});
+
+test("a vault shows every kind, and marks what is unusual", async () => {
+  await open("payments-prod");
+  await waitFor(() => expect(rows()).toEqual(["api-token", "db-password", "old-token Disabled", "pay", "signing"]));
+  const names = screen.getAllByRole("row").map((r) => r.textContent);
+  expect(names[1]).toContain("Expires in 9 days");
+  for (const [name, count] of [["Secrets", 3], ["Keys", 1], ["Certificates", 1], ["All", 5]]) {
+    expect(screen.getByRole("button", { name: `${name} ${count}` })).toBeTruthy();
+  }
+});
+
+test("items can be used before the last page has arrived", async () => {
+  let last!: () => void;
+  go.Items.mockImplementation(async (_, kind, next) => {
+    if (kind !== Kind.Secret) return { items: null, next: "" };
+    if (next === "") return { items: [item(kind, "first")], next: "2" };
+    await new Promise<void>((resolve) => (last = resolve));
+    return { items: [item(kind, "second")], next: "" };
+  });
+  await open("payments-prod");
+  await waitFor(() => expect(rows()).toEqual(["first"]));
+  last();
+  await waitFor(() => expect(rows()).toEqual(["first", "second"]));
+  expect(go.Items.mock.calls.filter((c) => c[1] === Kind.Secret).map((c) => c[2])).toEqual(["", "2"]);
+});
+
+test("a list that is still loading does not look complete", async () => {
+  let arrive!: () => void;
+  const rest = new Promise<void>((resolve) => (arrive = resolve));
+  go.Items.mockImplementation(async (_, kind, next) => {
+    if (kind === Kind.Secret && !next) return { items: [item(kind, "first")], next: "2" };
+    await rest;
+    return { items: kind === Kind.Secret ? [item(kind, "second")] : null, next: "" };
+  });
+  await open("payments-prod");
+  await waitFor(() => expect(rows()).toEqual(["first"]));
+  const counts = () => within(screen.getByRole("group", { name: "Kind" })).getAllByRole("button").map((b) => b.textContent);
+  expect(counts()).toEqual(["All 1…", "Secrets 1…", "Keys …", "Certificates …"]);
+  expect(screen.getByRole("grid").getAttribute("aria-rowcount")).toBe("-1"); // nobody knows yet
+  await act(async () => arrive());
+  await waitFor(() => expect(counts()).toEqual(["All 2", "Secrets 2", "Keys 0", "Certificates 0"]));
+  expect(screen.getByRole("grid").getAttribute("aria-rowcount")).toBe("3");
+});
+
+test("a page that fails is not passed off as the end of the list", async () => {
+  go.Items.mockImplementation(async (_, kind, next) => {
+    if (kind !== Kind.Secret) return { items: null, next: "" };
+    if (next === "") return { items: [item(kind, "first")], next: "2" };
+    throw trouble(Reason.Throttled);
+  });
+  await open("payments-prod");
+  await waitFor(() => expect(rows()).toEqual(["first"]));
+  expect(await screen.findByText(/Secrets are incomplete/)).toBeTruthy();
+});
+
+test("trying again adds to what there is of a list, and takes nothing away", async () => {
+  let last = 2;
+  let answer = (): void => {};
+  go.Items.mockImplementation(async (_, kind, next) => {
+    if (kind !== Kind.Secret) return { items: null, next: "" };
+    const page = Number(next || 1);
+    if (last > 2) await new Promise<void>((resolve) => (answer = resolve));
+    if (page > last) throw trouble(Reason.Throttled);
+    return { items: [item(kind, `on-page-${page}`)], next: `${page + 1}` };
+  });
+  const user = await open("payments-prod");
+  await screen.findByText(/Secrets are incomplete/);
+  expect(rows()).toEqual(["on-page-1", "on-page-2"]);
+  last = 9;
+  await user.click(screen.getByRole("button", { name: "Try again" }));
+  expect(rows()).toEqual(["on-page-1", "on-page-2"]);
+  for (const now of [2, 2, 3]) {
+    await act(async () => answer());
+    expect(rows()).toHaveLength(now);
+  }
+});
+
+test("one kind without access does not hide the others", async () => {
+  go.Items.mockImplementation(async (name, kind) => {
+    if (kind !== Kind.Secret) throw trouble(Reason.NoRole);
+    return { items: contents[name].filter((i) => i.kind === kind), next: "" };
+  });
+  await open("payments-prod");
+  await waitFor(() => expect(rows()).toHaveLength(3));
+  expect(screen.getByText(/Keys and certificates are missing/)).toBeTruthy();
+});
+
+test.each([
+  ["Secrets", Kind.Secret, "Key Vault Secrets User, or Key Vault Reader if you only need the names"],
+  ["Keys", Kind.Key, "Key Vault Reader"],
+  ["Certificates", Kind.Certificate, "Key Vault Reader"],
+])("the role for %s", async (name, missing, role) => {
+  go.Items.mockImplementation(async (vault, kind) => {
+    if (kind === missing) throw trouble(Reason.NoRole);
+    return { items: contents[vault].filter((i) => i.kind === kind), next: "" };
+  });
+  const user = await open("payments-prod");
+  await user.click(await screen.findByRole("button", { name }));
+  expect(screen.getByRole("alert").textContent).toContain(`Ask someone who manages it for the role ${role}. A new role`);
+});
+
+test("a vault that shows nothing asks for the role for secrets", async () => {
+  go.Items.mockRejectedValue(trouble(Reason.NoRole));
+  await open("payments-prod");
+  expect((await screen.findByRole("alert")).textContent).toContain("for the role Key Vault Secrets User, or Key Vault Reader if you only need the names.");
+});
+
+test("a vault without any access explains it once", async () => {
+  go.Items.mockRejectedValue(trouble(Reason.Firewall, { address: "203.0.113.7" }));
+  await open("payments-prod");
+  expect(await screen.findByText(/203\.0\.113\.7/)).toBeTruthy();
+  expect(screen.getAllByRole("alert")).toHaveLength(1);
+  expect(screen.queryByRole("searchbox", { name: "Find in payments-prod" })).toBeNull(); // there is nothing to find
+});
+
+test("an empty vault is not an error", async () => {
+  await open("sandbox");
+  const message = await screen.findByText("This vault is empty");
+  expect(screen.queryByRole("alert")).toBeNull();
+  // Screen readers only find in a grid what is in a cell of a row.
+  expect(message.closest("[role=grid] > [role=row] > [role=gridcell]")).toBeTruthy();
+});
+
+test("a certificate's own secret and key are not shown twice", async () => {
+  contents["payments-prod"].push(item(Kind.Secret, "pay", { managed: true }), item(Kind.Key, "pay", { managed: true }), item(Kind.Secret, "orphan", { managed: true }));
+  await open("payments-prod");
+  await waitFor(() => expect(rows()).toContain("orphan"));
+  expect(rows().filter((name) => name === "pay")).toHaveLength(1);
+});
+
+test("searching in a vault", async () => {
+  const user = await open("payments-prod");
+  await waitFor(() => expect(rows()).toHaveLength(5));
+  await user.type(screen.getByRole("searchbox", { name: "Find in payments-prod" }), "token");
+  await waitFor(() => expect(rows()).toEqual(["api-token", "old-token Disabled"]));
+  expect(go.FindItems).toHaveBeenLastCalledWith("payments-prod", "token", { regex: false, caseSensitive: false });
+  expect(go.FindItems.mock.calls.length).toBeLessThan(5); // not at every key
+  // Screen readers read this out while the user is still typing.
+  const status = () => within(screen.getByRole("tabpanel")).getByRole("status").textContent;
+  expect(status()).toBe("2 found");
+  let answer!: () => void;
+  go.FindItems.mockImplementationOnce(() => new Promise((resolve) => (answer = () => resolve(["secret/api-token"]))));
+  const box = screen.getByRole("searchbox", { name: "Find in payments-prod" });
+  await user.type(box, "s{Enter}");
+  await later(100);
+  expect(status()).toBe(""); // that was the answer to something else
+  await user.type(box, "{Backspace}");
+  await act(async () => answer());
+  await waitFor(() => expect(status()).toBe("2 found"));
+  expect(document.activeElement).toBe(box); // Enter was about something else
+
+  go.FindItems.mockRejectedValue(trouble(Reason.Other, { message: "missing closing )" }));
+  await user.click(screen.getByRole("button", { name: "Regular expression" }));
+  expect(document.activeElement).toBe(screen.getByRole("searchbox", { name: "Find in payments-prod" }));
+  await waitFor(() => expect(status()).toBe("Missing closing )"));
+  expect(rows()).toHaveLength(2);
+
+  go.FindItems.mockResolvedValue([]);
+  await user.click(screen.getByRole("button", { name: "Match case" }));
+  await waitFor(() => expect(go.FindItems).toHaveBeenLastCalledWith("payments-prod", "token", { regex: true, caseSensitive: true }));
+  const clear = await screen.findByRole("button", { name: "Clear search" });
+  expect(status()).toBe("Nothing found");
+  await user.click(clear);
+  await waitFor(() => expect(rows()).toHaveLength(5));
+  expect(status()).toBe("");
+});
+
+test("an answer that comes late does not replace a newer one", async () => {
+  const answers: Record<string, () => void> = {};
+  go.FindItems.mockImplementation((_, query) => new Promise((resolve) => (answers[query] = () => resolve([query === "a" ? "secret/api-token" : "secret/db-password"]))));
+  const user = await open("payments-prod");
+  await waitFor(() => expect(rows()).toHaveLength(5));
+  const box = screen.getByRole("searchbox", { name: "Find in payments-prod" });
+  for (const letter of "ab") {
+    await user.type(box, letter);
+    await later(100);
+  }
+  await act(async () => answers.ab());
+  expect(rows()).toEqual(["db-password"]);
+  await act(async () => answers.a());
+  expect(rows()).toEqual(["db-password"]);
+});
+
+// On a busy computer, the rest of React's work comes noticeably later.
+test("a table that has just gone away is not measured", async () => {
+  const measured = new Set<() => void>();
+  const before = globalThis.ResizeObserver;
+  onTestFinished(() => void (globalThis.ResizeObserver = before));
+  globalThis.ResizeObserver = function (measure: () => void) {
+    return { observe: () => measured.add(measure), disconnect: () => measured.delete(measure) };
+  } as unknown as typeof ResizeObserver;
+  go.Items.mockImplementation(() => new Promise((_, fail) => setTimeout(fail, 100, trouble(Reason.Firewall))));
+  await open("payments-prod");
+  expect(measured.size).toBe(1);
+  const left: number[] = [];
+  const look = new MutationObserver(() => screen.queryByRole("grid") || left.push(measured.size));
+  look.observe(document.body, { subtree: true, childList: true });
+  await waitFor(() => expect(screen.queryByRole("grid")).toBeNull());
+  look.disconnect();
+  expect(left[0]).toBe(0);
+});
+
+test("items that arrive during a search are searched as well", async () => {
+  let last!: () => void;
+  go.Items.mockImplementation(async (_, kind, next) => {
+    if (kind !== Kind.Secret) return { items: null, next: "" };
+    if (next === "") return { items: [item(kind, "db-a"), item(kind, "other")], next: "2" };
+    await new Promise<void>((resolve) => (last = resolve));
+    return { items: [item(kind, "db-b")], next: "" };
+  });
+  const user = await open("payments-prod");
+  go.FindItems.mockResolvedValue(["secret/db-a"]);
+  await user.type(screen.getByRole("searchbox", { name: "Find in payments-prod" }), "db");
+  await waitFor(() => expect(rows()).toEqual(["db-a"]));
+  go.FindItems.mockResolvedValue(["secret/db-a", "secret/db-b"]);
+  last();
+  await waitFor(() => expect(rows()).toEqual(["db-a", "db-b"]));
+});
+
+test("a search is answered while pages keep arriving", async () => {
+  let more = true;
+  go.Items.mockImplementation(async (_, kind, next) => {
+    if (kind !== Kind.Secret) return { items: null, next: "" };
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    return { items: [item(kind, `db-${next || 0}`)], next: more ? `${Number(next) + 1}` : "" };
+  });
+  const user = await open("payments-prod");
+  await user.type(screen.getByRole("searchbox", { name: "Find in payments-prod" }), "db-1");
+  await waitFor(() => expect(go.FindItems).toHaveBeenCalled());
+  more = false;
+});
+
+test("Escape clears the vault search and leaves the open item alone", async () => {
+  const user = await open("payments-prod", "db-password");
+  const search = screen.getByRole<HTMLInputElement>("searchbox", { name: "Find a vault" });
+  await user.type(search, "web{Escape}");
+  expect(search.value).toBe("");
+  expect(screen.getByRole("region", { name: "db-password" })).toBeTruthy();
+});
+
+test("sorting by a column, and back", async () => {
+  contents["payments-prod"] = [item(Kind.Secret, "b", { updated: days(-1) }), item(Kind.Secret, "a", { updated: days(-3) }), item(Kind.Secret, "c", { updated: days(-2) })];
+  const user = await open("payments-prod");
+  await waitFor(() => expect(rows()).toEqual(["a", "b", "c"]));
+  expect(screen.getAllByRole("columnheader").map((h) => h.textContent)).toEqual(["Name", "Expires", "Updated", "Actions"]);
+  const updated = screen.getByRole("columnheader", { name: "Updated" });
+  await user.click(within(updated).getByRole("button"));
+  expect(rows()).toEqual(["b", "c", "a"]); // the newest change first
+  expect(updated.getAttribute("aria-sort")).toBe("descending");
+  await user.click(within(updated).getByRole("button"));
+  expect(rows()).toEqual(["a", "c", "b"]);
+
+  within(updated).getByRole("button").blur();
+  screen.getByRole("grid").focus();
+  await user.tab();
+  expect(document.activeElement).toBe(screen.getByRole("button", { name: "Name" }));
+  await user.keyboard("{Enter}");
+  expect(rows()).toEqual(["a", "b", "c"]);
+});
+
+/** pages answers with the first items at once, and with the rest later. */
+const pages = (first: string[], rest: string[]) => {
+  let arrive!: () => void;
+  const made = (names: string[]) => names.map((name) => item(Kind.Secret, name));
+  go.Items.mockImplementation(async (_, kind, next) => {
+    if (kind !== Kind.Secret) return { items: null, next: "" };
+    if (next === "") return { items: made(first), next: "2" };
+    await new Promise<void>((resolve) => (arrive = resolve));
+    return { items: made(rest), next: "" };
+  });
+  return () => act(async () => arrive());
+};
+const many = (prefix: string, n: number) => Array.from({ length: n }, (_, i) => `${prefix}${String(i).padStart(3, "0")}`);
+const height = 32;
+
+// What slides away under the pointer gets clicked, and copied.
+test("items that arrive do not push away what the user is looking at", async () => {
+  const rest = pages(many("m", 100), [...many("a", 10), ...many("z", 10)]);
+  const user = await open("payments-prod");
+  const grid = screen.getByRole("grid");
+  await user.click(await screen.findByRole("row", { name: /^m003/ }));
+  await user.unhover(screen.getByRole("row", { name: /^m003/ }));
+  await rest();
+  await screen.findByRole("button", { name: "All 120" });
+  expect(grid.scrollTop).toBe(10 * height);
+  expect(screen.getByRole("row", { selected: true }).getAttribute("aria-rowindex")).toBe("15");
+});
+
+test("items that arrive leave the row under the pointer there", async () => {
+  const rest = pages(many("m", 100), many("a", 10));
+  const user = await open("payments-prod");
+  await user.hover(await screen.findByRole("row", { name: /^m003/ }));
+  await rest();
+  await screen.findByRole("button", { name: "All 110" });
+  expect(screen.getByRole("grid").scrollTop).toBe(10 * height);
+});
+
+test("items that arrive leave the list where it was scrolled to, or at its start", async () => {
+  const rest = pages(many("m", 100), many("a", 10));
+  await open("payments-prod");
+  const grid = screen.getByRole("grid");
+  await screen.findByRole("row", { name: /^m003/ });
+  grid.scrollTop = 50 * height + 7;
+  await rest();
+  await screen.findByRole("button", { name: "All 110" });
+  expect(grid.scrollTop).toBe(60 * height + 7);
+});
+
+test("items that arrive leave the list there even if something further up is selected", async () => {
+  const rest = pages(many("m", 100), many("m020-", 10)); // between that and what is in view
+  const user = await open("payments-prod");
+  const grid = screen.getByRole("grid");
+  const row = await screen.findByRole("row", { name: /^m003/ });
+  await user.click(row);
+  await user.unhover(row);
+  grid.scrollTop = 50 * height;
+  await rest();
+  await screen.findByRole("button", { name: "All 110" });
+  expect(grid.scrollTop).toBe(60 * height);
+});
+
+test("items that arrive at the start of the list are seen there", async () => {
+  const rest = pages(many("m", 100), many("a", 10));
+  const user = await open("payments-prod");
+  const row = await screen.findByRole("row", { name: /^m003/ });
+  await user.hover(row); // on the way to somewhere else
+  await user.unhover(row);
+  await rest();
+  await screen.findByRole("button", { name: "All 110" });
+  expect(screen.getByRole("grid").scrollTop).toBe(0);
+});
+
+test("a new search, kind or order starts at the top, or at what is selected", async () => {
+  contents["payments-prod"] = [...many("m", 100).map((name) => item(Kind.Secret, name)), item(Kind.Key, "signing")];
+  const user = await open("payments-prod");
+  const grid = screen.getByRole("grid");
+  await screen.findByRole("button", { name: "All 101" });
+  const down = () => (grid.scrollTop = 50 * height);
+  down();
+  await user.type(screen.getByRole("searchbox", { name: "Find in payments-prod" }), "m");
+  expect(grid.scrollTop).toBe(0);
+  down();
+  await user.click(screen.getByRole("button", { name: "Secrets 100" }));
+  expect(grid.scrollTop).toBe(0);
+  down();
+  await user.click(screen.getByRole("button", { name: "Name" }));
+  expect(grid.scrollTop).toBe(0);
+  await user.click(screen.getByRole("row", { name: /^m099/ })); // now the first one
+  await user.click(screen.getByRole("button", { name: "Name" }));
+  const top = 99 * height - grid.scrollTop;
+  expect(top).toBeGreaterThan(0);
+  expect(top).toBeLessThanOrEqual(800 - 2 * height); // of the 800 that the table has here
+
+  // The keyboard starts over, too. It went on from m099 before.
+  await user.keyboard("{Escape}");
+  await user.click(screen.getByRole("button", { name: "Name" }));
+  grid.focus();
+  await user.keyboard("{ArrowDown}");
+  expect(screen.getByRole("row", { selected: true }).getAttribute("aria-rowindex")).toBe("2");
+});
+
+test("a large vault stays quick, and the keyboard reaches all of it", async () => {
+  contents["payments-prod"] = Array.from({ length: 5000 }, (_, i) => item(Kind.Secret, `secret-${String(i).padStart(4, "0")}`));
+  const user = await open("payments-prod");
+  await screen.findByRole("button", { name: "All 5,000" });
+  expect(rows().length).toBeLessThan(80);
+  const grid = screen.getByRole("grid");
+  expect(grid.getAttribute("aria-rowcount")).toBe("5001");
+  await user.click(screen.getByRole("searchbox", { name: "Find in payments-prod" }));
+  await user.keyboard("{ArrowDown}{ArrowDown}{ArrowDown}");
+  expect(screen.getByRole("row", { selected: true }).textContent).toContain("secret-0002");
+  await user.keyboard("{End}");
+  expect(await screen.findByRole("region", { name: "secret-4999" })).toBeTruthy();
+  await user.keyboard("{Escape}");
+  expect(screen.queryByRole("region", { name: "secret-4999" })).toBeNull();
+});
+
+// Holding an arrow key down must not send Azure a request for every row.
+test("details are only loaded for items that stay selected", async () => {
+  const user = await open("payments-prod");
+  await waitFor(() => expect(rows()).toHaveLength(5));
+  await user.click(screen.getByRole("searchbox", { name: "Find in payments-prod" }));
+  await user.keyboard("{ArrowDown}{ArrowDown}{ArrowDown}");
+  await later(1000);
+  expect(go.Versions.mock.calls).toEqual([["payments-prod", Kind.Secret, "old-token"]]);
+});
+
+test("refreshing drops what is under way and keeps the list until the new one is there", async () => {
+  const user = await open("payments-prod");
+  await waitFor(() => expect(rows()).toHaveLength(5));
+  let answer!: () => void;
+  go.Items.mockImplementation(async (_, kind) => {
+    if (kind === Kind.Secret) await new Promise<void>((resolve) => (answer = resolve));
+    return { items: kind === Kind.Secret ? [item(kind, "new")] : null, next: "" };
+  });
+  await user.click(screen.getByRole("button", { name: "Refresh" }));
+  await waitFor(() => expect(rows()).toEqual(["api-token", "db-password", "old-token Disabled"]));
+  await user.keyboard("{F5}");
+  expect(cancelled.filter((c) => c === "Items")).toHaveLength(1);
+  answer();
+  await waitFor(() => expect(rows()).toEqual(["new"]));
+});
+
+test("refreshing a list that has grown keeps the user's place", async () => {
+  const made = (name: string) => item(Kind.Secret, name, { created: "2026-01-02T03:04:05Z", updated: "2026-01-02T03:04:05Z" });
+  contents["payments-prod"] = [made("zeta")];
+  let pages = [["m1", "m2"], ["zeta"]];
+  let last = Promise.resolve();
+  go.Items.mockImplementation(async (_, kind, next) => {
+    if (kind !== Kind.Secret) return { items: null, next: "" };
+    const at = Number(next);
+    if (at === pages.length - 1) await last;
+    return { items: pages[at].map(made), next: at === pages.length - 1 ? "" : `${at + 1}` };
+  });
+  const user = await open("payments-prod", "zeta");
+  await user.click(await screen.findByRole("button", { name: "Show value" }));
+  await screen.findByText("value of zeta");
+  pages = [["m1", "m2"], ["n1", "n2"], ["zeta"]];
+  let arrive!: () => void;
+  last = new Promise((resolve) => (arrive = resolve));
+  await user.keyboard("{F5}");
+  await later(500);
+  expect(rows()).toEqual(["m1", "m2", "zeta"]);
+  expect(screen.getByText("value of zeta")).toBeTruthy();
+  await act(async () => arrive());
+  await waitFor(() => expect(rows()).toEqual(["m1", "m2", "n1", "n2", "zeta"]));
+  expect(screen.getByText("value of zeta")).toBeTruthy();
+});
+
+test("opening a vault goes there, also if it is open already", async () => {
+  const user = await open("payments-prod");
+  act(() => screen.getByRole("grid").focus());
+  await user.keyboard("{Control>}k{/Control}payments{Enter}");
+  await waitFor(() => expect(document.activeElement).toBe(screen.getByRole("searchbox", { name: "Find in payments-prod" })));
+  go.Items.mockRejectedValue(trouble(Reason.NoRole)); // and then there is nothing to find
+  for (const time of ["first", "second"]) {
+    await user.keyboard("{Control>}k{/Control}web{Enter}");
+    await screen.findByText("You don't have access to this");
+    const vault = within(screen.getByRole("tabpanel", { name: "web-prod" }));
+    await waitFor(() => expect(document.activeElement, time).toBe(vault.getByRole("button", { name: "Refresh" })));
+  }
+});
+
+// A lost focus leaves people without a mouse at the start of the window.
+test("the keyboard goes on nearby when what it was on goes away", async () => {
+  const user = await open("payments-prod", "db-password");
+  const in_ = (vault: string) => within(screen.getByRole("tabpanel", { name: vault }));
+  await user.click(await screen.findByRole("button", { name: "Show value" }));
+  act(() => screen.getByText("value of db-password").focus());
+  await later(31_000); // it hides by itself
+  expect(document.activeElement).toBe(screen.getByRole("button", { name: "Copy value" }));
+
+  go.FindItems.mockResolvedValue([]);
+  const search = screen.getByRole("searchbox", { name: "Find in payments-prod" });
+  await user.type(search, "nothing like it");
+  const clear = await screen.findByRole("button", { name: "Clear search" });
+  act(() => clear.focus());
+  await user.keyboard("{Enter}");
+  expect(document.activeElement).toBe(search);
+
+  // The vault has nothing to search in, and then there is nothing to try again.
+  go.Items.mockRejectedValue(trouble(Reason.NoRole));
+  await user.keyboard("{Control>}k{/Control}web{Enter}");
+  await screen.findByText("You don't have access to this");
+  expect(document.activeElement).toBe(in_("web-prod").getByRole("button", { name: "Refresh" }));
+  let fail!: () => void;
+  const answer = new Promise<never>((_, reject) => (fail = () => reject(trouble(Reason.NoRole))));
+  go.Items.mockReturnValue(answer);
+  act(() => screen.getByRole("button", { name: "Try again" }).focus());
+  await user.keyboard("{Enter}");
+  expect(screen.queryByText("You don't have access to this")).toBeNull();
+  expect(document.activeElement).toBe(in_("web-prod").getByRole("grid"));
+  await act(async () => fail());
+  expect(document.activeElement).toBe(screen.getByRole("button", { name: "Try again" })); // and once more
+
+  // Somebody who clicks next to everything has not lost anything.
+  await user.click(in_("web-prod").getByRole("heading", { name: "web-prod" }));
+  expect(document.activeElement).toBe(document.body);
+  await act(async () => document.body.append(document.createElement("i"))); // something else changes
+  expect(document.activeElement).toBe(document.body);
+});
+
+test("the keyboard stays in the vault when its search goes away", async () => {
+  const user = await open("payments-prod");
+  await waitFor(() => expect(rows()).toHaveLength(5));
+  go.Items.mockRejectedValue(trouble(Reason.NoRole));
+  await user.keyboard("{Control>}f{/Control}{F5}");
+  await screen.findByText("You don't have access to this");
+  expect(document.activeElement).toBe(screen.getByRole("button", { name: "Refresh" }));
+});
+
+test("what Enter has done once does not happen again", async () => {
+  const user = await open("payments-prod");
+  await waitFor(() => expect(rows()).toHaveLength(5));
+  await user.keyboard("{Enter}");
+  expect(document.activeElement).toBe(screen.getByRole("grid"));
+  await user.keyboard("{Control>}f{/Control}{F5}");
+  await later(500);
+  expect(document.activeElement).toBe(screen.getByRole("searchbox", { name: "Find in payments-prod" }));
+});
+
+// On macOS, a click does not give the keyboard to a button.
+test("the keyboard goes on near a button that was clicked", async () => {
+  await open("payments-prod", "db-password");
+  const close = await screen.findByRole("button", { name: "Close details" });
+  act(() => (document.activeElement as HTMLElement).blur());
+  fireEvent.pointerDown(close);
+  fireEvent.click(close);
+  await waitFor(() => expect(document.activeElement).toBe(screen.getByRole("grid")));
+});
+
+test("what goes away behind a dialog does not take the keyboard out of it", async () => {
+  const user = await open("payments-prod", "db-password");
+  await user.click(await screen.findByRole("button", { name: "Copy value" }));
+  act(() => screen.getByRole("button", { name: "Clear now" }).focus());
+  await user.keyboard("{Control>},{/Control}");
+  const done = await screen.findByRole("button", { name: "Done" });
+  act(() => done.focus()); // browsers do this by themselves
+  go.OnClipboard.mockResolvedValue(false);
+  await later(1100);
+  expect(screen.queryByRole("button", { name: "Clear now" })).toBeNull();
+  expect(document.activeElement).toBe(done);
+});
+
+test("the keyboard goes back to where a dialog was opened, or near that", async () => {
+  go.Items.mockRejectedValue(trouble(Reason.SignIn, { signIn: "again" }));
+  const user = await open("web-prod");
+  const signIn = await screen.findByRole("button", { name: "Sign in" });
+  act(() => signIn.focus());
+  let answer!: () => void;
+  go.SignIn.mockImplementation(() => new Promise((resolve) => (answer = () => resolve(next(ada)))));
+  await user.keyboard("{Enter}");
+  const cancel = await screen.findByRole("button", { name: "Cancel" });
+  act(() => cancel.focus()); // browsers do this by themselves
+  await act(async () => document.body.append(document.createElement("i")));
+  expect(document.activeElement).toBe(cancel);
+  go.Items.mockReturnValue(new Promise(() => {}));
+  await act(async () => answer());
+  expect(screen.queryByRole("dialog")).toBeNull();
+  expect(screen.getByRole("tabpanel", { name: "web-prod" }).contains(document.activeElement)).toBe(true);
+});
+
+test("tabs can be used and closed with the keyboard alone", async () => {
+  const user = await open("payments-prod");
+  for (const name of ["web-prod", "sandbox"]) await user.click(screen.getByRole("button", { name }));
+  const tab = (name: string) => screen.getByRole("tab", { name });
+  act(() => tab("sandbox").focus());
+  await user.keyboard("{ArrowRight}");
+  expect(document.activeElement).toBe(tab("payments-prod"));
+  expect(tab("sandbox").getAttribute("aria-selected")).toBe("true"); // looking for one does not open them all
+  await user.keyboard("{ArrowLeft}{ArrowLeft}");
+  expect(document.activeElement).toBe(tab("web-prod"));
+  await user.keyboard("{Delete}");
+  expect(screen.getAllByRole("tab").map((t) => t.textContent)).toEqual(["payments-prod", "sandbox"]);
+  expect(document.activeElement).toBe(tab("sandbox"));
+  await user.keyboard("{Home}{Enter}");
+  expect(tab("payments-prod").getAttribute("aria-selected")).toBe("true");
+  // Tab passes all of them in one go, and screen readers hear of nothing else there.
+  expect(screen.getAllByRole("tab").map((t) => t.tabIndex)).toEqual([0, -1]);
+  expect(within(screen.getByRole("tablist")).queryAllByRole("button")).toEqual([]);
+});
+
+// What e.key says depends on the script that the keyboard types.
+test("shortcuts work with every keyboard layout", async () => {
+  await open("payments-prod", "db-password");
+  await screen.findByRole("button", { name: "Copy value" });
+  const press = (key: string, code: string, more = {}) => fireEvent.keyDown(document.body, { key, code, ctrlKey: true, ...more });
+  press("С", "KeyC", { shiftKey: true }); // a Cyrillic letter
+  expect(go.Copy).toHaveBeenCalledTimes(1);
+  press("C", "KeyI", { shiftKey: true }); // where Dvorak has it
+  expect(go.Copy).toHaveBeenCalledTimes(2);
+  press("J", "KeyC", { shiftKey: true });
+  expect(go.Copy).toHaveBeenCalledTimes(2);
+  press("б", "Comma");
+  expect(await screen.findByRole("dialog", { name: "Settings" })).toBeTruthy();
+});
+
+test("closing something hands the keyboard on", async () => {
+  const user = await open("payments-prod", "db-password");
+  const grid = screen.getByRole("grid");
+  await user.click(await screen.findByRole("button", { name: "Close details" }));
+  expect(document.activeElement).toBe(grid);
+  await user.keyboard("{ArrowDown}"); // goes on from there: after db-password comes old-token
+  const details = await screen.findByRole("region", { name: "old-token" });
+  within(details).getByRole("button", { name: "Show value" }).focus();
+  await user.keyboard("{Escape}");
+  expect(document.activeElement).toBe(grid);
+
+  const search = screen.getByRole("searchbox", { name: "Find in payments-prod" });
+  await user.click(screen.getByRole("row", { name: /^db-password/ }));
+  search.focus();
+  await user.keyboard("{Escape}");
+  expect(screen.queryByRole("region", { name: "db-password" })).toBeNull();
+  expect(document.activeElement).toBe(search); // nothing was lost here
+
+  await user.click(screen.getByRole("button", { name: "Copy db-password" }));
+  for (const button of ["Clear now", "Dismiss"]) {
+    go.Copy.mockResolvedValue(0); // the next one stays
+    const clear = await screen.findByRole("button", { name: button });
+    grid.focus();
+    clear.focus();
+    await user.keyboard("{Enter}");
+    await waitFor(() => expect(screen.queryByRole("button", { name: button })).toBeNull());
+    expect(document.activeElement, button).toBe(grid);
+    await user.click(screen.getByRole("button", { name: "Copy db-password" }));
+  }
+  // But it does not take the keyboard from what the user has turned to since.
+  await user.click(await screen.findByRole("button", { name: "Dismiss" }));
+  go.Copy.mockResolvedValue(30);
+  await user.click(screen.getByRole("button", { name: "Copy db-password" }));
+  (await screen.findByRole("button", { name: "Clear now" })).focus();
+  search.focus();
+  go.OnClipboard.mockResolvedValue(false);
+  await later(1100);
+  expect(screen.queryByRole("button", { name: "Clear now" })).toBeNull();
+  expect(document.activeElement).toBe(search);
+
+  await user.keyboard("{Control>}w{/Control}");
+  expect(document.activeElement).toBe(screen.getByRole("searchbox", { name: "Find a vault" }));
+});
+
+test("closing a tab goes to its neighbour and stops its calls", async () => {
+  const user = await open("payments-prod");
+  go.Items.mockReturnValue(new Promise(() => {}));
+  await user.click(screen.getByRole("button", { name: "web-prod" }));
+  expect(await screen.findByRole("tab", { name: "web-prod", selected: true })).toBeTruthy();
+  await user.keyboard("{Control>}w{/Control}");
+  expect(screen.getByRole("tab", { name: "payments-prod", selected: true })).toBeTruthy();
+  expect(cancelled.filter((c) => c === "Items")).toHaveLength(3);
+  await user.click(screen.getByTitle(/^Close payments-prod/));
+  expect(screen.queryByRole("tab")).toBeNull();
+  await user.click(screen.getByRole("button", { name: "sandbox" }));
+  const tab = await screen.findByRole("tab", { name: "sandbox" });
+  fireEvent(tab, new MouseEvent("auxclick", { button: 2, bubbles: true }));
+  expect(screen.getByRole("tab")).toBe(tab);
+  fireEvent(tab, new MouseEvent("auxclick", { button: 1, bubbles: true })); // the middle one
+  expect(screen.queryByRole("tab")).toBeNull();
+});
+
+test("a vault in another tenant names it and offers the way in", async () => {
+  go.Items.mockRejectedValue(trouble(Reason.WrongTenant, { tenant: fabrikam, signIn: "shared" }));
+  const user = await open("web-prod");
+  expect(await screen.findByText("This vault belongs to Fabrikam (fabrikam.com)")).toBeTruthy();
+  go.SignIn.mockResolvedValue(next(ada));
+  await user.click(screen.getByRole("button", { name: "Sign in there" }));
+  expect(go.SignIn).toHaveBeenCalledExactlyOnceWith("shared");
+});
+
+test("a vault whose subscription is unknown still shows up", async () => {
+  const unknown = "00000000-0000-0000-0000-000000000004";
+  go.Vaults.mockResolvedValue([vault("shared", unknown), { ...vault("web-prod", "Production"), subscriptionId: "5" }]);
+  start();
+  await screen.findByRole("button", { name: "shared" });
+  expect(screen.getAllByRole("group").map((g) => g.getAttribute("aria-label"))).toEqual(["Production", unknown]);
+});

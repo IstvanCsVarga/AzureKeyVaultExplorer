@@ -1,0 +1,116 @@
+# Threat model
+
+Strongroom reads secrets and holds tokens that can act as the signed-in user across Azure. This page lists what could go wrong, what stops it, and how we know. A control counts as done only when a test or a recorded run proves it.
+
+## What we protect
+
+1. Secret values and private keys.
+2. Access and refresh tokens. These are worth more than any single secret, because they reach everything the user's Azure account reaches.
+3. Whatever lands on the clipboard.
+4. Vault metadata: names, tags, resource IDs.
+
+## Who we defend against
+
+| | Attacker | Example |
+|---|---|---|
+| A | Someone who controls text the app displays | A secret, tag or tenant named `<img onerror=...>` |
+| B | A website open in the user's browser | A page that posts to a port on localhost |
+| C | Someone on the network | A hostile proxy or DNS |
+| D | Whoever sees leftovers | Clipboard history, synced clipboards, logs, exported files |
+| E | A hijacked dependency or build step | A malicious npm or GitHub Action release |
+| F | Someone who swaps the download | A modified app on a mirror |
+
+Out of scope: malware already running as the same user, administrators of the machine, someone at an unlocked computer, and flaws in Azure itself.
+
+## Controls
+
+Status is **done** (with proof), **partial**, or **planned**.
+
+### The window
+
+The window is a web view. Treat it as the least trusted part of the app: it renders text that other people wrote.
+
+| ID | Control | Against | Status |
+|---|---|---|---|
+| W1 | Text is always escaped. No raw HTML anywhere in the frontend | A | done: "text from a vault is never markup" and "messages are never markup either" in `frontend/src/secrets.test.tsx` |
+| W2 | A content security policy allows only the app's own files: no inline scripts, no outside connections, no text turned into markup or code, no other windows, downloads or messages that look like the system's | A | done: `TestPagesAreLockedDown`, `TestNothingLeavesTheWindow` |
+| W2a | What gets past such a policy is switched off as well: WebRTC, early connections and name lookups | A | done: `TestNothingLeavesTheWindow`. On macOS and Linux, a name server saw lookups without this and none with it. Windows has two locks, a header and arguments for the browser, and each was enough alone in Chrome 159 |
+| W3 | The window may call only the app's own service. Wails' clipboard, browser, dialog, event and window calls are refused in Go | A | done: `TestTheWindowCallsOnlyTheService`, `TestOtherWailsAddressesAreClosed`, `TestNothingLeavesTheWindow` |
+| W4 | The window sends names, never URLs or file paths. Go checks each name and builds the address itself, and asks the user where to save a file | A | done: `TestNamesAreChecked`, `TestExportPrivateCertificate` |
+| W4a | The window only reaches vaults that Azure lists among the user's, or that the user has agreed to open. Whoever runs a vault can see in its log which names were asked for, so a script could otherwise send a secret out as a name | A | done: `TestVaultsThatAzureDoesNotList`, `TestVaultsWithoutTheList`, `TestNothingLeavesTheWindow` |
+| W5 | The window cannot navigate away from the app, nor open another program | A | done: `TestNothingLeavesTheWindow`. On Windows the page itself refuses, because Wails does not let Go do it |
+| W6 | Releases have no developer tools. They would show everything in the page | A, D | done: `TestTheAppInItsWindow`, with the release's settings |
+| W7 | A secret value reaches the window only on Reveal. It is hidden again after a while and when the selection changes | A, D | done: hidden after 30 seconds, when another item, version or tab is chosen, and when the window is hidden, also if the value is still on its way: `frontend/src/secrets.test.tsx`, `TestTheAppInItsWindow` |
+| W8 | Autofill, spellcheck and autocorrect are off for every field | D | done: "no field keeps or checks what is typed" in `frontend/src/secrets.test.tsx` |
+| W9 | A secret that is typed gets the same care as one that is shown: dots instead of characters, readable for 30 seconds at a time, and never copied, cut or looked up. It is gone from the page when the dialog closes. While it is hidden, it is in a password field, so that programs that use the accessibility interface only get dots, and on macOS other apps cannot read the keyboard | D | done: `frontend/src/changes.test.tsx`, `TestChangesInTheWindow`. What such programs get was measured in Chromium, and the protection of the keyboard on macOS, both by hand |
+
+### Sign-in and tokens
+
+| ID | Control | Against | Status |
+|---|---|---|---|
+| S1 | Tokens never leave Go | A | done: the window has no call that returns one. `TestTheAppInItsWindow` uses the finished page and finds none in anything it receives |
+| S2 | Browser sign-in tokens are stored only in the operating system's protected store. If there is none, they stay in memory | D | done: `TestBrowserResume` on all three systems |
+| S3 | Signing out deletes the stored tokens. Only one copy of the app runs, so no other one can bring them back. What was under way then, such as a change of tenant or a copy, no longer counts | D | done: `TestSignOut`, `TestSignOutDuringARefresh`, `TestSignOutWaitsForWritesInProgress`, `TestTheLastWishCounts`, `TestStay`, `TestSigningOutEndsACopy`, and for what another version has stored on macOS `TestTokensOfAnotherVersion`. On macOS and Linux a second copy ends and the first one comes forward |
+| S4 | A browser opens only when the user asks to sign in | B | done: `TestExpiredSignIn`, `TestStart` |
+| S5 | Vault addresses must be HTTPS and belong to Key Vault, and the SDK's check that a vault's sign-in challenge matches its domain stays on. A vault's token never follows a link or redirect away from it | A, C | done: `TestForgedChallengeGetsNoToken`, `TestNamesAreChecked`, `TestListsStayWhereTheyAre`, `TestRedirectsAreNotFollowed` |
+| S5a | Nothing outside the app picks the login page: the `AZURE_AUTHORITY_HOST` variable is ignored | A | done: `TestBrowserSignIn` |
+| S5b | A proxy only learns which hosts are contacted. What anybody on the way can make up is not shown: neither what a proxy says, because that part is not encrypted, nor the names in a certificate. The script that some companies use to pick a proxy gets the host and nothing else, and macOS and Windows run it outside of the app. On Windows, nobody on the network can offer one, although Windows itself would ask for it. On macOS somebody can, but only if the user has switched on "Auto proxy discovery" | C | done: `TestProxiesOnlySeeTheHost`, `TestProxiesThatRefuse`, `TestProxiesInTrouble`, `TestCertificatesOfStrangers`, `TestProxyOfTheSystem`, `TestProxySettingsOfMacOS` |
+| S6 | `az` only gets plain letters, digits and `._:/-` as arguments. On Windows it is a batch file, so a shell reads them, and vaults and tenants choose some of them | A, C | done: `TestCLIOnlyGetsPlainArguments`, `TestVaultsCannotRunCommands`, `TestParseTenantID` |
+| S7 | Text that comes back through the browser is never shown, because any website can send some to the sign-in port | B | done: `TestBrowserSignInFails` |
+| S8 | The account on display is the one in use, also after `az login` as someone else | mistakes | done: `TestSessionNoticesAnotherUser`, `TestAnotherUserInTheAzureCLI` |
+
+### Changes to Azure
+
+| ID | Control | Against | Status |
+|---|---|---|---|
+| C1 | Nothing changes in Azure without a yes in a dialog of the system. Go shows it and says in it what will happen and where, so a script in the window can neither skip nor answer it. Return and Escape never mean yes, and a click only does once the question has been there for a second, so that nobody agrees by accident. Only one is open at a time, and a yes does not count once the window has given up or somebody has signed out | A | done: `TestChangesNeedAYes`, `TestAYesThatCameTooLate`, `TestOneQuestionAtATime`, `TestQuestionsNeedRealNames`, `TestQuestionsSayWhatChanges`, `TestQuestionsShowTheWholeContentType`, and with real dialogs `TestNothingLeavesTheWindow` and `TestADoubleClickIsNoAnswer` |
+| C2 | Letting an address through a firewall keeps every rule and setting that is there. The vault itself says which address it sees, not the window or a website, and there is no rule where it would not help | A, mistakes | done: `TestAllowAddressKeepsWhatIsThere`, `TestAllowAddressAsksTheVault`, `TestAllowAddressThatWouldNotHelp`, `TestChangesWithoutAnAnswer` |
+| C3 | "Give yourself access" assigns the two roles for reading, on that vault only, and only if the vault uses roles. Strongroom never switches anything on in a subscription | mistakes | done: `TestGrantReading`, `TestGrantReadingNeedsRoles`, `TestNothingIsSwitchedOnInTheSubscription` |
+| C4 | A new secret never replaces one with the same name, and one yes makes one version. Editing changes what the user has changed and nothing else, also if somebody else was faster | mistakes | done: `TestCreateSecretLeavesOthersAlone`, `TestCreateSecretNeedsToKnow`, `TestUpdateSecret`, `TestChangesOfOthersStay`, `TestSaveSecretKeepsWhatOthersChange`, `TestChangesWithoutAnAnswer` |
+| C5 | The window never says that something failed which Azure may have done. If there is no clear answer it says so, and reads the vault again | mistakes | done: `TestChangesWithoutAnAnswer`, `TestARequestThatWasSentIsNotTheProxysFault`, `TestGrantReadingInPart`, "a save without an answer has the vault read again" in `frontend/src/changes.test.tsx` |
+
+### Leftovers
+
+| ID | Control | Against | Status |
+|---|---|---|---|
+| L1 | Copied secrets are marked as sensitive so clipboard managers skip them, are not synced to other devices, and are cleared after a timeout, which goes on while the computer sleeps, and on quit. Where Strongroom could not clear a secret again, it does not copy it | D | done: `TestSecretsAreMarkedOnTheClipboard`, `TestClearLeavesLaterCopiesAlone`, `TestClipboardInUse`, `TestASecretStaysAwayAfterQuitting`, `TestTimeAsleepCounts`, `TestNothingLeavesTheWindow`. On Linux this takes a clipboard of our own, because GTK's can neither carry the mark nor be cleared in the background: `internal/clipboard/linux` |
+| L1a | Copying does not bring a secret into the window. A part of a shown secret is copied by Go as well, and only if the secret contains it. Of several copies, the last one wins | D, mistakes | done: `TestCopyNeverShowsTheValue`, `TestCopyAPart`, `TestTheLastCopyWins`, `frontend/src/secrets.test.tsx` |
+| L1b | The browser never hands out a shown secret by itself. Copying a selection that touches it goes through Go, wherever the selection starts and from the moment the value appears. Nothing can be dragged out of the window. On Linux a selection is not offered for pasting with the middle button, and on macOS neither Services nor Writing Tools nor Look Up get what is selected or typed | D | done: "copying a shown secret by hand goes through the app", "the browser cannot copy a value in the moment it appears either" and "nothing can be dragged out of the window or looked up ..." in `frontend/src/secrets.test.tsx`, `TestTheAppInItsWindow` on macOS, X11 and GNOME |
+| L1c | The window says what is on the clipboard: the secret's name and vault, if it is only a part or an older version, an earlier secret that is still there after a copy that failed, and one that could not be cleared in time. It stops saying so once something else has been copied | mistakes | done: `frontend/src/secrets.test.tsx`, `TestHolds` |
+| L2 | Wails logs every call with its arguments and result at debug level. Strongroom never enables that level | D | done: `TestNothingLeavesTheWindow` looks for a revealed secret in the log |
+| L3 | Files go to a place that the user picks in a dialog of the system, readable only by them. Nothing is written into a file that is there already, because others may have it open. A private key is only saved with a random password. The window never gets that: it goes to the clipboard like a secret, and is forgotten when the user signs out | D | done: `TestExportPrivateCertificate`, `TestExportsReplaceFiles`, `TestExportsThatDoNotHappen`, `TestPrivateCertificateOpensElsewhere`, `TestChangesInTheWindow`. Windows and shared folders: see the known limits |
+| L3a | The web view writes no secret to the disk, neither one that was shown nor one that was typed | D | done: `TestTheAppInItsWindow` and `TestChangesInTheWindow` search its files |
+| L3b | The app's memory does not end up on the disk when it crashes, whether the system writes it there or a program such as Ubuntu's Apport | D | Linux done: `TestCrashesLeaveNoMemoryBehind`. macOS writes none unless somebody has switched that on. For Windows see the known limits |
+| L3c | Removing the app on Windows removes its tokens, settings and the files of the web view | D | done: `TestInstaller` on Windows. Packages for macOS and Linux cannot do that, so the README says what to delete |
+| L4 | The settings file holds no secrets and is readable only by the user | D | done: `TestUpdatePersists`, `TestSavingLeavesOneFile` |
+| L5 | Error messages and logs carry no tokens or secret values | D | done: secrets print as "(secret)" and cannot become JSON by accident (`TestValuesDoNotPrint`, `TestErrorsDoNotQuoteTheSecret`, `TestWriteErrorsDoNotQuoteTheSecret`); neither `az` output nor answers of the login server are quoted (`TestCLIOutputIsNeverRepeated`, `TestBrowserSignInFails`); the window only gets sorted errors (`TestEveryErrorIsMadeForTheWindow`). The log has the messages of calls that failed, with the vault's name and the user's ID in Azure. `TestChangesInTheWindow` finds neither a secret that was typed nor a file's password in it |
+| L6 | No telemetry. The app talks to `login.microsoftonline.com`, `management.azure.com` and `*.vault.azure.net`, and nothing else | C | partial: `internal/egress` refuses every other address and follows no redirects (`TestAllowed`, `TestRedirectsAreNotFollowed`), and `backend.go` gives that client to everything. To be watched with a real account in step 8 |
+
+### Development and release
+
+| ID | Control | Against | Status |
+|---|---|---|---|
+| R0 | The macOS app uses the hardened runtime, so other programs of the user cannot load their code into it. The packages for Linux use the system's WebKit, which gets its security fixes from there, and its sandbox | malware, A | done: tried by hand, with and without |
+| R1 | Wails can serve the app over HTTP for testing. That build compiles only with demo data, so it can never expose a real vault | B | done: `TestServerModeNeedsTheDemo` |
+| R2 | Go and npm dependencies are locked with checksums. npm versions must be a week old, come from npm's registry under their own name, and may not run install scripts | E | done: `go.sum`, `frontend/.npmrc`, and `.github/npm-lock.mjs`, which CI runs and which noticed every lock file that was doctored as a test |
+| R3 | GitHub Actions are pinned to commits and get read-only tokens unless a job needs more. No build trusts a cache. The container in which a package is tried is pinned too, and cannot change the package | E | done: zizmor, which looks for holes in workflows, finds none |
+| R3a | Builds require a Go version without known vulnerabilities | E | done: `go.mod`, checked with govulncheck |
+| R4 | Every pull request runs vulnerability scans for Go and npm, and CodeQL. So does every Monday, because new findings come without a commit | E | done for pull requests: `build.yml` and `codeql.yml`. Mondays start once they are on `master` |
+| R5 | Releases ship with checksums and signed build provenance. A release starts as a draft, which somebody has to try and publish | F | partial: `release.yml` is written and has not run yet |
+| R6 | The installer for Windows needs no administrator. If WebView2 is missing, it runs Microsoft's installer for it, whose signature CI checks | E, F | done: `TestInstaller` on Windows, and a step of `build.yml` for the signature |
+
+## Known limits
+
+- **Sign-in can be disrupted, not hijacked.** While the browser is open, the sign-in library listens on a random local port. A website that finds the port can make the sign-in fail, but it cannot finish one: that needs a random value only the real login page receives.
+- **Crashes.** If the app crashes or is forced to quit, a copied secret stays on the clipboard until something else is copied. On Linux computers whose administrator has set the hard limit for crash files to 0, a program such as Ubuntu's Apport can still take the app's memory: only an administrator can raise that limit to 1, which would stop it. If the web view of Windows crashes, it keeps a part of its memory in a file, and [sends it to Microsoft](https://learn.microsoft.com/microsoft-edge/webview2/concepts/data-privacy) if the user has allowed Windows to do so. Wails has no setting for that.
+- **Full disk.** The measures of W2a need a small file. If it cannot be written, the app starts without it and says so in its log. Then a script in the window could still make the computer look up a name, if it got past W2.
+- **Names in a vault's log.** Somebody who can read the log of one of the user's own vaults sees which names were asked for. A script in the window could tell them a secret that way.
+- **Firewalls and tags changed at the same moment.** Azure takes the rules of a firewall and the tags of a secret only as a whole, and has no way to notice that they have changed in between. If somebody else changes them in the fraction of a second between reading and writing, their change is lost.
+- **Exported files on Windows and in shared folders.** On Windows the folder decides who can read a file. In the user's own folders that is them and the administrators. A folder on macOS can pass its own access list on to new files. A private key has its password in both cases.
+- **Dialogs for saving.** Return means "Save" in these, as in every app. A script in the window could so have a file saved by somebody who was about to press Return, but the file stays on the computer, and one with a private key needs its password.
+- **"Show the value" while typing.** Then the secret is in an ordinary field, for 30 seconds at most. Programs that use the accessibility interface can read it there, and macOS does not protect the keyboard.
+- **Networks that look into encrypted traffic.** If a company has put its own certificate authority on the computer, its proxy can read all that Strongroom sends and receives, tokens and secrets included, as with browsers and `az`. Strongroom trusts the same authorities as the system, because it could not work there otherwise.
+- **Memory.** Neither Go nor the web view can reliably wipe a string. A value that was shown or copied can stay in the app's memory until it exits.
+- **Token reach.** Browser sign-in uses the Azure CLI's public client ID, so its tokens can do whatever `az` could do for that user. Key Vault has no narrower option that works without an app registration.
+- **Unsigned macOS builds.** Until the app is notarized, macOS cannot vouch for who built it. Checksums and provenance (R5) are the substitute. Each version is another app to macOS, so it would ask for a password before a new one may read the sign-in of the old one. Strongroom deletes that sign-in instead, and the user signs in again after an update.
+- **Linux sign-in.** The SDK keeps its encryption key in the kernel keyring, so users sign in again after a reboot.

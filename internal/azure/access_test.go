@@ -1,0 +1,296 @@
+package azure
+
+import (
+	"bytes"
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"reflect"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+	"uuid"
+
+	"github.com/IstvanCsVarga/strongroom/internal/auth"
+	"github.com/IstvanCsVarga/strongroom/internal/fakeazure"
+)
+
+var user = auth.Account{Name: fakeazure.User, ObjectID: fakeazure.ObjectID}
+
+// listed connects to an Azure with this one vault and returns what the list of
+// vaults says about it.
+func listed(t *testing.T, v *fakeazure.Vault) (*Client, *fakeazure.Azure, Vault) {
+	t.Helper()
+	az := fakeazure.New(v)
+	client, _ := connect(az)
+	vaults, err := client.Vaults(t.Context())
+	if err != nil || len(vaults) != 1 {
+		t.Fatalf("got %v, %v", vaults, err)
+	}
+	return client, az, vaults[0]
+}
+
+func TestGrantReading(t *testing.T) {
+	for name, has := range map[string][]string{
+		"neither role":  nil,
+		"one of them":   {fakeazure.Reader},
+		"the other one": {fakeazure.SecretsUser},
+		"both of them":  {fakeazure.Reader, fakeazure.SecretsUser},
+	} {
+		t.Run(name, func(t *testing.T) {
+			v := vault("myvault")
+			v.RBAC, v.Refuse, v.Roles = new(true), fakeazure.NoRole, has
+			v.ResourceGroup = "RG (shared) ä.1"
+			v.Secrets = []*fakeazure.Object{secret("a")}
+			client, az, known := listed(t, v)
+			if err := client.GrantReading(t.Context(), known, user); err != nil {
+				t.Fatal(err)
+			}
+			if got := all(t, client, "myvault", Secret); len(got) != 1 {
+				t.Errorf("got %v", got)
+			}
+			// Reading is all that Strongroom ever gives.
+			if slices.Sort(v.Roles); !slices.Equal(v.Roles, []string{"21090545-7ca7-4776-b22c-e363652d74d2", "4633458b-17de-408a-b874-0445c86b69e6"}) {
+				t.Errorf("the user has the roles %v", v.Roles)
+			}
+			names := map[string]bool{}
+			for _, r := range changes(az) {
+				id := r[strings.LastIndex(r, "/")+1:]
+				if _, err := uuid.Parse(id); err != nil || !strings.HasPrefix(r, "PUT management "+v.ID()[:len("/subscriptions/")]) {
+					t.Errorf("sent %s", r)
+				}
+				names[id] = true
+			}
+			if len(names) != 2 {
+				t.Errorf("sent %v", changes(az))
+			}
+		})
+	}
+}
+
+// Azure can let people give away some roles and not others. If it only has no
+// time for the second one, trying again gets that.
+func TestGrantReadingInPart(t *testing.T) {
+	const inPart = "the role Key Vault Secrets User now, but not Key Vault Reader: not that one"
+	for _, tt := range []struct {
+		status int
+		code   string
+		want   Reason
+		says   bool
+	}{{http.StatusForbidden, "AuthorizationFailed", Unsure, true}, {http.StatusTooManyRequests, "TooManyRequests", Throttled, false}} {
+		v := vault("myvault")
+		v.RBAC = new(true)
+		client, az, known := listed(t, v)
+		client.options.Retry.RetryDelay = time.Millisecond
+		az.Intercept = func(w http.ResponseWriter, r *http.Request) bool {
+			if r.Method != http.MethodPut || len(v.Roles) == 0 {
+				return false
+			}
+			w.WriteHeader(tt.status)
+			_, _ = w.Write([]byte(`{"error":{"code":"` + tt.code + `","message":"not that one"}}`))
+			return true
+		}
+		p := Explain(client.GrantReading(t.Context(), known, user))
+		if !slices.Equal(v.Roles, []string{fakeazure.SecretsUser}) {
+			t.Fatalf("%s: the user has the roles %v", tt.code, v.Roles)
+		}
+		if p == nil || p.Reason != tt.want || strings.Contains(p.Message, inPart) != tt.says {
+			t.Errorf("%s: got %+v", tt.code, p)
+		}
+	}
+}
+
+func TestGrantReadingToAnApp(t *testing.T) {
+	v := vault("myvault")
+	v.RBAC = new(true)
+	client, az, known := listed(t, v)
+	types := map[string]int{}
+	az.Intercept = func(w http.ResponseWriter, r *http.Request) bool {
+		if r.Method != http.MethodPut {
+			return false
+		}
+		var body struct {
+			Properties struct{ PrincipalID, PrincipalType string }
+		}
+		_ = json.NewDecoder(r.Body).Decode(&body)
+		types[body.Properties.PrincipalType+" "+body.Properties.PrincipalID]++
+		w.WriteHeader(http.StatusCreated)
+		return true
+	}
+	if err := client.GrantReading(t.Context(), known, auth.Account{ObjectID: "app", IsApp: true}); err != nil {
+		t.Fatal(err)
+	}
+	if want := map[string]int{"ServicePrincipal app": 2}; !reflect.DeepEqual(types, want) {
+		t.Errorf("got %v", types)
+	}
+}
+
+// Roles mean nothing to a vault with access policies, so giving one would leave
+// the user with a useless role and no access. The list of vaults may be old, so
+// only Azure can tell.
+func TestGrantReadingNeedsRoles(t *testing.T) {
+	v := vault("myvault")
+	client, az, known := listed(t, v)
+	for _, rbac := range []*bool{nil, new(false)} { // nil is what old vaults say
+		v.RBAC = rbac
+		if p := Explain(client.GrantReading(t.Context(), known, user)); p == nil || p.Reason != NoPolicy {
+			t.Errorf("got %+v", p)
+		}
+	}
+	v.RBAC = new(true)
+	if err := client.GrantReading(t.Context(), known, auth.Account{Name: "nobody"}); err == nil {
+		t.Error("gave a role to nobody")
+	}
+	if c := changes(az); len(c) != 0 {
+		t.Errorf("sent %v", c)
+	}
+	if err := client.GrantReading(t.Context(), known, user); err != nil || len(v.Roles) != 2 {
+		t.Errorf("got %v, now %v", err, v.Roles)
+	}
+}
+
+func network(rules ...any) map[string]any {
+	return map[string]any{
+		"bypass": "AzureServices", "defaultAction": "Deny", "ipRules": rules,
+		"virtualNetworkRules": []any{map[string]any{"id": "/subscriptions/x/subnets/y", "ignoreMissingVnetServiceEndpoint": true}},
+		"somethingNew":        map[string]any{"that": "Strongroom does not know", "number": 12345678901234567},
+	}
+}
+
+func rule(value string) map[string]any { return map[string]any{"value": value} }
+
+// Azure replaces the firewall as a whole, so a rule that is missing from the
+// request would be gone, and with it the people who need it.
+func TestAllowAddressKeepsWhatIsThere(t *testing.T) {
+	noRules := network()
+	delete(noRules, "ipRules")
+	nullRules := network()
+	nullRules["ipRules"] = nil
+	extra := map[string]any{"value": "198.51.100.0/24", "comment": "the office"}
+	for name, tt := range map[string]struct {
+		before map[string]any
+		after  []any
+	}{
+		"rules":         {network(extra, rule("192.0.2.1/32")), []any{extra, rule("192.0.2.1/32"), rule("203.0.113.7/32")}},
+		"an empty list": {network(), []any{rule("203.0.113.7/32")}},
+		"no list":       {noRules, []any{rule("203.0.113.7/32")}},
+		"null":          {nullRules, []any{rule("203.0.113.7/32")}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			v := vault("myvault")
+			v.Refuse, v.Network = fakeazure.Firewall, tt.before
+			v.Secrets = []*fakeazure.Object{secret("a")}
+			client, az, known := listed(t, v)
+			if err := client.AllowAddress(t.Context(), known, fakeazure.Address); err != nil {
+				t.Fatal(err)
+			}
+			want := network(tt.after...)
+			if a, b := must(json.Marshal(v.Network)), must(json.Marshal(want)); !bytes.Equal(a, b) {
+				t.Errorf("the firewall is now\n%s, want\n%s", a, b)
+			}
+			if c := changes(az); len(c) != 1 {
+				t.Errorf("sent %v", c)
+			}
+			if got := all(t, client, "myvault", Secret); len(got) != 1 {
+				t.Errorf("got %v", got)
+			}
+		})
+	}
+}
+
+// Azure takes a few minutes, and an impatient user should not fill the list.
+func TestAllowAddressOnlyOnce(t *testing.T) {
+	for _, existing := range []string{"203.0.113.7/32", "203.0.113.7", "203.0.113.0/24"} {
+		v := vault("myvault")
+		v.PublicAccess = "Enabled"
+		v.Network = network(rule("192.0.2.1"), rule(existing))
+		client, az, known := listed(t, v)
+		if err := client.AllowAddress(t.Context(), known, fakeazure.Address); err != nil {
+			t.Errorf("%s: %v", existing, err)
+		}
+		if c := changes(az); len(c) != 0 {
+			t.Errorf("%s: sent %v", existing, c)
+		}
+	}
+}
+
+// In these cases a rule would change nothing, or not what the user thinks.
+func TestAllowAddressThatWouldNotHelp(t *testing.T) {
+	open, off := network(), vault("myvault")
+	open["defaultAction"] = "Allow"
+	closed, perimeter, allowed := vault("myvault"), vault("myvault"), vault("myvault")
+	closed.PublicAccess, closed.Network = "Disabled", network()
+	perimeter.PublicAccess, perimeter.Network = "SecuredByPerimeter", network()
+	allowed.Network = open
+	for name, v := range map[string]*fakeazure.Vault{"no firewall": off, "lets everyone in": allowed, "private": closed, "in a perimeter": perimeter} {
+		client, az, known := listed(t, v)
+		if err := client.AllowAddress(t.Context(), known, fakeazure.Address); err == nil {
+			t.Errorf("%s: no error", name)
+		}
+		if c := changes(az); len(c) != 0 {
+			t.Errorf("%s: sent %v", name, c)
+		}
+	}
+	v := vault("myvault")
+	v.Network = network()
+	client, az, known := listed(t, v)
+	before := len(az.Requests())
+	for _, address := range []string{"", "x", "203.0.113.7/32", "203.0.113.0/8", "2001:db8::1", "::ffff:203.0.113.7", "fde4:8dba::1", "10.0.0.4", "192.168.1.5", "172.16.0.1", "127.0.0.1", "169.254.1.1", "0.0.0.0", "224.0.0.1", "255.255.255.255"} {
+		if err := client.AllowAddress(t.Context(), known, address); err == nil {
+			t.Errorf("accepted %q", address)
+		}
+	}
+	if got := az.Requests()[before:]; len(got) != 0 {
+		t.Errorf("sent %v", got)
+	}
+}
+
+func TestChangesOfAccessAreRefused(t *testing.T) {
+	v := vault("myvault")
+	v.RBAC, v.Network, v.Fixed = new(true), network(), true
+	client, _, known := listed(t, v)
+	for name, err := range map[string]error{
+		"role": client.GrantReading(t.Context(), known, user), "firewall": client.AllowAddress(t.Context(), known, fakeazure.Address),
+	} {
+		if p := Explain(err); p == nil || p.Reason != NotAllowed || !strings.Contains(p.Message, "does not have authorization") {
+			t.Errorf("%s: got %+v", name, p)
+		}
+	}
+	if len(v.Roles) != 0 || !reflect.DeepEqual(v.Network, network()) {
+		t.Errorf("now %v, %v", v.Roles, v.Network)
+	}
+}
+
+// Left alone, the SDK reacts to some refusals by switching a service on in the
+// user's subscription.
+func TestNothingIsSwitchedOnInTheSubscription(t *testing.T) {
+	v := vault("myvault")
+	v.RBAC, v.Network = new(true), network()
+	client, az, known := listed(t, v)
+	before := len(az.Requests())
+	az.Intercept = func(w http.ResponseWriter, r *http.Request) bool {
+		if r.Method == http.MethodGet && strings.HasSuffix(r.URL.Path, "/vaults/myvault") {
+			return false
+		}
+		w.WriteHeader(http.StatusConflict)
+		_, _ = fmt.Fprint(w, `{"error":{"code":"MissingSubscriptionRegistration","message":"The subscription is not registered to use namespace 'Microsoft.KeyVault'."}}`)
+		return true
+	}
+	if err := client.GrantReading(t.Context(), known, user); err == nil {
+		t.Error("no error")
+	}
+	if err := client.AllowAddress(t.Context(), known, fakeazure.Address); err == nil {
+		t.Error("no error")
+	}
+	_, _ = client.Vaults(t.Context())
+	_, _ = client.Tenants(t.Context())
+	for _, r := range az.Requests()[before:] {
+		if strings.Contains(r, "/register") || strings.HasSuffix(r, "/providers/Microsoft.KeyVault") {
+			t.Errorf("sent %s", r)
+		}
+	}
+	if got := az.Requests()[before:]; len(got) != 6 {
+		t.Errorf("sent %v", got)
+	}
+}

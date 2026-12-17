@@ -1,0 +1,99 @@
+import { useCallback, useEffect, useRef, useState } from "react";
+import { Kind, problem, service, until, type Item, type Problem } from "./api";
+
+export const kinds = [Kind.Secret, Kind.Key, Kind.Certificate];
+export const plural = { [Kind.$zero]: "All", [Kind.Secret]: "Secrets", [Kind.Key]: "Keys", [Kind.Certificate]: "Certificates" };
+
+/** An item's name is only unique within its kind. Go's searches return this, too. */
+export const id = (i: Item) => `${i.kind}/${i.name}`;
+
+export type List = { items: Item[]; problem?: Problem; busy: boolean };
+
+/**
+ * useList reads all pages of a vault's secrets, keys or certificates, and again
+ * when again changes. Until there is a complete list, every page shows up as
+ * soon as it arrives. After that, the old list stays until the new one is
+ * complete. Nothing goes away before.
+ */
+function useList(vault: string, kind: Kind, again: string) {
+  const [list, setList] = useState<List>({ items: [], busy: true });
+  const whole = useRef(false); // whether list is a complete one
+  useEffect(() => {
+    const stop = new AbortController();
+    const show = (l: List) => {
+      if (stop.signal.aborted) return;
+      if (!l.busy) whole.current = !l.problem;
+      const arrived = new Set(l.items.map((i) => i.name));
+      setList((old) => {
+        if (!l.busy) return l;
+        return { items: whole.current ? old.items : [...l.items, ...old.items.filter((i) => !arrived.has(i.name))], busy: true };
+      });
+    };
+    const read = async () => {
+      let items: Item[] = [];
+      show({ items, busy: true });
+      try {
+        let next = "";
+        do {
+          const page = await until(stop.signal, service.Items(vault, kind, next));
+          items = items.concat(page.items ?? []);
+          next = page.next;
+          show({ items, busy: next !== "" });
+        } while (next);
+      } catch (e) {
+        show({ items, problem: problem(e), busy: false });
+      }
+    };
+    void read();
+    return () => stop.abort();
+  }, [vault, kind, again]);
+  return [list, setList] as const;
+}
+
+/**
+ * useItems reads everything in a vault. Each kind can fail on its own. Whatever
+ * else is about the vault is out of date when again changes.
+ */
+export function useItems(vault: string, connection: number) {
+  const [tries, setTries] = useState(0);
+  const again = `${connection} ${tries}`;
+  const [secrets, setSecrets] = useList(vault, Kind.Secret, again);
+  const lists: Record<string, List> = {
+    [Kind.Secret]: secrets,
+    [Kind.Key]: useList(vault, Kind.Key, again)[0],
+    [Kind.Certificate]: useList(vault, Kind.Certificate, again)[0],
+  };
+  const refresh = useCallback(() => setTries((n) => n + 1), []);
+  return {
+    lists,
+    again,
+    refresh,
+    /** changed shows a secret as Azure has just saved it, if that is known, and reads everything again. */
+    changed: (secret?: Item) => {
+      if (secret) setSecrets((old) => ({ ...old, items: [...old.items.filter((i) => i.name !== secret.name), secret] }));
+      refresh();
+    },
+  };
+}
+
+/** together leaves out the secret and the key that Azure keeps for each certificate. */
+export function together(lists: Record<string, List>): Item[] {
+  const certificates = lists[Kind.Certificate];
+  const names = new Set(certificates.items.map((i) => i.name));
+  return kinds.flatMap((k) => lists[k].items).filter((i) => !i.managed || !(certificates.busy || names.has(i.name)));
+}
+
+const byName = new Intl.Collator("en", { numeric: true, sensitivity: "base" }).compare;
+const time = (t: string | null) => (t ? Date.parse(t) : Infinity);
+
+export type Column = "name" | "expires" | "updated";
+export type Order = { by: Column; down: boolean };
+
+export function sorted(items: Item[], { by, down }: Order): Item[] {
+  const compare = {
+    name: (a: Item, b: Item) => byName(a.name, b.name),
+    expires: (a: Item, b: Item) => time(a.expires) - time(b.expires) || byName(a.name, b.name),
+    updated: (a: Item, b: Item) => time(a.updated) - time(b.updated) || byName(a.name, b.name),
+  }[by];
+  return [...items].sort((a, b) => (down ? compare(b, a) : compare(a, b)));
+}

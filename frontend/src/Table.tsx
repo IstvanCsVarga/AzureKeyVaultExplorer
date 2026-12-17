@@ -1,0 +1,201 @@
+import { useContext, useId, useImperativeHandle, useLayoutEffect, useRef, useState, type KeyboardEvent, type ReactNode, type Ref } from "react";
+import { Kind, type Item } from "./api";
+import { AppContext } from "./context";
+import { away, moment, validity } from "./format";
+import * as Icon from "./icons";
+import { id, type Column, type Order } from "./items";
+
+const height = 32; // of a row, as in the style sheet
+const spare = 8; // rows above and below what can be seen
+
+export type TableHandle = {
+  focus: () => void;
+  /** enter also selects something, if nothing is. */
+  enter: () => void;
+};
+
+type Props = {
+  vault: string;
+  items: Item[];
+  busy: boolean; // more of them may come
+  asked: string; // what the user wants to see: a search, a kind, an order
+  order: Order;
+  sort: (o: Order) => void;
+  selected: string;
+  select: (item: string) => void;
+  handle: Ref<TableHandle>;
+  children: ReactNode; // what to show without any items
+};
+
+const find = (items: Item[], it: string) => (it ? items.findIndex((i) => id(i) === it) : -1);
+
+/** Table draws only the rows that can be seen, so that size does not matter. */
+export function Table({ vault, items, busy, asked, order, sort, selected, select, handle, children }: Props) {
+  const app = useContext(AppContext);
+  const box = useRef<HTMLDivElement>(null);
+  const [view, setView] = useState({ top: 0, height: 800 });
+  const rowId = useId();
+  const at = find(items, selected);
+  const place = useRef(-1); // the row to go on from, also after the details are closed
+  if (at >= 0) place.current = at;
+  const pointed = useRef(""); // the item under the pointer
+
+  // An effect that comes later would still be measuring when the table is gone.
+  useLayoutEffect(() => {
+    const measure = () => setView({ top: box.current!.scrollTop, height: box.current!.clientHeight });
+    const observer = new ResizeObserver(measure);
+    observer.observe(box.current!);
+    return () => observer.disconnect();
+  }, []);
+
+  const scroll = (top: number) => {
+    box.current!.scrollTop = top;
+    setView({ top: box.current!.scrollTop, height: view.height });
+  };
+  const reveal = (row: number) => {
+    const from = box.current!.scrollTop;
+    // The head covers the first line of what can be seen.
+    const to = Math.min(row * height, Math.max(from, (row + 2) * height - view.height));
+    if (to !== from) scroll(to);
+  };
+  const go = (to: number) => {
+    if (!items.length) return;
+    const row = Math.max(0, Math.min(items.length - 1, to));
+    select(id(items[row]));
+    reveal(row);
+  };
+  useImperativeHandle(handle, () => ({
+    focus: () => box.current!.focus(),
+    enter: () => {
+      box.current!.focus();
+      if (at < 0) go(0);
+    },
+  }));
+
+  // The list changes when the user wants to see something else, and when more
+  // of it arrives. That must not push away what they are looking at: somebody
+  // about to click would click, and copy, something else.
+  const before = useRef({ items, asked, selected });
+  useLayoutEffect(() => {
+    const old = before.current;
+    const coming = selected && at < 0;
+    before.current = { items, asked, selected: coming ? old.selected : selected };
+    if (at >= 0 && old.selected !== selected) return reveal(at); // also if it was not selected here
+    if (old.asked !== asked) {
+      pointed.current = "";
+      if (at >= 0) return reveal(at);
+      place.current = -1;
+      return scroll(0);
+    }
+    if (old.items === items) return;
+    const top = box.current!.scrollTop;
+    const first = Math.floor(top / height);
+    for (const it of [pointed.current, selected, first > 0 && old.items[first] ? id(old.items[first]) : ""]) {
+      const from = find(old.items, it);
+      const to = find(items, it);
+      if (to >= 0 && from >= first && (from + 2) * height <= top + view.height) return scroll(top + (to - from) * height);
+    }
+  }, [items, asked, selected]);
+
+  const keys = (e: KeyboardEvent) => {
+    const page = Math.max(1, Math.floor(view.height / height) - 2);
+    const from = place.current;
+    const to = { ArrowDown: from + 1, ArrowUp: from - 1, PageDown: from + page, PageUp: from - page, Home: 0, End: items.length - 1 }[e.key];
+    if (to === undefined || e.metaKey || e.ctrlKey || e.altKey) return;
+    e.preventDefault();
+    go(to);
+  };
+
+  const first = Math.max(0, Math.floor(view.top / height) - spare);
+  const last = Math.min(items.length, Math.ceil((view.top + view.height) / height) + spare);
+
+  const head = (by: Column, label: string, firstDown = false) => {
+    const sortedBy = order.by === by;
+    return (
+      <div role="columnheader" className={by} aria-label={label} aria-sort={sortedBy ? (order.down ? "descending" : "ascending") : "none"}>
+        <button onClick={() => sort({ by, down: sortedBy ? !order.down : firstDown })}>
+          {label}
+          {sortedBy && <Icon.Chevron />}
+        </button>
+      </div>
+    );
+  };
+
+  return (
+    <div
+      ref={box}
+      className="table"
+      role="grid"
+      aria-label={`Contents of ${vault}`}
+      aria-rowcount={busy ? -1 : items.length + 1} // -1 means that nobody knows yet
+      aria-activedescendant={at >= first && at < last ? `${rowId}${at}` : undefined}
+      tabIndex={0}
+      onScroll={(e) => setView({ top: e.currentTarget.scrollTop, height: e.currentTarget.clientHeight || view.height })}
+      onKeyDown={keys}
+    >
+      <div role="row" className="row head" aria-rowindex={1}>
+        {head("name", "Name")}
+        {head("expires", "Expires")}
+        {head("updated", "Updated", true)}
+        <div role="columnheader" className="actions">
+          <span className="unseen">Actions</span>
+        </div>
+      </div>
+      {!items.length && (
+        <div role="row" className="nothing">
+          <div role="gridcell" aria-colspan={4}>
+            {children}
+          </div>
+        </div>
+      )}
+      <div className="rows" role="rowgroup" style={{ height: items.length * height }}>
+        {items.slice(first, last).map((item, i) => {
+          const row = first + i;
+          const until = validity(item);
+          return (
+            <div
+              key={id(item)}
+              id={`${rowId}${row}`}
+              role="row"
+              className="row"
+              aria-rowindex={row + 2}
+              aria-selected={row === at}
+              style={{ transform: `translateY(${row * height}px)` }}
+              onClick={() => go(row)}
+              onMouseEnter={() => (pointed.current = id(item))}
+              onMouseLeave={() => (pointed.current = "")}
+            >
+              <div role="gridcell" className="name" title={item.name}>
+                <Icon.KindIcon kind={item.kind} />
+                <span>{item.name}</span>{" "}
+                {!item.enabled && <span className="badge">Disabled</span>}
+              </div>
+              <div role="gridcell" className="expires" data-level={until?.level} title={until ? `${moment(item.notBefore) && `From ${moment(item.notBefore)} `}${moment(item.expires) && `until ${moment(item.expires)}`}` : undefined}>
+                {until?.text}
+              </div>
+              <div role="gridcell" className="updated" title={moment(item.updated)}>
+                {away(item.updated)}
+              </div>
+              <div role="gridcell" className="actions">
+                {item.kind === Kind.Secret && (
+                  <button
+                    className="quiet"
+                    tabIndex={-1}
+                    aria-label={`Copy ${item.name}`}
+                    title="Copy value"
+                    onClick={(e) => {
+                      e.stopPropagation(); // copying does not select
+                      app.copy({ vault, name: item.name });
+                    }}
+                  >
+                    <Icon.Copy />
+                  </button>
+                )}
+              </div>
+            </div>
+          );
+        })}
+      </div>
+    </div>
+  );
+}
