@@ -60,3 +60,11 @@ func (p *proxies) pick(r *http.Request) (*url.URL, error) {
 	p.known[r.URL.Host] = choice{proxy, now.Add(remember)}
 	return proxy, nil
 }
+
+// forget is for when the network may be another one. A script that could not be
+// had is still not asked for again for a while.
+func (p *proxies) forget() {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	clear(p.known)
+}

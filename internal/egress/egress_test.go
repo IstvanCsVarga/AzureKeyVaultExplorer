@@ -139,28 +139,17 @@ func TestCertificatesOfStrangers(t *testing.T) {
 		{"a.vault.azure.net", now.Add(-time.Hour), true, "its certificate has expired, or the clock of this computer is wrong"},
 		{"a.vault.azure.net", now.Add(time.Hour), false, "this computer does not trust its certificate"},
 	} {
-		key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
-		if err != nil {
-			t.Fatal(err)
-		}
-		own := &x509.Certificate{SerialNumber: big.NewInt(1), Subject: pkix.Name{CommonName: "Call this number"}, DNSNames: []string{tt.name}, NotBefore: now.Add(-2 * time.Hour), NotAfter: tt.until}
-		der, err := x509.CreateCertificate(rand.Reader, own, own, key.Public(), key)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if own, err = x509.ParseCertificate(der); err != nil {
-			t.Fatal(err)
-		}
+		cert, own := selfSigned(t, "Call this number", tt.name, tt.until)
 		server := httptest.NewUnstartedServer(http.NotFoundHandler())
 		server.Config.ErrorLog = log.New(io.Discard, "", 0)
-		server.TLS = &tls.Config{Certificates: []tls.Certificate{{Certificate: [][]byte{der}, PrivateKey: key}}}
+		server.TLS = &tls.Config{Certificates: []tls.Certificate{cert}}
 		server.StartTLS()
 		defer server.Close()
 		trusted := x509.NewCertPool()
 		if tt.known {
 			trusted.AddCert(own)
 		}
-		_, err = New(&http.Transport{
+		_, err := New(&http.Transport{
 			TLSClientConfig: &tls.Config{RootCAs: trusted},
 			DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
 				return new(net.Dialer).DialContext(ctx, "tcp", server.Listener.Addr().String())
@@ -171,6 +160,22 @@ func TestCertificatesOfStrangers(t *testing.T) {
 			t.Errorf("got %v, want %s", err, tt.want)
 		}
 	}
+}
+
+func selfSigned(t *testing.T, name, address string, until time.Time) (tls.Certificate, *x509.Certificate) {
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	own := &x509.Certificate{SerialNumber: big.NewInt(1), Subject: pkix.Name{CommonName: name}, DNSNames: []string{address}, NotBefore: time.Now().Add(-2 * time.Hour), NotAfter: until}
+	der, err := x509.CreateCertificate(rand.Reader, own, own, key.Public(), key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if own, err = x509.ParseCertificate(der); err != nil {
+		t.Fatal(err)
+	}
+	return tls.Certificate{Certificate: [][]byte{der}, PrivateKey: key}, own
 }
 
 func TestRefusalsAreNotRetried(t *testing.T) {

@@ -14,6 +14,7 @@ import (
 	"net/url"
 	"regexp"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 	"unicode"
@@ -22,11 +23,14 @@ import (
 // New returns a client that sends allowed requests through base.
 func New(base http.RoundTripper) *http.Client {
 	return &http.Client{
-		Transport: guard{base},
+		Transport: &guard{base: base},
 		// Azure does not redirect, so a redirect is somebody else's doing.
 		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
 	}
 }
+
+// idle is how long a connection waits for its next request.
+const idle = 30 * time.Second
 
 // Transport reaches Azure, through a proxy where the user has to use one. The
 // proxy only learns which hosts are contacted, because the encrypted connection
@@ -50,8 +54,11 @@ func Transport() *http.Transport {
 		TLSClientConfig:       &tls.Config{MinVersion: tls.VersionTLS12},
 		TLSHandshakeTimeout:   10 * time.Second,
 		ResponseHeaderTimeout: time.Minute,
-		IdleConnTimeout:       90 * time.Second,
+		IdleConnTimeout:       idle,
 		ForceAttemptHTTP2:     true,
+		// Nobody says so when a connection goes dead, and with HTTP/2 every new
+		// request would go there as well.
+		HTTP2: &http.HTTP2Config{SendPingTimeout: 10 * time.Second, PingTimeout: 5 * time.Second},
 	}
 }
 
@@ -65,15 +72,46 @@ func waitFor(ctx context.Context, proxy *url.URL) {
 	}
 }
 
-type guard struct{ base http.RoundTripper }
+type guard struct {
+	base http.RoundTripper
+	mu   sync.Mutex
+	old  int64 // when to take new connections, in Unix time, which goes on while the computer sleeps
+}
 
-func (g guard) RoundTrip(r *http.Request) (*http.Response, error) {
+func (g *guard) RoundTrip(r *http.Request) (*http.Response, error) {
 	if !allowed(r.URL) {
 		if r.Body != nil {
 			_ = r.Body.Close()
 		}
 		return nil, refusedError(r.URL.Host)
 	}
+	g.renew(false)
+	resp, err := g.send(r)
+	if err != nil || resp.StatusCode == http.StatusForbidden {
+		g.renew(true)
+	}
+	return resp, err
+}
+
+// renew has the next request take a new connection if the network may be
+// another one by then, which the open ones would not notice: after a while, and
+// after a failure, such as when the user was told to connect to a VPN.
+func (g *guard) renew(failed bool) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if failed {
+		g.old = 0
+		return
+	}
+	now := time.Now().Unix()
+	if now > g.old {
+		(&http.Client{Transport: g.base}).CloseIdleConnections()
+		system.forget()
+	}
+	g.old = now + int64(idle/time.Second)
+}
+
+func (g *guard) send(r *http.Request) (*http.Response, error) {
 	var at atomic.Pointer[url.URL]
 	resp, err := g.base.RoundTrip(r.WithContext(context.WithValue(r.Context(), waiting{}, &at)))
 	// Anybody on the way can have written what came back until here, and the
