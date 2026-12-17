@@ -47,6 +47,9 @@ func (f *fixture) visits(t *testing.T, vault string) map[string]error {
 	_, create := f.SaveSecret(ctx, vault, "a", "x", nil, on)
 	_, set := f.SaveSecret(ctx, vault, "a", "x", &on, on)
 	_, update := f.SaveProperties(ctx, vault, "a", strings.Repeat("a", 32), on, azure.Properties{})
+	_, remove := f.DeleteSecret(ctx, vault, "a")
+	_, removed := f.DeletedSecrets(ctx, vault)
+	_, recoverIt := f.RecoverSecret(ctx, vault, "a")
 	_, exportKey := f.ExportKey(ctx, vault, "a", "")
 	_, exportCertificate := f.ExportCertificate(ctx, vault, "a", "", false)
 	_, exportPrivate := f.ExportCertificate(ctx, vault, "a", "", true)
@@ -56,6 +59,7 @@ func (f *fixture) visits(t *testing.T, vault string) map[string]error {
 		"Items": items, "Versions": versions, "Reveal": reveal, "Copy": copied, "KeyDetails": key, "CertificateDetails": certificate,
 		"OpenPortal": f.OpenPortal(ctx, vault, azure.Secret, "a"), "OpenPortal of the vault": f.OpenPortal(ctx, vault, "", ""),
 		"SaveSecret": create, "SaveSecret with a version": set, "SaveProperties": update, "ExportKey": exportKey,
+		"DeleteSecret": remove, "DeletedSecrets": removed, "RecoverSecret": recoverIt,
 		"ExportCertificate": exportCertificate, "ExportCertificate with its key": exportPrivate, "GrantAccess": grant, "AllowAddress": allow,
 	}
 }
@@ -249,6 +253,14 @@ var (
 			i, err := f.SaveProperties(ctx, "payments-prod", "api-key-00", versionA, azure.Properties{Enabled: true}, azure.Properties{})
 			return i != nil, err
 		}, []string{"payments-prod", "api-key-00", "switched off"}, 1},
+		"a deletion": {func(f *fixture, ctx context.Context) (bool, error) {
+			return f.DeleteSecret(ctx, "payments-prod", "api-key-00")
+		}, []string{"payments-prod", "Delete api-key-00", "all 2 versions", "90 days"}, 1},
+		"bringing a secret back": {func(f *fixture, ctx context.Context) (bool, error) {
+			old := &fakeazure.Object{Name: "old-key", Versions: []*fakeazure.Version{{ID: versionA, Value: "x"}}}
+			f.azure.Change(func() { f.vaults[0].Deleted = []*fakeazure.Deleted{{Object: old}} })
+			return f.RecoverSecret(ctx, "payments-prod", "old-key")
+		}, []string{"payments-prod", "Bring old-key back"}, 1},
 		"access": {func(f *fixture, ctx context.Context) (bool, error) { return f.GrantAccess(ctx, "payments-prod") },
 			[]string{"payments-prod", fakeazure.User, "Key Vault Secrets User", "Key Vault Reader"}, 2},
 		"the firewall": {func(f *fixture, ctx context.Context) (bool, error) {
@@ -369,6 +381,65 @@ func TestSaveSecret(t *testing.T) {
 	}
 }
 
+func TestDeleteSecret(t *testing.T) {
+	f := signedIn(t)
+	ctx := t.Context()
+	if ok, err := f.DeleteSecret(ctx, "payments-prod", "api-key-00"); !ok || err != nil {
+		t.Fatalf("got %v, %v", ok, err)
+	}
+	if _, err := f.Reveal(ctx, "payments-prod", "api-key-00", ""); reason(err) != azure.NotFound {
+		t.Errorf("got %v", err)
+	}
+	if d, err := f.DeletedSecrets(ctx, "payments-prod"); err != nil || len(d) != 1 || d[0].Name != "api-key-00" {
+		t.Errorf("got %+v, %v", d, err)
+	}
+	if _, err := f.SaveSecret(ctx, "payments-prod", "api-key-00", "x", nil, azure.Properties{Enabled: true}); reason(err) != azure.Deleted {
+		t.Errorf("got %v", err)
+	}
+	if ok, err := f.RecoverSecret(ctx, "payments-prod", "api-key-00"); !ok || err != nil {
+		t.Errorf("got %v, %v", ok, err)
+	}
+	if got, err := f.Reveal(ctx, "payments-prod", "api-key-00", ""); err != nil || got != "value 00" {
+		t.Errorf("got %q, %v", got, err)
+	}
+
+	// Nobody is asked about something that does not happen then.
+	f.questions = nil
+	web := &fakeazure.Object{Name: "web-old", Versions: []*fakeazure.Version{{ID: versionA, Value: "x", Managed: true}}}
+	f.azure.Change(func() { f.vaults[0].Deleted = []*fakeazure.Deleted{{Object: web}} })
+	for _, name := range []string{"web-old", "api-key-00", "nothing"} {
+		if ok, err := f.RecoverSecret(ctx, "payments-prod", name); ok || reason(err) != azure.NotFound {
+			t.Errorf("bringing %s back: got %v, %v", name, ok, err)
+		}
+	}
+	f.azure.Change(func() { f.vaults[0].Forgets = true })
+	if _, err := f.DeleteSecret(ctx, "payments-prod", "api-key-01"); err == nil || !strings.Contains(err.Error(), "for good") {
+		t.Errorf("got %v", err)
+	}
+	if _, err := f.DeleteSecret(ctx, "payments-prod", "nothing"); reason(err) != azure.NotFound {
+		t.Errorf("got %v", err)
+	}
+	if len(f.questions) != 0 {
+		t.Errorf("asked %+v", f.questions)
+	}
+	f.azure.Change(func() { f.vaults[0].Forgets = false })
+	f.answer = func(Question) bool { // meanwhile, somebody saves a new version
+		f.azure.Change(func() {
+			o := f.vaults[0].Secrets[1]
+			o.Versions = append(o.Versions, &fakeazure.Version{ID: fakeazure.VersionID(), Value: "newer"})
+		})
+		return true
+	}
+	if ok, err := f.DeleteSecret(ctx, "payments-prod", f.vaults[0].Secrets[1].Name); ok || err == nil || !strings.Contains(err.Error(), "changed") {
+		t.Errorf("got %v, %v", ok, err)
+	}
+	f.answer = nil
+	f.azure.Change(func() { f.vaults[0].ReadOnly = true })
+	if _, err := f.DeleteSecret(ctx, "payments-prod", "api-key-01"); reason(err) != azure.NoRole {
+		t.Errorf("got %v", err)
+	}
+}
+
 // The text of a question may only hold what cannot pass for something else.
 func TestQuestionsNeedRealNames(t *testing.T) {
 	f := signedIn(t)
@@ -380,7 +451,9 @@ func TestQuestionsNeedRealNames(t *testing.T) {
 		_, err5 := f.SaveProperties(t.Context(), "payments-prod", "a", "x\nClick Save", azure.Properties{}, azure.Properties{Enabled: true})
 		_, err6 := f.ExportKey(t.Context(), "payments-prod", name, "")
 		_, err7 := f.ExportCertificate(t.Context(), "payments-prod", name, "", true)
-		for i, err := range []error{err1, err2, err3, err4, err5, err6, err7} {
+		_, err8 := f.DeleteSecret(t.Context(), "payments-prod", name)
+		_, err9 := f.RecoverSecret(t.Context(), "payments-prod", name)
+		for i, err := range []error{err1, err2, err3, err4, err5, err6, err7, err8, err9} {
 			if err == nil {
 				t.Errorf("%d accepted %q", i+1, name)
 			}

@@ -31,6 +31,7 @@ const (
 	Unsure      Reason = "unsure"       // Azure did not say whether it has made a change, or all of it
 	NotFound    Reason = "not-found"
 	Exists      Reason = "exists"      // the name is taken
+	Deleted     Reason = "deleted"     // the name belongs to something that can be brought back
 	NotAllowed  Reason = "not-allowed" // the user may not change who can use the vault
 	Disabled    Reason = "disabled"
 	Throttled   Reason = "throttled"
@@ -133,6 +134,8 @@ func explainResponse(refused *azcore.ResponseError) *Problem {
 		p.Reason = Firewall
 	case strings.HasSuffix(refused.ErrorCode, "AuthorizationFailed"): // also for what a rule refers to
 		p.Reason = NotAllowed
+	case inner == "ObjectIsDeletedButRecoverable":
+		p.Reason = Deleted
 	case strings.HasSuffix(inner, "Disabled"):
 		p.Reason = Disabled
 	case strings.HasPrefix(p.Message, "AKV10032"):

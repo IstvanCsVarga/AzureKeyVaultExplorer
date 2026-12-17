@@ -181,6 +181,65 @@ func (s *Service) SaveProperties(ctx context.Context, vault, name, version strin
 	return &i, nil
 }
 
+// DeleteSecret deletes a secret with all its versions, if the user says yes and
+// it can be brought back.
+func (s *Service) DeleteSecret(ctx context.Context, vault, name string) (bool, error) {
+	c, err := s.with(ctx, vault)
+	if err != nil {
+		return false, err
+	}
+	what, err := c.azure.Deletable(ctx, vault, name)
+	if err != nil {
+		return false, s.fail(c, err)
+	}
+	q := Question{"Delete " + name + "?", "In " + vault + ", with its only version.", "Delete"}
+	if what.Versions > 1 {
+		q.Text = fmt.Sprintf("In %s, with all %d versions.", vault, what.Versions)
+	}
+	q.Text += " Everything that reads this secret stops working."
+	if what.Days > 0 {
+		q.Text += fmt.Sprintf("\nFor %d days it can be brought back.", what.Days)
+	} else {
+		q.Text += "\nFor some time it can be brought back."
+	}
+	if yes, err := s.confirmed(ctx, c, q); !yes || err != nil {
+		return false, s.fail(c, err)
+	}
+	if err := c.azure.DeleteSecret(ctx, vault, name, what); err != nil {
+		return false, s.fail(c, err)
+	}
+	return true, nil
+}
+
+// DeletedSecrets lists the secrets that can be brought back.
+func (s *Service) DeletedSecrets(ctx context.Context, vault string) ([]azure.DeletedSecret, error) {
+	c, err := s.with(ctx, vault)
+	if err != nil {
+		return nil, err
+	}
+	deleted, err := c.azure.DeletedSecrets(ctx, vault)
+	return deleted, s.fail(c, err)
+}
+
+// RecoverSecret brings a deleted secret back, if the user says yes.
+func (s *Service) RecoverSecret(ctx context.Context, vault, name string) (bool, error) {
+	c, err := s.with(ctx, vault)
+	if err != nil {
+		return false, err
+	}
+	if _, err := c.azure.Deleted(ctx, vault, name); err != nil {
+		return false, s.fail(c, err)
+	}
+	q := Question{"Bring " + name + " back?", "To " + vault + ", with all its versions as they were. Everything that may read this secret can do so again.", "Bring back"}
+	if yes, err := s.confirmed(ctx, c, q); !yes || err != nil {
+		return false, s.fail(c, err)
+	}
+	if err := c.azure.RecoverSecret(ctx, vault, name); err != nil {
+		return false, s.fail(c, err)
+	}
+	return true, nil
+}
+
 // checkContentType refuses a new content type that a question could not show as
 // a whole. It is the only text in one that the window can choose freely.
 func checkContentType(from, to azure.Properties) error {

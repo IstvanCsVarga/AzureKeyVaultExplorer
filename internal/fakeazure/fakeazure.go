@@ -60,6 +60,9 @@ type Azure struct {
 	Delay time.Duration
 	// Propagation is how long a change of who can use a vault takes to work.
 	Propagation time.Duration
+	// Settling is how long a vault takes to finish deleting a secret, and to
+	// bring one back, after it has said yes.
+	Settling time.Duration
 	// KeepDates leaves dates alone that a request wants to remove. Microsoft
 	// does not say which way the real one does it.
 	KeepDates bool
@@ -85,15 +88,25 @@ type Vault struct {
 	Secrets        []*Object
 	Keys           []*Object
 	Certificates   []*Object
-	Deleted        []string // names of secrets that could be brought back
+	Deleted        []*Deleted // secrets that could be brought back
+	Forgets        bool       // what is deleted is gone for good, as in old vaults
+	Keeps          int        // for how many days what is deleted can come back, if not for 90
 
 	changed time.Time // when its roles or its firewall changed
+}
+
+// Deleted is a secret that a vault still keeps.
+type Deleted struct {
+	*Object
+	At time.Time
 }
 
 // Object is a secret, key or certificate with its versions, oldest first.
 type Object struct {
 	Name     string
 	Versions []*Version
+
+	back time.Time // when it was brought back
 }
 
 type Version struct {
@@ -124,6 +137,10 @@ func New(vaults ...*Vault) *Azure {
 	a.arm.HandleFunc("PUT "+vault+"/providers/Microsoft.Authorization/roleAssignments/{id}", a.manage("2022-04-01", "Microsoft.Authorization/roleAssignments/write", a.assignRole))
 	a.data.HandleFunc("PUT /secrets/{name}", a.setSecret)
 	a.data.HandleFunc("PATCH /secrets/{name}/{version}", a.updateSecret)
+	a.data.HandleFunc("DELETE /secrets/{name}", a.deleteSecret)
+	a.data.HandleFunc("GET /deletedsecrets", a.listDeleted)
+	a.data.HandleFunc("GET /deletedsecrets/{name}", a.getDeleted)
+	a.data.HandleFunc("POST /deletedsecrets/{name}/recover", a.recoverSecret)
 	for _, kind := range []string{"secrets", "keys", "certificates"} {
 		a.data.HandleFunc("GET /"+kind, a.list(kind))
 		a.data.HandleFunc("GET /"+kind+"/{name}/versions", a.versions(kind))
@@ -299,7 +316,7 @@ func (a *Azure) find(r *http.Request, kind string) (*Vault, *Object) {
 	host, _, _ := strings.Cut(r.URL.Host, ".")
 	v := a.vault(host)
 	for _, o := range v.objects(kind) {
-		if strings.EqualFold(o.Name, r.PathValue("name")) {
+		if strings.EqualFold(o.Name, r.PathValue("name")) && time.Since(o.back) >= a.Settling {
 			return v, o
 		}
 	}
@@ -315,7 +332,15 @@ func (a *Azure) list(kind string) http.HandlerFunc {
 		v, _ := a.find(r, kind)
 		var items []map[string]any
 		for _, o := range v.objects(kind) {
+			if time.Since(o.back) < a.Settling {
+				continue
+			}
 			items = append(items, describe(v, kind, o, o.Versions[len(o.Versions)-1], false))
+		}
+		for _, d := range v.Deleted {
+			if kind == "secrets" && time.Since(d.At) < a.Settling {
+				items = append(items, describe(v, kind, d.Object, d.Versions[len(d.Versions)-1], false))
+			}
 		}
 		page(w, r, items)
 	}
@@ -410,7 +435,12 @@ func describe(v *Vault, kind string, o *Object, ver *Version, withVersion bool) 
 	if withVersion {
 		id += "/" + ver.ID
 	}
-	attributes := map[string]any{"enabled": !ver.Disabled, "recoveryLevel": "Recoverable+Purgeable", "recoverableDays": 90}
+	attributes := map[string]any{"enabled": !ver.Disabled, "recoveryLevel": "Recoverable+Purgeable", "recoverableDays": days}
+	if v.Forgets {
+		attributes["recoveryLevel"], attributes["recoverableDays"] = "Purgeable", 0
+	} else if v.Keeps > 0 {
+		attributes["recoveryLevel"], attributes["recoverableDays"] = "CustomizedRecoverable+Purgeable", v.Keeps
+	}
 	for name, t := range map[string]time.Time{"created": ver.Created, "updated": ver.Updated, "exp": ver.Expires, "nbf": ver.NotBefore} {
 		if !t.IsZero() {
 			attributes[name] = t.Unix()

@@ -45,6 +45,8 @@ type Item struct {
 	ContentType string            `json:"contentType"`
 	Tags        map[string]string `json:"tags"`
 	Managed     bool              `json:"managed"` // a certificate's secret or key
+
+	recovery Recovery // only known of secrets
 }
 
 // List hands out a vault's items a page at a time. Key Vault returns only 25
@@ -147,6 +149,7 @@ func secretItem(p *azsecrets.SecretProperties) Item {
 	i.ContentType, i.Managed = value(p.ContentType), value(p.Managed)
 	if a := p.Attributes; a != nil {
 		i.Enabled, i.Created, i.Updated, i.Expires, i.NotBefore = value(a.Enabled), value(a.Created), value(a.Updated), a.Expires, a.NotBefore
+		i.recovery = recovery(a)
 	}
 	return i
 }

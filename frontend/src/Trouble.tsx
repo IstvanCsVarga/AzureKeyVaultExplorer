@@ -10,12 +10,15 @@ type Help = { title: string; text: string; action?: Action };
 /** roleFor is what it takes to see things of a kind. */
 export const roleFor = (kind: Kind) => (kind === Kind.Key || kind === Kind.Certificate ? "Key Vault Reader" : "Key Vault Secrets User, or Key Vault Reader if you only need the names");
 
-/** help says what a problem means, also for saving something, and what the user can do about it. */
-export function help(p: Problem, vault: string, app: App, saving = false, role = roleFor(Kind.Secret)): Help {
+/** Change is what was to happen to a secret. */
+type Change = "save" | "delete" | "recover";
+
+/** help says what a problem means, also for a change, and what the user can do about it. */
+export function help(p: Problem, vault: string, app: App, change?: Change, role = roleFor(Kind.Secret)): Help {
   const signIn = (label: string) => ({ label, run: () => app.signIn(p.signIn) });
   switch (p.reason) {
     case Reason.NoRole:
-      if (saving)
+      if (change)
         return {
           title: "You may not change secrets here",
           text: "The vault uses Azure roles, and none of yours allows this. Ask someone who manages it for the role Key Vault Secrets Officer.",
@@ -25,10 +28,10 @@ export function help(p: Problem, vault: string, app: App, saving = false, role =
         text: `The vault uses Azure roles, and none of yours allows this. Ask someone who manages it for the role ${role}. A new role can take ten minutes to work.`,
       };
     case Reason.NoPolicy:
-      if (saving)
+      if (change)
         return {
           title: "You may not change secrets here",
-          text: "The vault uses access policies, and they do not allow you this. Ask someone who manages it for the permission Set.",
+          text: `The vault uses access policies, and they do not allow you this. Ask someone who manages it for the permission ${{ save: "Set", delete: "Delete", recover: "Recover" }[change]}.`,
         };
       return {
         title: "You don't have access to this",
@@ -57,8 +60,12 @@ export function help(p: Problem, vault: string, app: App, saving = false, role =
     case Reason.Unsure:
       return {
         title: "It is not clear whether that worked",
-        text: saving
-          ? "The secret may have been saved. Cancel to see what the vault has now, or try again."
+        text: change
+          ? {
+              save: "The secret may have been saved. Cancel to see what the vault has now, or try again.",
+              delete: "The secret may be gone. If it is still in the list in a minute, try again.",
+              recover: "The secret may be back. Close this to see what the vault has now, or try again.",
+            }[change]
           : "Azure may have made the change, or a part of it. You can safely try again.",
       };
     case Reason.Unreachable:
@@ -74,11 +81,19 @@ export function help(p: Problem, vault: string, app: App, saving = false, role =
         text: "That is often a proxy, or a network that wants you to sign in first. Open any page in your browser to find out.",
       };
     case Reason.NotFound:
-      return { title: "It is not there any more", text: "Somebody may have deleted it. Refresh the vault to see what is left." };
+      return {
+        title: "It is not there any more",
+        text: change === "recover" ? "Somebody may have brought it back. Close this to see what the vault has now." : "Somebody may have deleted it. Refresh the vault to see what is left.",
+      };
     case Reason.Exists:
       return {
         title: "There is a secret with this name already",
         text: "Choose another name. To change the one that is there, open it and add a version.",
+      };
+    case Reason.Deleted:
+      return {
+        title: "A deleted secret has this name",
+        text: "Azure keeps the name for as long as that one can come back. Choose another name, or cancel and bring it back under Deleted secrets.",
       };
     case Reason.NotAllowed:
       return {
@@ -109,7 +124,7 @@ export const capital = (s: string) => s.charAt(0).toUpperCase() + s.slice(1);
 type TroubleProps = {
   problem: Problem;
   vault?: string;
-  saving?: boolean;
+  change?: Change;
   /** role is the one that it takes, if not the one for secrets. */
   role?: string;
   /** fix is something that Strongroom can do about it here. */
@@ -117,8 +132,8 @@ type TroubleProps = {
   retry?: () => void;
 };
 
-export function Trouble({ problem, vault = "", saving, role, fix, retry }: TroubleProps) {
-  const { title, text, action = fix } = help(problem, vault, useContext(AppContext), saving, role);
+export function Trouble({ problem, vault = "", change, role, fix, retry }: TroubleProps) {
+  const { title, text, action = fix } = help(problem, vault, useContext(AppContext), change, role);
   return (
     <div className="trouble" role="alert">
       <Icon.Warning />

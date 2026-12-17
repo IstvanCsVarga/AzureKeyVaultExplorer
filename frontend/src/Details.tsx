@@ -18,11 +18,16 @@ type Props = {
   again: string; // what was loaded is out of date when this changes
   made: string; // the last version that the user has added to something
   write: (w: Writing) => void;
+  remove: () => void;
+  removal?: Removal; // if it is about this item
   close: () => void;
 };
 
+/** Removal is a deletion that the user has asked for, or what went wrong with one. */
+export type Removal = { name: string; problem?: Problem };
+
 /** Details is the panel about one item. Its value is hidden, and gone with it. */
-export function Details({ vault, item, version: wanted = "", again, made, write, close }: Props) {
+export function Details({ vault, item, version: wanted = "", again, made, write, remove, removal, close }: Props) {
   const app = useContext(AppContext);
   const versions = useLoad("versions", () => service.Versions(vault, item.kind, item.name), { again, wait: pause });
   const [chosen, choose] = useState<Item | null>(null); // a version, or null for the current one
@@ -133,6 +138,12 @@ export function Details({ vault, item, version: wanted = "", again, made, write,
           )}
         </>
       )}
+      {own && (
+        <button className="delete" aria-disabled={removal && !removal.problem} onClick={remove}>
+          {removal && !removal.problem ? "Asking Azure…" : "Delete secret"}
+        </button>
+      )}
+      {removal?.problem && <Trouble problem={removal.problem} vault={vault} change="delete" />}
     </>,
   );
 }

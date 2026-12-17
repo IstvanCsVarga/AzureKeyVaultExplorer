@@ -1,6 +1,7 @@
 package fakeazure
 
 import (
+	"cmp"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -34,7 +35,7 @@ func (v *Vault) lets(address string) bool {
 func (a *Azure) setSecret(w http.ResponseWriter, r *http.Request) {
 	v, o := a.find(r, "secrets")
 	name := r.PathValue("name")
-	if slices.Contains(v.Deleted, name) {
+	if v.deleted(name) >= 0 {
 		fail(w, http.StatusConflict, "Conflict", "Secret "+name+" is currently in a deleted but recoverable state, and its name cannot be reused; in this state, the secret can only be recovered or purged.", "ObjectIsDeletedButRecoverable")
 		return
 	}
@@ -116,6 +117,87 @@ func (a *Azure) updateSecret(w http.ResponseWriter, r *http.Request) {
 	}
 	ver.Updated = time.Now().Truncate(time.Second)
 	reply(w, http.StatusOK, describe(v, "secrets", o, ver, true))
+}
+
+// days is how long a vault keeps what is deleted.
+const days = 90
+
+// deleted is where a deleted secret is in the list of those, or -1.
+func (v *Vault) deleted(name string) int {
+	return slices.IndexFunc(v.Deleted, func(d *Deleted) bool { return strings.EqualFold(d.Name, name) })
+}
+
+func (d *Deleted) describe(v *Vault) map[string]any {
+	answer := describe(v, "secrets", d.Object, d.Versions[len(d.Versions)-1], false)
+	answer["recoveryId"] = "https://" + v.Name + ".vault.azure.net/deletedsecrets/" + d.Name
+	answer["deletedDate"], answer["scheduledPurgeDate"] = d.At.Unix(), d.At.AddDate(0, 0, cmp.Or(v.Keeps, days)).Unix()
+	return answer
+}
+
+func (a *Azure) deleteSecret(w http.ResponseWriter, r *http.Request) {
+	v, o := a.find(r, "secrets")
+	if o == nil {
+		fail(w, http.StatusNotFound, "SecretNotFound", "A secret with (name/id) "+r.PathValue("name")+" was not found in this key vault.", "")
+		return
+	}
+	if o.Versions[len(o.Versions)-1].Managed {
+		fail(w, http.StatusForbidden, "Forbidden", "Operation \"delete\" is not allowed on a managed secret.", "")
+		return
+	}
+	v.Secrets = slices.DeleteFunc(v.Secrets, func(other *Object) bool { return other == o })
+	d := &Deleted{o, time.Now()}
+	answer := d.describe(v)
+	if v.Forgets {
+		for _, name := range []string{"recoveryId", "deletedDate", "scheduledPurgeDate"} {
+			delete(answer, name)
+		}
+	} else {
+		v.Deleted = append(v.Deleted, d)
+	}
+	reply(w, http.StatusOK, answer)
+}
+
+func (a *Azure) listDeleted(w http.ResponseWriter, r *http.Request) {
+	v, _ := a.find(r, "secrets")
+	if v.Forgets {
+		fail(w, http.StatusBadRequest, "NotSupported", "Operation is not enabled for this vault.", "SoftDeleteNotEnabledForVault")
+		return
+	}
+	var items []map[string]any
+	for _, d := range v.Deleted {
+		if time.Since(d.At) >= a.Settling {
+			items = append(items, d.describe(v))
+		}
+	}
+	page(w, r, items)
+}
+
+func (a *Azure) getDeleted(w http.ResponseWriter, r *http.Request) {
+	v, _ := a.find(r, "secrets")
+	i := v.deleted(r.PathValue("name"))
+	if i < 0 || time.Since(v.Deleted[i].At) < a.Settling {
+		fail(w, http.StatusNotFound, "SecretNotFound", "Deleted Secret not found: "+r.PathValue("name"), "")
+		return
+	}
+	reply(w, http.StatusOK, v.Deleted[i].describe(v))
+}
+
+func (a *Azure) recoverSecret(w http.ResponseWriter, r *http.Request) {
+	v, _ := a.find(r, "secrets")
+	i := v.deleted(r.PathValue("name"))
+	if i < 0 {
+		fail(w, http.StatusNotFound, "SecretNotFound", "Deleted Secret not found: "+r.PathValue("name"), "")
+		return
+	}
+	d := v.Deleted[i]
+	if time.Since(d.At) < a.Settling {
+		fail(w, http.StatusConflict, "Conflict", "Secret "+d.Name+" is currently being deleted.", "ObjectIsBeingDeleted")
+		return
+	}
+	v.Deleted = slices.Delete(v.Deleted, i, i+1)
+	d.back = time.Now()
+	v.Secrets = append(v.Secrets, d.Object)
+	reply(w, http.StatusOK, describe(v, "secrets", d.Object, d.Versions[len(d.Versions)-1], true))
 }
 
 // manage checks what Azure checks before it changes a vault's settings.

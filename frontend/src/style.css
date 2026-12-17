@@ -670,6 +670,9 @@ button.quiet:hover {
 .partly .icon {
   color: var(--warning);
 }
+.partly.done {
+  background: none;
+}
 .partly button {
   height: 22px;
   padding: 0 8px;
@@ -937,6 +940,11 @@ button.quiet:hover {
 }
 .details h3 {
   margin-top: 8px;
+}
+.details .delete {
+  align-self: flex-start;
+  margin-top: 8px;
+  color: var(--danger);
 }
 .titled {
   display: flex;
@@ -1227,6 +1235,33 @@ form > .buttons p {
 }
 .choices .icon {
   color: var(--accent);
+}
+.deleted {
+  margin: 12px 0 0;
+  padding: 0;
+  list-style: none;
+}
+.deleted li {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  padding: 8px 0;
+  border-top: 1px solid var(--line);
+}
+.deleted b,
+.deleted small {
+  display: block;
+  overflow-wrap: anywhere;
+}
+.deleted b {
+  font-weight: 500;
+}
+.deleted small {
+  color: var(--muted);
+}
+.deleted button {
+  flex: none;
 }
 .settings {
   margin-top: 16px;
