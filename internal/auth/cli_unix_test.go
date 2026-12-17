@@ -8,6 +8,7 @@ import (
 	"errors"
 	"net"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -26,14 +27,25 @@ func script(t *testing.T, path, body string) string {
 	return path
 }
 
-// isolate hides whatever az and shell the machine really has.
+// isolate hides whatever az and shell the machine really has. An az can be in
+// /usr/bin, so only what the scripts here need is left on PATH.
 func isolate(t *testing.T) {
 	t.Helper()
 	old := installDirs
 	installDirs = nil
 	t.Cleanup(func() { installDirs = old })
 	t.Setenv("SHELL", "")
-	t.Setenv("PATH", "/usr/bin:/bin")
+	dir := t.TempDir()
+	for _, name := range []string{"cat", "sleep", "touch"} {
+		path, err := exec.LookPath(name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink(path, filepath.Join(dir, name)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	t.Setenv("PATH", dir)
 }
 
 // fakeAz puts an az script on PATH and returns a function listing its calls.
@@ -43,7 +55,7 @@ func fakeAz(t *testing.T, body string) func() []string {
 	dir := t.TempDir()
 	log := filepath.Join(dir, "calls")
 	script(t, filepath.Join(dir, "az"), `echo "$@" >> '`+log+"'\n"+body)
-	t.Setenv("PATH", dir+":/usr/bin:/bin")
+	t.Setenv("PATH", dir+":"+os.Getenv("PATH"))
 	return func() []string {
 		b, _ := os.ReadFile(log)
 		return strings.Split(strings.TrimSpace(string(b)), "\n")
@@ -203,7 +215,7 @@ func TestFindCLIAsksTheLoginShell(t *testing.T) {
 	if got.az != az {
 		t.Errorf("found %q, want %q", got.az, az)
 	}
-	if !strings.HasPrefix(got.path, "/usr/bin:/bin:") {
+	if !strings.HasPrefix(got.path, os.Getenv("PATH")+":") {
 		t.Errorf("the original PATH must keep priority: %s", got.path)
 	}
 	if strings.Contains(got.path, ":.:") {
