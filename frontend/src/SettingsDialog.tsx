@@ -4,6 +4,7 @@ import { AppContext } from "./context";
 import { Dialog } from "./Dialog";
 import * as Icon from "./icons";
 import { Trouble } from "./Trouble";
+import { UpdateSettings } from "./Updates";
 
 const times = [10, 20, 30, 60, 120, 300, 0];
 
@@ -48,6 +49,7 @@ export function SettingsDialog({ close }: { close: () => void }) {
             <Icon.Chevron />
           </span>
         </dd>
+        <UpdateSettings save={save} />
         <dt>Signed in as</dt>
         <dd>
           <div>

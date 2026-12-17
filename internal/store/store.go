@@ -27,6 +27,13 @@ type Settings struct {
 	Opened []string `json:"opened"`
 	// Account identifies the browser sign-in to resume. It contains no tokens.
 	Account json.RawMessage `json:"account,omitempty"`
+	// AppID and AppTenant are the app that the browser sign-in uses, if it is
+	// not the Azure CLI.
+	AppID     string `json:"appId,omitempty"`
+	AppTenant string `json:"appTenant,omitempty"`
+	Updates   string `json:"updates"` // one of Updates
+	// Tried is the version that Strongroom last changed to, or tried to.
+	Tried string `json:"tried,omitempty"`
 }
 
 const SignedOut = "none"
@@ -36,6 +43,16 @@ const SignedOut = "none"
 const MaxClipboardSeconds = 3600
 
 var Themes = []string{"system", "light", "dark"}
+
+// What to do about a newer version: install it without asking, tell the user, or
+// never look for one.
+const (
+	InstallUpdates = "install"
+	TellUpdates    = "tell"
+	NoUpdates      = "off"
+)
+
+var Updates = []string{InstallUpdates, TellUpdates, NoUpdates}
 
 type Store struct {
 	path string
@@ -85,6 +102,9 @@ func repair(s Settings) Settings {
 	if !slices.Contains([]string{"cli", "browser", SignedOut}, s.SignIn) {
 		s.SignIn = d.SignIn
 	}
+	if !slices.Contains(Updates, s.Updates) {
+		s.Updates = d.Updates
+	}
 	if s.Pins == nil {
 		s.Pins = d.Pins
 	}
@@ -95,7 +115,7 @@ func repair(s Settings) Settings {
 }
 
 func defaults() Settings {
-	return Settings{Theme: "system", ClipboardSeconds: 30, Pins: []string{}, Opened: []string{}}
+	return Settings{Theme: "system", ClipboardSeconds: 30, Updates: TellUpdates, Pins: []string{}, Opened: []string{}}
 }
 
 func (st *Store) Get() Settings {

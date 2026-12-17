@@ -5,6 +5,7 @@ import { AppContext, type App as AppState } from "./context";
 import { useLoad, useNearbyFocus } from "./hooks";
 import { SignIn, Welcome } from "./SignIn";
 import { Notice, Trouble } from "./Trouble";
+import { UpdateNotice, useUpdate } from "./Updates";
 import { Workspace } from "./Workspace";
 
 /**
@@ -78,12 +79,15 @@ export default function App() {
 
   const tenants = useLoad(session?.signedIn ? session.account : "", service.Tenants, { again: `${session?.connection}` });
 
+  const update = useUpdate(settings?.updates);
+
   if (!settings || !session) return trouble ? <Trouble problem={trouble.problem} /> : <Starting />;
 
   const app: AppState = {
     settings,
     session,
     tenants,
+    update,
     signIn: (ask = "") => setAsking(ask),
     takeCLI: () => {
       if (askingCLI) return;
@@ -106,6 +110,7 @@ export default function App() {
   };
   const notices = (
     <>
+      <UpdateNotice />
       {settings.notice && !read && <Notice text={settings.notice} close={() => setRead(true)} />}
       {trouble && <Notice {...trouble} close={() => setTrouble(null)} />}
     </>

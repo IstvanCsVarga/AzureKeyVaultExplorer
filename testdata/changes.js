@@ -15,7 +15,7 @@ run(async () => {
 
   const field = await find(".typed input");
   field.focus();
-  await report(`paste ${JSON.stringify(value.slice(0, -1).replace("\n", "\r\n"))}`); // as if it was copied on Windows
+  await report(`paste ${JSON.stringify(value.slice(0, -1).replaceAll("\n", "\r\n"))}`); // as if it was copied on Windows
   for (let i = 0; i < 60 && !field.value; i++) await wait(50);
   document.execCommand("insertText", false, value.at(-1)); // what stands for the line break has to survive typing
   await report(`hidden: ${field.type}`);

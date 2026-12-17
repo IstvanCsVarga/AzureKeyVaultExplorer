@@ -100,10 +100,10 @@ Strongroom is a Go program with a [Wails](https://wails.io) window that shows a 
 | `internal/azure` | Vaults, their contents, changes, exports, and what Azure's errors mean |
 | `internal/egress` | The only way to the network |
 | `internal/clipboard`, `internal/store`, `internal/search` | Copying and clearing, settings, finding |
+| `internal/update` | Finding and installing newer versions, and who may sign them |
 | `internal/app` | What the window can ask for |
 | `internal/fakeazure`, `internal/demo` | The made-up Azure for the tests and the demo |
 | `frontend` | The page |
-| `src` | The C# app of version 1. It gets no changes any more |
 
 Things to keep in mind:
 

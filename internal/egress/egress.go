@@ -1,6 +1,7 @@
-// Package egress holds the only HTTP client Strongroom uses. It reaches the
+// Package egress holds the only HTTP clients Strongroom uses. One reaches the
 // Azure services the app needs and refuses every other address, so a forged
-// link or vault address cannot carry a token somewhere else.
+// link or vault address cannot carry a token somewhere else. The other one only
+// reaches Strongroom's releases, and never has a token.
 package egress
 
 import (
@@ -22,13 +23,19 @@ import (
 	"unicode"
 )
 
-// New returns a client that sends allowed requests through base.
+// New returns a client that sends requests for Azure through base.
 func New(base http.RoundTripper) *http.Client {
 	return &http.Client{
-		Transport: &guard{base: base},
+		Transport: &guard{base: base, allowed: allowed, pages: 500},
 		// Azure does not redirect, so a redirect is somebody else's doing.
 		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
 	}
+}
+
+// Releases returns a client that sends requests for Strongroom's releases
+// through base. GitHub answers them with a redirect to where it has the files.
+func Releases(base http.RoundTripper) *http.Client {
+	return &http.Client{Transport: &guard{base: base, allowed: hasReleases, pages: 300}}
 }
 
 // idle is how long a connection waits for its next request.
@@ -79,13 +86,15 @@ func waitFor(ctx context.Context, proxy *url.URL) {
 }
 
 type guard struct {
-	base http.RoundTripper
-	mu   sync.Mutex
-	old  int64 // when to take new connections, in Unix time, which goes on while the computer sleeps
+	base    http.RoundTripper
+	allowed func(*url.URL) bool
+	pages   int // the first status that may come with a web page
+	mu      sync.Mutex
+	old     int64 // when to take new connections, in Unix time, which goes on while the computer sleeps
 }
 
 func (g *guard) RoundTrip(r *http.Request) (*http.Response, error) {
-	if !allowed(r.URL) {
+	if !g.allowed(r.URL) {
 		if r.Body != nil {
 			_ = r.Body.Close()
 		}
@@ -140,8 +149,9 @@ func (g *guard) send(r *http.Request) (*http.Response, error) {
 	if errors.As(err, &untrusted) {
 		return nil, &InterceptedError{r.URL.Hostname(), flaw(untrusted)}
 	}
-	// Azure answers with JSON, unless one of its own gateways is in trouble.
-	if err == nil && resp.StatusCode < 500 && strings.HasPrefix(resp.Header.Get("Content-Type"), "text/html") {
+	// Azure answers with JSON, unless one of its own gateways is in trouble, and
+	// GitHub with a file, or a page that says where that is.
+	if err == nil && resp.StatusCode < g.pages && strings.HasPrefix(resp.Header.Get("Content-Type"), "text/html") {
 		_ = resp.Body.Close()
 		return nil, &InterceptedError{r.URL.Hostname(), errors.New("a web page came back")}
 	}
@@ -185,22 +195,37 @@ func (*InterceptedError) NonRetriable() {}
 type refusedError string
 
 func (e refusedError) Error() string {
-	return fmt.Sprintf("refused to contact %s: it is not an Azure address Strongroom uses", string(e))
+	return fmt.Sprintf("refused to contact %s: it is not an address that Strongroom uses for this", string(e))
 }
 
 func (refusedError) NonRetriable() {}
 
 var vaultName = regexp.MustCompile(`^[a-z0-9-]+$`)
 
-func allowed(u *url.URL) bool {
+// hostOf returns the host of an ordinary address, in lower case.
+func hostOf(u *url.URL) string {
 	if u.Scheme != "https" || u.User != nil || (u.Port() != "" && u.Port() != "443") {
-		return false
+		return ""
 	}
 	// ToLower turns letters like İ into plain ones, but their domains are others.
 	if strings.ContainsFunc(u.Host, func(r rune) bool { return r > unicode.MaxASCII }) {
-		return false
+		return ""
 	}
-	host := strings.ToLower(u.Hostname())
+	return strings.ToLower(u.Hostname())
+}
+
+func hasReleases(u *url.URL) bool {
+	switch hostOf(u) {
+	case "github.com":
+		return strings.HasPrefix(u.Path, "/IstvanCsVarga/strongroom/releases/") && !strings.Contains(u.Path, "..")
+	case "release-assets.githubusercontent.com":
+		return true
+	}
+	return false
+}
+
+func allowed(u *url.URL) bool {
+	host := hostOf(u)
 	if host == "login.microsoftonline.com" || host == "management.azure.com" {
 		return true
 	}
