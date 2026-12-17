@@ -61,6 +61,78 @@ func TestAllowed(t *testing.T) {
 	}
 }
 
+// Nothing that asks for new versions can reach Azure, nor the other way round.
+func TestAllowedForReleases(t *testing.T) {
+	for _, ok := range []string{
+		"https://github.com/IstvanCsVarga/strongroom/releases/latest/download/SHA256SUMS",
+		"https://github.com/IstvanCsVarga/strongroom/releases/download/v2.1.0/Strongroom-2.1.0.dmg",
+		"https://release-assets.githubusercontent.com/github-production-release-asset/1/2?sig=3",
+	} {
+		if !hasReleases(parse(t, ok)) {
+			t.Errorf("blocked %s", ok)
+		}
+		if allowed(parse(t, ok)) {
+			t.Errorf("tokens could go to %s", ok)
+		}
+	}
+	for _, bad := range []string{
+		"http://github.com/IstvanCsVarga/strongroom/releases/latest/download/SHA256SUMS",
+		"https://github.com/",
+		"https://github.com/login",
+		"https://github.com/IstvanCsVarga/strongroom/issues",
+		"https://github.com/somebody/strongroom/releases/latest/download/SHA256SUMS",
+		"https://github.com/IstvanCsVarga/strongroom/releases/../../../somebody/strongroom/releases/latest/download/SHA256SUMS",
+		"https://github.com/IstvanCsVarga/strongroom/releases/%2e%2e/%2E%2E/somebody",
+		"https://github.com.evil.example/IstvanCsVarga/strongroom/releases/latest",
+		"https://github.com@evil.example/IstvanCsVarga/strongroom/releases/latest",
+		"https://me@github.com/IstvanCsVarga/strongroom/releases/latest",
+		"https://github.com:8443/IstvanCsVarga/strongroom/releases/latest",
+		"https://raw.githubusercontent.com/somebody/strongroom/main/SHA256SUMS",
+		"https://githubusercontent.com/",
+		"https://api.github.com/repos/IstvanCsVarga/strongroom/releases",
+		"https://management.azure.com/",
+		"https://login.microsoftonline.com/",
+		"https://my-vault.vault.azure.net/secrets",
+	} {
+		if hasReleases(parse(t, bad)) {
+			t.Errorf("allowed %s", bad)
+		}
+	}
+}
+
+// GitHub sends those who ask for a file to another host. Only to that one.
+func TestRedirectsOfReleases(t *testing.T) {
+	const start = "https://github.com/IstvanCsVarga/strongroom/releases/latest/download/SHA256SUMS"
+	for to, ok := range map[string]bool{
+		"https://release-assets.githubusercontent.com/a": true,
+		"https://evil.example/a":                         false,
+		"http://release-assets.githubusercontent.com/a":  false,
+		"https://management.azure.com/a":                 false,
+		start:                                            false, // and so on, without an end
+	} {
+		asked := 0
+		client := Releases(roundTrip(func(r *http.Request) (*http.Response, error) {
+			asked++
+			resp := &http.Response{StatusCode: 200, Header: http.Header{}, Body: io.NopCloser(strings.NewReader("")), Request: r}
+			if r.URL.String() == start {
+				resp.StatusCode = 302
+				resp.Header.Set("Location", to)
+			}
+			return resp, nil
+		}))
+		resp, err := client.Get(start)
+		if (err == nil) != ok {
+			t.Errorf("sent to %s: got %v", to, err)
+		}
+		if err == nil {
+			resp.Body.Close()
+		}
+		if asked > 10 {
+			t.Errorf("sent to %s: asked %d times", to, asked)
+		}
+	}
+}
+
 func parse(t *testing.T, s string) *url.URL {
 	t.Helper()
 	u, err := url.Parse(s)
