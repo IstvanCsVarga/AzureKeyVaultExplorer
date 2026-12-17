@@ -164,6 +164,7 @@ type fixture struct {
 	saves     []string            // the names suggested for files
 	folder    string              // where they go
 	choose    func(name string) (string, error)
+	pick      string // the file that the user opens
 	giveUp    func() // as the window does when it closes what it is showing
 }
 
@@ -203,6 +204,7 @@ func start(t *testing.T, saved string) *fixture {
 			f.questions = append(f.questions, q)
 			return f.answer == nil || f.answer(q)
 		},
+		OpenPath: func(string, string) (string, error) { return f.pick, nil },
 		SavePath: func(_, name string) (string, error) {
 			f.saves = append(f.saves, name)
 			if f.choose != nil {
@@ -1057,6 +1059,7 @@ func TestEveryErrorIsMadeForTheWindow(t *testing.T) {
 		return true
 	}
 	f.login.cli, f.login.signIn = errors.New("no"), errors.New("no")
+	f.pick = filepath.Join(f.folder, "missing.csv")
 	v := reflect.ValueOf(f.Service)
 	checked := 0
 	for i := range v.NumMethod() {

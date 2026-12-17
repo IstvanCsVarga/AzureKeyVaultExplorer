@@ -49,6 +49,7 @@ func (f *fixture) visits(t *testing.T, vault string) map[string]error {
 	_, update := f.SaveProperties(ctx, vault, "a", strings.Repeat("a", 32), on, azure.Properties{})
 	_, remove := f.DeleteSecret(ctx, vault, "a")
 	_, removed := f.DeletedSecrets(ctx, vault)
+	_, many := f.ImportSecrets(ctx, vault)
 	_, recoverIt := f.RecoverSecret(ctx, vault, "a")
 	_, exportKey := f.ExportKey(ctx, vault, "a", "")
 	_, exportCertificate := f.ExportCertificate(ctx, vault, "a", "", false)
@@ -59,7 +60,7 @@ func (f *fixture) visits(t *testing.T, vault string) map[string]error {
 		"Items": items, "Versions": versions, "Reveal": reveal, "Copy": copied, "KeyDetails": key, "CertificateDetails": certificate,
 		"OpenPortal": f.OpenPortal(ctx, vault, azure.Secret, "a"), "OpenPortal of the vault": f.OpenPortal(ctx, vault, "", ""),
 		"SaveSecret": create, "SaveSecret with a version": set, "SaveProperties": update, "ExportKey": exportKey,
-		"DeleteSecret": remove, "DeletedSecrets": removed, "RecoverSecret": recoverIt,
+		"DeleteSecret": remove, "DeletedSecrets": removed, "ImportSecrets": many, "RecoverSecret": recoverIt,
 		"ExportCertificate": exportCertificate, "ExportCertificate with its key": exportPrivate, "GrantAccess": grant, "AllowAddress": allow,
 	}
 }
@@ -261,6 +262,14 @@ var (
 			f.azure.Change(func() { f.vaults[0].Deleted = []*fakeazure.Deleted{{Object: old}} })
 			return f.RecoverSecret(ctx, "payments-prod", "old-key")
 		}, []string{"payments-prod", "Bring old-key back"}, 1},
+		"many new secrets": {func(f *fixture, ctx context.Context) (bool, error) {
+			f.pick = filepath.Join(f.folder, "many.csv")
+			if err := os.WriteFile(f.pick, []byte("name,value\nfirst,hunter2\nsecond,hunter2\napi-key-00,hunter2\n"), 0o600); err != nil {
+				return false, err
+			}
+			got, err := f.ImportSecrets(ctx, "payments-prod")
+			return got != nil, err
+		}, []string{"Create 2 secrets?", "payments-prod", "first, second", "api-key-00"}, 2},
 		"access": {func(f *fixture, ctx context.Context) (bool, error) { return f.GrantAccess(ctx, "payments-prod") },
 			[]string{"payments-prod", fakeazure.User, "Key Vault Secrets User", "Key Vault Reader"}, 2},
 		"the firewall": {func(f *fixture, ctx context.Context) (bool, error) {

@@ -8,6 +8,7 @@ import { DeletedDialog } from "./DeletedDialog";
 import { Details, type Removal } from "./Details";
 import { enter, shortcut, useKeys, useSearch, useWhen } from "./hooks";
 import * as Icon from "./icons";
+import { ImportDialog } from "./ImportDialog";
 import { id, kinds, plural, sorted, together, useItems, type Column, type Order } from "./items";
 import { SecretDialog, type Writing } from "./SecretDialog";
 import { typed } from "./Sidebar";
@@ -44,6 +45,7 @@ export function VaultView({ name, vault, active, visits, goal }: Props) {
   // Nobody can make sense of an order by something that is not there.
   const order = useMemo<Order>(() => (wish.by === "name" || columns.includes(wish.by) ? wish : { by: "name", down: false }), [wish, columns]);
   const [choosing, choose] = useState(false); // the columns
+  const [importing, setImporting] = useState(false);
   const [picked, pick] = useState("");
   const [sought, seek] = useState(goal); // until the user turns to something else
   const [writing, write] = useState<Writing | null>(null);
@@ -159,6 +161,10 @@ export function VaultView({ name, vault, active, visits, goal }: Props) {
     search.current?.focus();
   };
   const create = () => nothing || write({});
+  const many = () => {
+    write(null);
+    setImporting(true);
+  };
   // Nothing that the user was looking for before may hide what they have just made.
   const present = (secret: string) => {
     setQuery("");
@@ -363,7 +369,8 @@ export function VaultView({ name, vault, active, visits, goal }: Props) {
       {/* Not a part of the details, which can go away while the user types. */}
       {active && choosing && <ColumnsDialog close={() => choose(false)} />}
       {active && looking && <DeletedDialog vault={name} back={back} close={() => look(false)} />}
-      {active && writing && <SecretDialog vault={name} {...writing} saved={save} close={() => write(null)} />}
+      {active && writing && <SecretDialog vault={name} {...writing} saved={save} many={many} close={() => write(null)} />}
+      {active && importing && <ImportDialog vault={name} changed={refresh} close={() => setImporting(false)} />}
     </section>
   );
 }

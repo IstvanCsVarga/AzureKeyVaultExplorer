@@ -52,6 +52,8 @@ type Options struct {
 	// SavePath lets the user choose where to save a file with the given name.
 	// It is empty if they don't want to.
 	SavePath func(title, name string) (string, error)
+	// OpenPath does the same for a file to read, which ends in ext.
+	OpenPath func(title, ext string) (string, error)
 	Version  string
 	Demo     bool
 	Notice   string // something the user should know at the start

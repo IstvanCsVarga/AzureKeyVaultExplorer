@@ -25,6 +25,8 @@ type Props = Writing & {
   vault: string;
   /** saved gets what Azure has saved. It gets nothing if that is uncertain. */
   saved: (secret?: Item) => void;
+  /** many is for somebody who has them in a file. */
+  many: () => void;
   close: () => void;
 };
 
@@ -38,7 +40,7 @@ const wrong = (why: string | false) => (field: HTMLInputElement | HTMLTextAreaEl
 const reveal = (e: HTMLElement | null) => e?.scrollIntoView({ block: "nearest" });
 
 /** SecretDialog is where people type a new secret, a new version of one, or what describes a version. */
-export function SecretDialog({ vault, item, edit, older, saved, close }: Props) {
+export function SecretDialog({ vault, item, edit, older, saved, many, close }: Props) {
   const { session } = useContext(AppContext);
   const dates = edit ? item : undefined; // a new version starts without any
   const [name, setName] = useState(item?.name ?? "");
@@ -160,6 +162,11 @@ export function SecretDialog({ vault, item, edit, older, saved, close }: Props) 
           </div>
         )}
         <div className="buttons">
+          {!item && !busy && (
+            <button type="button" onClick={many}>
+              Import many from a file
+            </button>
+          )}
           <p role="status">{busy && "Saving…"}</p>
           <button type="button" onClick={cancel}>
             Cancel
