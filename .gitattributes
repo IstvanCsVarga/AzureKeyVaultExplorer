@@ -1,1 +1,3 @@
 * text=auto
+# A signature is for every byte.
+internal/update/testdata/* -text
