@@ -8,6 +8,8 @@ import (
 	"crypto/tls"
 	"crypto/x509"
 	"encoding/base64"
+	"encoding/pem"
+	"errors"
 	"fmt"
 	"slices"
 	"strings"
@@ -73,7 +75,7 @@ func (v *vaultClient) certificate(ctx context.Context, name, version string) (az
 }
 
 // readPrivate reads what Key Vault keeps for a certificate: PEM, or PKCS #12
-// without a password in base64.
+// without a password in base64. The certificates can be in any order.
 func readPrivate(secret string) (crypto.PrivateKey, []*x509.Certificate, error) {
 	if !strings.Contains(secret, "-----BEGIN ") {
 		raw, err := base64.StdEncoding.DecodeString(secret)
@@ -83,19 +85,25 @@ func readPrivate(secret string) (crypto.PrivateKey, []*x509.Certificate, error) 
 		key, first, others, err := pkcs12.DecodeChain(raw, "")
 		return key, append([]*x509.Certificate{first}, others...), err
 	}
-	pair, err := tls.X509KeyPair([]byte(secret), []byte(secret))
-	if err != nil {
-		return nil, nil, err
-	}
+	var key crypto.PrivateKey
 	var chain []*x509.Certificate
-	for _, der := range pair.Certificate {
-		c, err := x509.ParseCertificate(der)
-		if err != nil {
-			return nil, nil, err
+	err := errors.New("there is no certificate next to it")
+	for block, rest := pem.Decode([]byte(secret)); block != nil; block, rest = pem.Decode(rest) {
+		if block.Type != "CERTIFICATE" {
+			continue
+		}
+		c, err1 := x509.ParseCertificate(block.Bytes)
+		if err1 != nil {
+			return nil, nil, err1
 		}
 		chain = append(chain, c)
+		if key == nil {
+			var pair tls.Certificate
+			pair, err = tls.X509KeyPair(pem.EncodeToMemory(block), []byte(secret))
+			key = pair.PrivateKey
+		}
 	}
-	return pair.PrivateKey, chain, nil
+	return key, chain, err
 }
 
 func belongs(key crypto.PrivateKey, cert *x509.Certificate) bool {

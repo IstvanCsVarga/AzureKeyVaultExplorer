@@ -92,7 +92,9 @@ func TestPrivateCertificate(t *testing.T) {
 		"a PFX in the clear":  {big, nil, pfx(pkcs12.Passwordless, big.key, big.cert)},
 		"a PFX that starts with the root": {leaf, []*x509.Certificate{root.cert, intermediate.cert},
 			pfx(pkcs12.LegacyDES, leaf.key, root.cert, intermediate.cert, leaf.cert)},
-		"PEM":          {leaf, []*x509.Certificate{intermediate.cert, root.cert}, asPEM(leaf.key, leaf.cert, intermediate.cert, root.cert)},
+		"PEM": {leaf, []*x509.Certificate{intermediate.cert, root.cert}, asPEM(leaf.key, leaf.cert, intermediate.cert, root.cert)},
+		"PEM that starts with the root": {leaf, []*x509.Certificate{root.cert, intermediate.cert},
+			asPEM(leaf.key, root.cert, intermediate.cert, leaf.cert)},
 		"PEM with RSA": {rsaLeaf, nil, "Bag Attributes: none\r\n" + strings.ReplaceAll(asPEM(rsaLeaf.key, rsaLeaf.cert), "\n", "\r\n")},
 	} {
 		t.Run(name, func(t *testing.T) {
