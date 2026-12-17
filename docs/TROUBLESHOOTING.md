@@ -1,6 +1,6 @@
 # Troubleshooting
 
-If your problem is not here, [ask](https://github.com/IstvanCsVarga/AzureKeyVaultExplorer/discussions) or [report it](https://github.com/IstvanCsVarga/AzureKeyVaultExplorer/issues/new/choose). Never send the value of a secret along, also not in a picture.
+If your problem is not here, [ask](https://github.com/IstvanCsVarga/strongroom/discussions) or [report it](https://github.com/IstvanCsVarga/strongroom/issues/new/choose). Never send the value of a secret along, also not in a picture.
 
 - [Strongroom does not open](#strongroom-does-not-open)
 - [Signing in](#signing-in)

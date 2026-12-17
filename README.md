@@ -21,7 +21,7 @@ Your company does not have to register an app for it, and you do not need the Az
 
 ## Install
 
-Get the file for your computer from the [releases page](https://github.com/IstvanCsVarga/AzureKeyVaultExplorer/releases):
+Get the file for your computer from the [releases page](https://github.com/IstvanCsVarga/strongroom/releases):
 
 | Computer | File |
 |---|---|
@@ -58,7 +58,7 @@ sudo dnf install ./strongroom_*_amd64.rpm   # Fedora
 GitHub signs where every file was built. The [GitHub CLI](https://cli.github.com) checks that:
 
 ```sh
-gh attestation verify Strongroom-*.dmg --repo IstvanCsVarga/AzureKeyVaultExplorer
+gh attestation verify Strongroom-*.dmg --repo IstvanCsVarga/strongroom
 ```
 
 ## Sign in
@@ -110,7 +110,7 @@ Up to version 1, this was Key Vault Explorer, an app in C#. Strongroom is writte
 ## Help and contribute
 
 - [Troubleshooting](docs/TROUBLESHOOTING.md), also how to remove Strongroom without a trace
-- [Questions and ideas](https://github.com/IstvanCsVarga/AzureKeyVaultExplorer/discussions)
+- [Questions and ideas](https://github.com/IstvanCsVarga/strongroom/discussions)
 - [Building it yourself](docs/BUILDING.md) and [contributing](CONTRIBUTING.md)
 
 ## Thanks

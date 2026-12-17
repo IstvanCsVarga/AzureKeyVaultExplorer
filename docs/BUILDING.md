@@ -12,8 +12,8 @@ On Windows, use Git Bash for everything here.
 Get the code, and the tool of [Wails](https://wails.io) that builds it:
 
 ```sh
-git clone https://github.com/IstvanCsVarga/AzureKeyVaultExplorer.git
-cd AzureKeyVaultExplorer
+git clone https://github.com/IstvanCsVarga/strongroom.git
+cd strongroom
 go install "github.com/wailsapp/wails/v3/cmd/wails3@$(go list -m -f '{{.Version}}' github.com/wailsapp/wails/v3)"
 export PATH="$PATH:$(go env GOPATH)/bin"
 ```

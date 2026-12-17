@@ -11,7 +11,7 @@ description: |
   Desktop app for Azure Key Vault
   Finds vaults, shows and copies secrets, edits them, and exports keys and
   certificates.
-homepage: https://github.com/IstvanCsVarga/AzureKeyVaultExplorer
+homepage: https://github.com/IstvanCsVarga/strongroom
 license: MIT
 umask: 0o022
 rpm:

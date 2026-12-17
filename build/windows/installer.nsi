@@ -145,7 +145,7 @@ Section
   WriteRegStr HKCU "${UNINSTALL}" DisplayVersion "${VERSION}"
   WriteRegStr HKCU "${UNINSTALL}" DisplayIcon "$INSTDIR\strongroom.exe"
   WriteRegStr HKCU "${UNINSTALL}" Publisher "Strongroom contributors"
-  WriteRegStr HKCU "${UNINSTALL}" URLInfoAbout "https://github.com/IstvanCsVarga/AzureKeyVaultExplorer"
+  WriteRegStr HKCU "${UNINSTALL}" URLInfoAbout "https://github.com/IstvanCsVarga/strongroom"
   WriteRegStr HKCU "${UNINSTALL}" InstallLocation $INSTDIR
   WriteRegStr HKCU "${UNINSTALL}" UninstallString '"$INSTDIR\uninstall.exe"'
   WriteRegStr HKCU "${UNINSTALL}" QuietUninstallString '"$INSTDIR\uninstall.exe" /S'

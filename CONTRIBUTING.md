@@ -121,5 +121,5 @@ Things to keep in mind:
 
 ## Getting Help
 
-- Open a [Discussion](https://github.com/IstvanCsVarga/AzureKeyVaultExplorer/discussions) for questions
+- Open a [Discussion](https://github.com/IstvanCsVarga/strongroom/discussions) for questions
 - Tag issues with `help-wanted` or `good first issue` for contribution opportunities

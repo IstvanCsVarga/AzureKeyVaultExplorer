@@ -119,4 +119,4 @@ body:
     id: additional
     attributes:
       label: Additional Context
-      description: Screenshots, or what the app writes when it is [started from a terminal](https://github.com/IstvanCsVarga/AzureKeyVaultExplorer/blob/master/docs/TROUBLESHOOTING.md#the-log). That can name your vaults and your user ID, so read it first.
+      description: Screenshots, or what the app writes when it is [started from a terminal](https://github.com/IstvanCsVarga/strongroom/blob/master/docs/TROUBLESHOOTING.md#the-log). That can name your vaults and your user ID, so read it first.
