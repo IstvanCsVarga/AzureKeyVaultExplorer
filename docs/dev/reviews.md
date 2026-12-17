@@ -205,3 +205,29 @@ Two reviewers, working separately. The first found 6 problems, the second 16, an
 **Dropped.** Nothing.
 
 **What held.** Installing, starting and removing on fresh systems, the hardened runtime, the sandbox of the page, and what the workflows may do. A proxy only learned the host, and no password of a proxy got into an error. A locked keychain cost nobody their sign-in.
+
+## Before step 8: the whole app
+
+One reviewer, who found 7 problems. A second one had to stop early and reported nothing. Each problem was seen to happen here before anything was changed. Two of them came from the fixes of the review before.
+
+**Intent.** Somebody without `az` can do everything, and what the window says is true. The app stays right for days, while networks change, the computer sleeps and the sign-in runs out. The threat model holds where parts meet. No secret gets into a log, a file, a title, an error or a history. Thousands of vaults, 25,000 items in one, the largest values and an Azure that is busy are no trouble. The texts are true.
+
+**Fixed**
+
+| Finding | Severity | Fix |
+|---|---|---|
+| After a change of the network, every request waited three minutes on a dead connection, and trying again went to the same one. Over HTTP/1.1 it was a minute, once | medium | `TestConnectionsThatGoDead`, `TestConnectionsFromBeforeTheSleep` |
+| Behind a proxy, a change that the vault had saved could be reported as "something answers instead of Azure". It has to say that nobody knows | medium | `TestARequestThatWasSentIsNotTheProxysFault` |
+| A proxy that hung up once was called something that answers instead of Azure, and nothing was tried again | medium | `TestProxiesInTrouble` |
+| After connecting to the VPN, trying again still took the way around it | low | `TestTryingAgainTakesANewWay` |
+| After a start without a network the window said "try again", but nothing on it did | low | "a start without a network can be tried again" in `frontend/src/signin.test.tsx` |
+| In high contrast, nothing showed which vault of the list was open | low | "the open vault is marked in the list" in `frontend/src/vaults.test.tsx` |
+| Behind a proxy, a deleted vault and a mistyped name were reported as something that interferes | low | `TestProxiesInTrouble` |
+
+**Found while fixing this**
+
+- The app asks a vault three things at once. In 2 of 3,000 tries, one of them still caught the old connection when trying again, and took the others with it: `TestTryingAgainWithSeveralRequests`.
+
+**Dropped.** Nothing.
+
+**What held.** 25,000 secrets and 5,000 vaults. The check of the npm packages. What happens to the sign-in of another version. The checks of the clipboard, of exports and of the questions before a change. No password of a proxy got into an error.

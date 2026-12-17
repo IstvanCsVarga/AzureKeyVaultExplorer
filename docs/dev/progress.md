@@ -17,7 +17,7 @@ Each step ends with an adversarial review. Its verified findings are fixed befor
 - [x] 5. UI on demo data, including opening a vault by name. Tested in the real window on macOS and Linux; Windows follows in CI
 - [x] 6. Secret writes, exports, access fixes. Tested against a fake Azure, and in the real window on macOS and Linux; Windows follows in CI
 - [x] 7. Packaging, CI, docs, icon. The jobs for Linux, macOS, the checks and the installer pass here, step by step. They have not run on GitHub yet, and nothing has run on real Windows
-- [ ] 8. Real-vault check with the owner, then release
+- [ ] 8. Real-vault check with the owner, then release. The owner has had a build to sign in with since 2026-12-17
 - [ ] 9. Remove the C# code
 
 ## Waiting on the owner
