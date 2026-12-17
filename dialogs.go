@@ -88,3 +88,16 @@ func savePath(wails *application.App, window application.Window, title, name str
 	}
 	return path, err
 }
+
+// openPath lets the user choose a file to read that ends in ext. It is empty if
+// they don't want to.
+func openPath(wails *application.App, window application.Window, title, ext string) (string, error) {
+	path, err := wails.Dialog.OpenFileWithOptions(&application.OpenFileDialogOptions{
+		Title: title, Message: title, CanChooseFiles: true, ResolvesAliases: true, Window: window,
+		Filters: []application.FileFilter{{DisplayName: "*" + ext, Pattern: "*" + ext}},
+	}).PromptForSingleSelection()
+	if err != nil && err.Error() == "cancelled by user" { // what Wails says on Windows
+		return "", nil
+	}
+	return path, err
+}

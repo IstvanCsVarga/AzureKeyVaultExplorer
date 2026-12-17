@@ -26,3 +26,14 @@ func savePath(_ *application.App, _ application.Window, title, name string) (str
 	fmt.Printf("%s\n%s\n\n", title, path)
 	return path, err
 }
+
+// openPath chooses a new file with made-up secrets.
+func openPath(_ *application.App, _ application.Window, title, ext string) (string, error) {
+	dir, err := os.MkdirTemp("", "strongroom-demo-")
+	if err != nil {
+		return "", err
+	}
+	path := filepath.Join(dir, "secrets"+ext)
+	fmt.Printf("%s\n%s\n\n", title, path)
+	return path, os.WriteFile(path, []byte("name,value,content type\nsmtp-password,demo-1,\nsearch-api-key,demo-2,text/plain\nsearch-admin-key,demo-3,text/plain\n"), 0o600)
+}
