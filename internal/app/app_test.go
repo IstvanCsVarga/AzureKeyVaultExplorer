@@ -1001,14 +1001,23 @@ func TestSettings(t *testing.T) {
 	if got := f.Settings(); got.Theme != "dark" || got.ClipboardSeconds != 0 || !slices.Equal(got.Pins, []string{"payments-prod"}) {
 		t.Errorf("got %+v", got)
 	}
+	if got := f.Settings().Columns; !slices.Equal(got, []string{"expires", "updated"}) {
+		t.Errorf("starts with the columns %q", got)
+	}
+	for _, want := range [][]string{{"tags", "created"}, {}} {
+		if err := f.SetColumns(want); err != nil || !slices.Equal(f.Settings().Columns, want) || f.Settings().Columns == nil {
+			t.Errorf("set the columns %q: %v, %q", want, err, f.Settings().Columns)
+		}
+	}
 	for what, err := range map[string]error{
+		"column": f.SetColumns([]string{"expires", "value"}), "column twice": f.SetColumns([]string{"tags", "tags"}),
 		"theme": f.SetTheme("purple"), "negative": f.SetClipboardSeconds(-1), "too long": f.SetClipboardSeconds(3601), "pin": f.SetPinned("evil.example/", true),
 	} {
 		if err == nil {
 			t.Errorf("accepted a bad %s", what)
 		}
 	}
-	if got := f.Settings(); got.Theme != "dark" || got.ClipboardSeconds != 0 || len(got.Pins) != 1 {
+	if got := f.Settings(); got.Theme != "dark" || got.ClipboardSeconds != 0 || len(got.Pins) != 1 || len(got.Columns) != 0 {
 		t.Errorf("a refused value was kept: %+v", got)
 	}
 	if !slices.Equal(f.themes, []string{"dark"}) {
@@ -1068,6 +1077,8 @@ func TestEveryErrorIsMadeForTheWindow(t *testing.T) {
 				in = append(in, reflect.ValueOf("payments-prod"))
 			case arg.Kind() == reflect.String:
 				in = append(in, reflect.ValueOf("("))
+			case arg == reflect.TypeFor[[]string]():
+				in = append(in, reflect.ValueOf([]string{"("}))
 			case arg.Kind() == reflect.Int:
 				in = append(in, reflect.ValueOf(-1))
 			case arg.Kind() == reflect.Bool:

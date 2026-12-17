@@ -3,11 +3,12 @@ import { useContext, useEffect, useMemo, useRef, useState, type KeyboardEvent } 
 import type { Target } from "./address";
 import { Kind, problem as explain, Reason, service, type Item, type Vault } from "./api";
 import { AppContext } from "./context";
+import { ColumnsDialog } from "./ColumnsDialog";
 import { DeletedDialog } from "./DeletedDialog";
 import { Details, type Removal } from "./Details";
 import { enter, shortcut, useKeys, useSearch, useWhen } from "./hooks";
 import * as Icon from "./icons";
-import { id, kinds, plural, sorted, together, useItems, type Order } from "./items";
+import { id, kinds, plural, sorted, together, useItems, type Column, type Order } from "./items";
 import { SecretDialog, type Writing } from "./SecretDialog";
 import { typed } from "./Sidebar";
 import { Table, type TableHandle } from "./Table";
@@ -38,7 +39,11 @@ export function VaultView({ name, vault, active, visits, goal }: Props) {
   const [query, setQuery] = useState("");
   const [regex, setRegex] = useState(false);
   const [caseSensitive, setCaseSensitive] = useState(false);
-  const [order, setOrder] = useState<Order>({ by: "name", down: false });
+  const columns = app.settings.columns as Column[];
+  const [wish, setOrder] = useState<Order>({ by: "name", down: false });
+  // Nobody can make sense of an order by something that is not there.
+  const order = useMemo<Order>(() => (wish.by === "name" || columns.includes(wish.by) ? wish : { by: "name", down: false }), [wish, columns]);
+  const [choosing, choose] = useState(false); // the columns
   const [picked, pick] = useState("");
   const [sought, seek] = useState(goal); // until the user turns to something else
   const [writing, write] = useState<Writing | null>(null);
@@ -329,7 +334,7 @@ export function VaultView({ name, vault, active, visits, goal }: Props) {
         </div>
       ) : (
         <div className="contents">
-          <Table vault={name} items={shown} busy={busy} asked={asked} order={order} sort={setOrder} selected={selected} select={select} handle={table}>
+          <Table vault={name} items={shown} busy={busy} asked={asked} columns={columns} choose={() => choose(true)} order={order} sort={setOrder} selected={selected} select={select} handle={table}>
             {busy ? (
               <div className="skeleton">
                 <span className="unseen">Loading {name}…</span>
@@ -356,6 +361,7 @@ export function VaultView({ name, vault, active, visits, goal }: Props) {
         </div>
       )}
       {/* Not a part of the details, which can go away while the user types. */}
+      {active && choosing && <ColumnsDialog close={() => choose(false)} />}
       {active && looking && <DeletedDialog vault={name} back={back} close={() => look(false)} />}
       {active && writing && <SecretDialog vault={name} {...writing} saved={save} close={() => write(null)} />}
     </section>

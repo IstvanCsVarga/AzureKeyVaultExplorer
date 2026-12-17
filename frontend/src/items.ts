@@ -91,14 +91,25 @@ export function together(lists: Record<string, List>): Item[] {
 const byName = new Intl.Collator("en", { numeric: true, sensitivity: "base" }).compare;
 const time = (t: string | null) => (t ? Date.parse(t) : Infinity);
 
-export type Column = "name" | "expires" | "updated";
-export type Order = { by: Column; down: boolean };
+/** text puts what is empty last. */
+const text = (a: string, b: string) => Number(!a) - Number(!b) || byName(a, b);
+export const tagged = (i: Item) => Object.entries(i.tags ?? {}).map(([name, value]) => `${name}: ${value}`).join(", ");
+
+type Compare = (a: Item, b: Item) => number;
+/** columns are what a list can show besides the names, and how wide each one is where there is little room, and where there is more. */
+export const columns = {
+  expires: { label: "Expires", width: 160, wide: 200, compare: (a, b) => time(a.expires) - time(b.expires) },
+  updated: { label: "Updated", width: 116, wide: 116, compare: (a, b) => time(a.updated) - time(b.updated) },
+  created: { label: "Created", width: 116, wide: 116, compare: (a, b) => time(a.created) - time(b.created) },
+  type: { label: "Content type", width: 120, wide: 160, compare: (a, b) => text(a.contentType, b.contentType) },
+  tags: { label: "Tags", width: 140, wide: 240, compare: (a, b) => text(tagged(a), tagged(b)) },
+} satisfies Record<string, { label: string; width: number; wide: number; compare: Compare }>;
+
+export type Column = keyof typeof columns;
+export type Order = { by: Column | "name"; down: boolean };
 
 export function sorted(items: Item[], { by, down }: Order): Item[] {
-  const compare = {
-    name: (a: Item, b: Item) => byName(a.name, b.name),
-    expires: (a: Item, b: Item) => time(a.expires) - time(b.expires) || byName(a.name, b.name),
-    updated: (a: Item, b: Item) => time(a.updated) - time(b.updated) || byName(a.name, b.name),
-  }[by];
+  const first: Compare = by === "name" ? () => 0 : columns[by].compare;
+  const compare: Compare = (a, b) => first(a, b) || byName(a.name, b.name);
   return [...items].sort((a, b) => (down ? compare(b, a) : compare(a, b)));
 }

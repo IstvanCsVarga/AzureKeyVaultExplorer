@@ -398,7 +398,8 @@ type Settings struct {
 	Theme            string   `json:"theme"`
 	ClipboardSeconds int      `json:"clipboardSeconds"`
 	Pins             []string `json:"pins"`
-	AppID            string   `json:"appId"` // what SetApp has set, or empty
+	Columns          []string `json:"columns"` // of store.Columns
+	AppID            string   `json:"appId"`   // what SetApp has set, or empty
 	AppTenant        string   `json:"appTenant"`
 	Updates          string   `json:"updates"`
 	CanInstall       bool     `json:"canInstall"` // newer versions
@@ -410,7 +411,7 @@ type Settings struct {
 func (s *Service) Settings() Settings {
 	v := s.o.Store.Get()
 	app := app(v)
-	return Settings{v.Theme, v.ClipboardSeconds, v.Pins, app.ID, string(app.Tenant), v.Updates, s.canInstall(), s.o.Version, s.o.Demo, s.o.Notice}
+	return Settings{v.Theme, v.ClipboardSeconds, v.Pins, v.Columns, app.ID, string(app.Tenant), v.Updates, s.canInstall(), s.o.Version, s.o.Demo, s.o.Notice}
 }
 
 func (s *Service) SetTheme(theme string) error {
@@ -430,6 +431,16 @@ func (s *Service) SetClipboardSeconds(seconds int) error {
 		return s.fail(nil, fmt.Errorf("choose between 0 and %d seconds", store.MaxClipboardSeconds))
 	}
 	return s.fail(nil, s.o.Store.Update(func(v *store.Settings) { v.ClipboardSeconds = seconds }))
+}
+
+// SetColumns sets what a vault's list shows besides the names, and in which order.
+func (s *Service) SetColumns(columns []string) error {
+	for i, c := range columns {
+		if !slices.Contains(store.Columns, c) || slices.Contains(columns[:i], c) {
+			return s.fail(nil, fmt.Errorf("there is no column %q, or it is there twice", c))
+		}
+	}
+	return s.fail(nil, s.o.Store.Update(func(v *store.Settings) { v.Columns = append([]string{}, columns...) }))
 }
 
 func (s *Service) SetPinned(vault string, pinned bool) error {
