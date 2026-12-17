@@ -219,18 +219,24 @@ func (Value) MarshalJSON() ([]byte, error) {
 
 // SecretValue gets a secret. An empty version means the current one.
 func (c *Client) SecretValue(ctx context.Context, vault, name, version string) (Value, error) {
+	secret, _, err := c.TypedSecret(ctx, vault, name, version)
+	return secret, err
+}
+
+// TypedSecret also gets the content type that this version has.
+func (c *Client) TypedSecret(ctx context.Context, vault, name, version string) (secret Value, contentType string, err error) {
 	v, err := c.open(vault)
 	if err != nil {
-		return Value{}, err
+		return Value{}, "", err
 	}
 	if err := CheckItem(name, version); err != nil {
-		return Value{}, err
+		return Value{}, "", err
 	}
 	got, err := v.secrets.GetSecret(ctx, name, version, nil)
 	if err != nil {
-		return Value{}, hideAnswer(err)
+		return Value{}, "", hideAnswer(err)
 	}
-	return newValue(value(got.Value)), nil
+	return newValue(value(got.Value)), value(got.ContentType), nil
 }
 
 // hideAnswer keeps a secret out of an error. The SDK expects 200 and quotes any

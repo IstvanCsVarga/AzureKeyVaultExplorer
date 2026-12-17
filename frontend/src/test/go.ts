@@ -106,6 +106,7 @@ const company: Service = {
     contents[vault] = [...contents[vault], ...created.map((name) => item(Kind.Secret, name))];
     return { created, skipped: [], deleted: [], failed: "", problem: null };
   },
+  ExportSecrets: async (vault, names) => ({ file: `${vault}.csv`, saved: names!.length, left: null, formulas: 0, refused: "" }),
   ExportKey: async (_, name) => ({ file: `${name}.pem`, seconds: 0 }),
   ExportCertificate: async (_, name, _version, withKey) => ({ file: name + (withKey ? ".pfx" : ".crt"), seconds: withKey ? 30 : 0 }),
   CopyPassword: async () => 30,

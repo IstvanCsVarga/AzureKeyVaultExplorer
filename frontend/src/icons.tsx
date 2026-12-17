@@ -69,6 +69,7 @@ export const Columns = icon(<path d="M2.75 3.25h10.5v9.5H2.75zM6.25 3.25v9.5M9.7
 export const Chevron = icon(<path d="m4.5 6.25 3.5 3.5 3.5-3.5" />);
 export const Plus = icon(<path d="M8 3.25v9.5M3.25 8h9.5" />);
 export const Bin = icon(<path d="M2.75 4.25h10.5M6.25 4.25v-1.5h3.5v1.5M4 4.25l.6 8.1a1 1 0 0 0 1 .9h4.8a1 1 0 0 0 1-.9l.6-8.1M6.75 6.75v4M9.25 6.75v4" />);
+export const Download = icon(<path d="M8 2.5v7.25M4.75 6.75 8 10l3.25-3.25M2.75 10.75v1.5a1 1 0 0 0 1 1h8.5a1 1 0 0 0 1-1v-1.5" />);
 export const Check = icon(<path d="m3.25 8.5 3 3 6.5-7" />);
 export const Sliders = icon(
   <>

@@ -1,14 +1,14 @@
 import type { CancellablePromise } from "@wailsio/runtime";
 import { useContext, useEffect, useMemo, useRef, useState, type KeyboardEvent } from "react";
 import type { Target } from "./address";
-import { Kind, problem as explain, Reason, service, type Item, type Vault } from "./api";
+import { Kind, problem as explain, Reason, service, until, type Item, type Saved, type Vault } from "./api";
 import { AppContext } from "./context";
 import { ColumnsDialog } from "./ColumnsDialog";
 import { DeletedDialog } from "./DeletedDialog";
 import { Details, type Removal } from "./Details";
 import { enter, shortcut, useKeys, useSearch, useWhen } from "./hooks";
 import * as Icon from "./icons";
-import { ImportDialog } from "./ImportDialog";
+import { ImportDialog, some } from "./ImportDialog";
 import { id, kinds, plural, sorted, together, useItems, type Column, type Order } from "./items";
 import { SecretDialog, type Writing } from "./SecretDialog";
 import { typed } from "./Sidebar";
@@ -32,6 +32,15 @@ type Props = {
 /** Goal is an item whose address the user has given. Each visit is a new one, also to the same item. */
 export type Goal = Target & { vault: string; visit: number };
 
+/** report says what is in a file with secrets, and what to do about that. */
+function report({ file, saved, left, formulas, refused }: Saved) {
+  const text = [`${saved === 1 ? "1 secret was" : `${saved} secrets were`} saved in ${file}. Anyone who can open that file can read ${saved === 1 ? "it" : "them"}, so delete it when you are done.`];
+  if (left?.length) text.push(`Not in it: ${some(left)}.`);
+  if (formulas) text.push(`Excel would take ${formulas === 1 ? "1 value for a formula and run it" : `${formulas} values for formulas and run them`}, so open it in a text editor.`);
+  if (refused) text.push(`Strongroom could not import this file as it is: ${refused}.`);
+  return text.join(" ");
+}
+
 /** VaultView is an open vault. While another tab is active it stays, but hidden. */
 export function VaultView({ name, vault, active, visits, goal }: Props) {
   const app = useContext(AppContext);
@@ -51,7 +60,7 @@ export function VaultView({ name, vault, active, visits, goal }: Props) {
   const [writing, write] = useState<Writing | null>(null);
   const [saved, setSaved] = useState<Item>();
   const [removal, setRemoval] = useState<Removal | null>(null);
-  const [news, setNews] = useState<{ name: string; back?: boolean } | null>(null); // the last secret that the user has deleted, or brought back
+  const [news, setNews] = useState<{ text: string; bin?: boolean } | null>(null); // what has come of something that the user wanted
   const [looking, look] = useState(false); // at what was deleted
   const [made, setMade] = useState(""); // the last version that the user has added
   const [kept, keep] = useState<string[]>([]); // what they have changed since the last search, which may not find it any more
@@ -188,7 +197,7 @@ export function VaultView({ name, vault, active, visits, goal }: Props) {
       (yes) => {
         setRemoval(null);
         if (!yes) return;
-        setNews({ name: secret });
+        setNews({ text: `${secret} was deleted. For a while it can be brought back.`, bin: true });
         removed(secret);
         seek((old) => (old?.name.toLowerCase() === secret.toLowerCase() ? null : old)); // it is not missing
       },
@@ -203,7 +212,30 @@ export function VaultView({ name, vault, active, visits, goal }: Props) {
     refresh();
     if (!secret) return;
     present(secret);
-    setNews({ name: secret, back: true });
+    setNews({ text: `${secret} is back.` });
+  };
+  // What the list shows can be saved, once it is certain that it shows all.
+  const own = shown.filter((i) => i.kind === Kind.Secret && !i.managed).map((i) => i.name);
+  const [exporting, setExporting] = useState(false);
+  const canExport = own.length > 0 && settled && !problem && !exporting && !lists[Kind.Secret].busy && !lists[Kind.Secret].problem;
+  const asking = useRef<AbortController>(null);
+  useEffect(() => () => asking.current?.abort(), []);
+  const toFile = () => {
+    if (!canExport) return;
+    setExporting(true);
+    setNews(null);
+    const stop = (asking.current = new AbortController());
+    until(stop.signal, service.ExportSecrets(name, own)).then(
+      (done) => {
+        setExporting(false);
+        if (done) setNews({ text: report(done) });
+      },
+      (e) => {
+        if (stop.signal.aborted) return;
+        setExporting(false);
+        app.fail(e);
+      },
+    );
   };
   useKeys(
     active
@@ -239,6 +271,11 @@ export function VaultView({ name, vault, active, visits, goal }: Props) {
           <button title={`New secret (${shortcut("mod", "N")})`} onClick={create}>
             <Icon.Plus />
             New secret
+          </button>
+        )}
+        {!nothing && (
+          <button className="quiet" aria-label="Save secrets to a file" title="Save the secrets in the list to a file" aria-disabled={!canExport} onClick={toFile}>
+            <Icon.Download />
           </button>
         )}
         {!nothing && (
@@ -290,8 +327,8 @@ export function VaultView({ name, vault, active, visits, goal }: Props) {
         )}
         {news && (
           <p className="partly done">
-            <span>{news.back ? `${news.name} is back.` : `${news.name} was deleted. For a while it can be brought back.`}</span>
-            {!news.back && <button onClick={() => look(true)}>Deleted secrets</button>}
+            <span>{news.text}</span>
+            {news.bin && <button onClick={() => look(true)}>Deleted secrets</button>}
           </p>
         )}
         {problem ? <p className="partly">{capital(problem.message)}</p> : found && settled && <p className="unseen">{shown.length || "Nothing"} found</p>}
