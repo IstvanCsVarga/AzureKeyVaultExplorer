@@ -111,7 +111,8 @@ Things to keep in mind:
 - **Nothing changes in Azure without a question** in a dialog of the system.
 - `internal/` knows nothing about Wails. Only `internal/pressing` does, which presses keys and buttons for the tests.
 - The [threat model](docs/threat-model.md) lists every protection with the test that proves it. If your change touches one, update both.
-- Decisions and their reasons are in the [log](docs/dev/log.md).
+- Why something is the way it is: the code says it in comments and the commits in their messages. If neither does, ask in an issue.
+- Coding agents also read [AGENTS.md](AGENTS.md).
 
 ## Reporting Issues
 

@@ -465,3 +465,8 @@ $RECYCLE.BIN/
 /frontend/dist/
 /frontend/bindings/
 *.syso
+
+# Instructions and notes of one person's coding agent. AGENTS.md is for everybody
+/CLAUDE.md
+/CLAUDE.local.md
+/.claude/
