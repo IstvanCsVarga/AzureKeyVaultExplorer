@@ -95,8 +95,8 @@ The window is a web view. Treat it as the least trusted part of the app: it rend
 | R2 | Go and npm dependencies are locked with checksums. npm versions must be a week old, come from npm's registry under their own name, and may not run install scripts | E | done: `go.sum`, `frontend/.npmrc`, and `.github/npm-lock.mjs`, which CI runs and which noticed every lock file that was doctored as a test |
 | R3 | GitHub Actions are pinned to commits and get read-only tokens unless a job needs more. No build trusts a cache. The container in which a package is tried is pinned too, and cannot change the package | E | done: zizmor, which looks for holes in workflows, finds none |
 | R3a | Builds require a Go version without known vulnerabilities | E | done: `go.mod`, checked with govulncheck |
-| R4 | Every pull request runs vulnerability scans for Go and npm, and CodeQL. So does every Monday, because new findings come without a commit | E | done for pull requests: `build.yml` and `codeql.yml`. Mondays start once they are on `master` |
-| R5 | Releases ship with checksums and signed build provenance. A release starts as a draft, which somebody has to try and publish | F | partial: `release.yml` is written and has not run yet |
+| R4 | Every pull request runs vulnerability scans for Go and npm, and CodeQL. So does every Monday, because new findings come without a commit | E | done: `build.yml` and `codeql.yml` |
+| R5 | Releases ship with checksums and signed build provenance. A release starts as a draft, which somebody has to try and publish. After that, GitHub lets nobody change its files | F | done: `release.yml`, and immutable releases in the settings of the repository. For 2.0.0, every package had its signature and the right checksum |
 | R6 | The installer for Windows needs no administrator. If WebView2 is missing, it runs Microsoft's installer for it, whose signature CI checks | E, F | done: `TestInstaller` on Windows, and a step of `build.yml` for the signature |
 
 ## Known limits
