@@ -1,5 +1,5 @@
 import { useContext } from "react";
-import { Reason, type Problem } from "./api";
+import { Kind, Reason, type Problem } from "./api";
 import { AppContext, type App } from "./context";
 import { tenantName } from "./format";
 import * as Icon from "./icons";
@@ -7,8 +7,11 @@ import * as Icon from "./icons";
 export type Action = { label: string; run: () => void };
 type Help = { title: string; text: string; action?: Action };
 
+/** roleFor is what it takes to see things of a kind. */
+export const roleFor = (kind: Kind) => (kind === Kind.Key || kind === Kind.Certificate ? "Key Vault Reader" : "Key Vault Secrets User, or Key Vault Reader if you only need the names");
+
 /** help says what a problem means, also for saving something, and what the user can do about it. */
-export function help(p: Problem, vault: string, app: App, saving = false): Help {
+export function help(p: Problem, vault: string, app: App, saving = false, role = roleFor(Kind.Secret)): Help {
   const signIn = (label: string) => ({ label, run: () => app.signIn(p.signIn) });
   switch (p.reason) {
     case Reason.NoRole:
@@ -19,7 +22,7 @@ export function help(p: Problem, vault: string, app: App, saving = false): Help 
         };
       return {
         title: "You don't have access to this",
-        text: "The vault uses Azure roles, and none of yours allows this. Ask someone who manages it for the role Key Vault Secrets User, or Key Vault Reader if you only need the names. A new role can take ten minutes to work.",
+        text: `The vault uses Azure roles, and none of yours allows this. Ask someone who manages it for the role ${role}. A new role can take ten minutes to work.`,
       };
     case Reason.NoPolicy:
       if (saving)
@@ -107,13 +110,15 @@ type TroubleProps = {
   problem: Problem;
   vault?: string;
   saving?: boolean;
+  /** role is the one that it takes, if not the one for secrets. */
+  role?: string;
   /** fix is something that Strongroom can do about it here. */
   fix?: Action;
   retry?: () => void;
 };
 
-export function Trouble({ problem, vault = "", saving, fix, retry }: TroubleProps) {
-  const { title, text, action = fix } = help(problem, vault, useContext(AppContext), saving);
+export function Trouble({ problem, vault = "", saving, role, fix, retry }: TroubleProps) {
+  const { title, text, action = fix } = help(problem, vault, useContext(AppContext), saving, role);
   return (
     <div className="trouble" role="alert">
       <Icon.Warning />

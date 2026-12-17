@@ -9,7 +9,7 @@ import { id, kinds, plural, sorted, together, useItems, type Order } from "./ite
 import { SecretDialog, type Writing } from "./SecretDialog";
 import { typed } from "./Sidebar";
 import { Table, type TableHandle } from "./Table";
-import { capital, help, Trouble } from "./Trouble";
+import { capital, help, roleFor, Trouble } from "./Trouble";
 
 /** listed names kinds at the start of a sentence. */
 const listed = (these: Kind[]) => capital(these.map((k) => plural[k].toLowerCase()).join(" and "));
@@ -249,7 +249,7 @@ export function VaultView({ name, vault, active, visits }: Props) {
         </div>
       ) : refused ? (
         <div className="refused">
-          <Trouble problem={refused} vault={name} fix={fix} retry={refresh} />
+          <Trouble problem={refused} vault={name} role={roleFor(kind)} fix={fix} retry={refresh} />
         </div>
       ) : (
         <div className="contents">

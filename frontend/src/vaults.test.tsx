@@ -305,11 +305,29 @@ test("one kind without access does not hide the others", async () => {
     if (kind !== Kind.Secret) throw trouble(Reason.NoRole);
     return { items: contents[name].filter((i) => i.kind === kind), next: "" };
   });
-  const user = await open("payments-prod");
+  await open("payments-prod");
   await waitFor(() => expect(rows()).toHaveLength(3));
   expect(screen.getByText(/Keys and certificates are missing/)).toBeTruthy();
-  await user.click(screen.getByRole("button", { name: "Keys" }));
-  expect(screen.getByText(/Key Vault Secrets User/)).toBeTruthy();
+});
+
+test.each([
+  ["Secrets", Kind.Secret, "Key Vault Secrets User, or Key Vault Reader if you only need the names"],
+  ["Keys", Kind.Key, "Key Vault Reader"],
+  ["Certificates", Kind.Certificate, "Key Vault Reader"],
+])("the role for %s", async (name, missing, role) => {
+  go.Items.mockImplementation(async (vault, kind) => {
+    if (kind === missing) throw trouble(Reason.NoRole);
+    return { items: contents[vault].filter((i) => i.kind === kind), next: "" };
+  });
+  const user = await open("payments-prod");
+  await user.click(await screen.findByRole("button", { name }));
+  expect(screen.getByRole("alert").textContent).toContain(`Ask someone who manages it for the role ${role}. A new role`);
+});
+
+test("a vault that shows nothing asks for the role for secrets", async () => {
+  go.Items.mockRejectedValue(trouble(Reason.NoRole));
+  await open("payments-prod");
+  expect((await screen.findByRole("alert")).textContent).toContain("for the role Key Vault Secrets User, or Key Vault Reader if you only need the names.");
 });
 
 test("a vault without any access explains it once", async () => {

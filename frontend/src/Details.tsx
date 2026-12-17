@@ -7,7 +7,7 @@ import { shortcut, useKeys, useLoad, visible } from "./hooks";
 import * as Icon from "./icons";
 import type { Writing } from "./SecretDialog";
 import { typed } from "./Sidebar";
-import { Trouble } from "./Trouble";
+import { roleFor, Trouble } from "./Trouble";
 
 const pause = 150; // before loading, for people who hold an arrow key down
 
@@ -60,7 +60,7 @@ export function Details({ vault, item, again, made, write, close }: Props) {
       {item.kind === Kind.Secret && (
         <Value key={`${app.session.connection} ${version || current.created}`} vault={vault} name={item.name} version={version} older={older} />
       )}
-      {versions.problem && <Trouble problem={versions.problem} vault={vault} retry={versions.reload} />}
+      {versions.problem && <Trouble problem={versions.problem} vault={vault} role={roleFor(item.kind)} retry={versions.reload} />}
       {own && (
         <div className="titled">
           <h3>Properties</h3>
@@ -234,7 +234,7 @@ function KeyPart({ vault, name, version, again }: PartProps) {
   const key = useLoad(version || "current", () => service.KeyDetails(vault, name, version), { again, wait: pause });
   return (
     <>
-      {key.problem && <Trouble problem={key.problem} vault={vault} retry={key.reload} />}
+      {key.problem && <Trouble problem={key.problem} vault={vault} role={roleFor(Kind.Key)} retry={key.reload} />}
       {key.value && (
         <>
           <h3>Key</h3>
@@ -255,7 +255,7 @@ function CertificatePart({ vault, name, version, again }: PartProps) {
   const { value, problem, reload } = useLoad(version || "current", () => service.CertificateDetails(vault, name, version), { again, wait: pause });
   return (
     <>
-      {problem && <Trouble problem={problem} vault={vault} retry={reload} />}
+      {problem && <Trouble problem={problem} vault={vault} role={roleFor(Kind.Certificate)} retry={reload} />}
       {value && (
         <>
           <h3>Certificate</h3>
@@ -292,7 +292,7 @@ const PEM = ({ label, text }: { label: string; text: string }) =>
 function Files({ vault, files }: { vault: string; files: { label: string; save: () => CancellablePromise<Exported | null>; password?: boolean }[] }) {
   const app = useContext(AppContext);
   const [done, setDone] = useState<{ file: string; password?: boolean } | null>(null);
-  const [trouble, setTrouble] = useState<Problem | null>(null);
+  const [trouble, setTrouble] = useState<{ problem: Problem; password?: boolean } | null>(null);
   const [busy, setBusy] = useState(false);
   const asking = useRef<AbortController>(null);
   useEffect(() => () => asking.current?.abort(), []);
@@ -313,7 +313,7 @@ function Files({ vault, files }: { vault: string; files: { label: string; save: 
       (e) => {
         if (stop.signal.aborted) return;
         setBusy(false);
-        setTrouble(problem(e));
+        setTrouble({ problem: problem(e), password });
       },
     );
   };
@@ -326,7 +326,7 @@ function Files({ vault, files }: { vault: string; files: { label: string; save: 
           </button>
         ))}
       </div>
-      {trouble && <Trouble problem={trouble} vault={vault} />}
+      {trouble && <Trouble problem={trouble.problem} vault={vault} role={trouble.password ? "Key Vault Certificate User" : roleFor(Kind.Key)} />}
       <div role="status">
         {done && (
           <p>

@@ -968,6 +968,18 @@ test("a private key that Azure keeps to itself is not offered", async () => {
   expect(screen.queryByRole("button", { name: "Save with private key" })).toBeNull();
 });
 
+test("a missing role for details and files", async () => {
+  const refuse = trouble(Reason.NoRole);
+  const role = async () => (await screen.findByRole("alert")).textContent!.match(/for the role (.*?)\. A new role/)?.[1];
+  go.ExportCertificate.mockRejectedValue(refuse);
+  const user = await open("payments-prod", "pay");
+  await user.click(await screen.findByRole("button", { name: "Save with private key" }));
+  expect(await role()).toBe("Key Vault Certificate User");
+  go.KeyDetails.mockRejectedValue(refuse);
+  await user.click(screen.getByRole("row", { name: /^signing/ }));
+  expect(await role()).toBe("Key Vault Reader");
+});
+
 test("signing in again takes a solved problem away", async () => {
   go.ExportKey.mockRejectedValueOnce(trouble(Reason.SignIn, { signIn: "again" }));
   const user = await open("payments-prod", "signing");
