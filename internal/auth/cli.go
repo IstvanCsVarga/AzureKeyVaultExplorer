@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -85,12 +86,14 @@ func (c *cliCredential) GetToken(ctx context.Context, o policy.TokenRequestOptio
 	out, err := c.run(ctx, args...)
 	var exit *exec.ExitError
 	if errors.As(err, &exit) {
-		reason := strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(string(exit.Stderr)), "ERROR:"))
+		reason, offline := readCLIError(string(exit.Stderr))
 		if reason == "" {
 			reason = "the Azure CLI failed: " + exit.Error()
 		}
-		// az fails the same way if it is offline, but then does not suggest this.
-		if strings.Contains(reason, "az login") {
+		switch {
+		case offline:
+			return azcore.AccessToken{}, &net.OpError{Op: "the Azure CLI", Err: errors.New(reason)}
+		case strings.Contains(reason, "az login"):
 			return azcore.AccessToken{}, &SignInRequiredError{o, errors.New(reason)}
 		}
 		return azcore.AccessToken{}, errors.New(reason)
@@ -104,6 +107,18 @@ func (c *cliCredential) GetToken(ctx context.Context, o policy.TokenRequestOptio
 	}
 	tk.AccessToken = fresh
 	return fresh, nil
+}
+
+// readCLIError takes what is for people out of what az prints when it fails. A
+// failure that it does not expect comes with a traceback of Python's, also
+// having no network.
+func readCLIError(stderr string) (reason string, offline bool) {
+	reason, trace, found := strings.Cut(stderr, "\nTraceback (most recent call last):")
+	if _, text, ok := strings.Cut(reason, "Here is the traceback:"); ok && found {
+		reason = text
+	}
+	reason = strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(reason), "ERROR:"))
+	return reason, strings.Contains(trace, "\nrequests.exceptions.") // the library that az reaches Azure with
 }
 
 func parseCLIToken(out []byte) (azcore.AccessToken, error) {

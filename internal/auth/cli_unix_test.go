@@ -3,8 +3,10 @@
 package auth
 
 import (
+	"cmp"
 	"context"
 	"errors"
+	"net"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -76,14 +78,26 @@ func TestFromCLINotInstalled(t *testing.T) {
 
 // az fails the same way for everything, but names "az login" if that helps.
 func TestFromCLIFails(t *testing.T) {
+	// What az does not expect, such as having no network, it prints like this.
+	unexpected := func(kind, text string) string {
+		return "The command failed with an unexpected error. Here is the traceback:\nERROR: " + text + `
+Traceback (most recent call last):
+  File "/opt/homebrew/Cellar/azure-cli/2.81.0/libexec/lib/python3.12/site-packages/urllib3/connection.py", line 198, in _new_conn
+    sock = connection.create_connection(
+` + kind + ": " + text + "\nTo check existing issues, please visit: https://github.com/Azure/azure-cli/issues"
+	}
+	noNetwork := "HTTPSConnectionPool(host='login.microsoftonline.com', port=443): Max retries exceeded with url: /organizations/oauth2/v2.0/token"
+	noPermission := "[Errno 13] Permission denied: '/Users/ana/.azure/msal_token_cache.json'"
 	for _, tt := range []struct {
 		name, stderr string
 		signIn       bool
+		want         string // if not all of it
 	}{
-		{"not signed in", "Please run 'az login' to setup account.", true},
-		{"expired", "AADSTS70043: The refresh token has expired.\nRun the command below to authenticate interactively; additional arguments may be added as needed:\naz logout\naz login", true},
-		{"offline", "HTTPSConnectionPool(host='login.microsoftonline.com', port=443): Max retries exceeded", false},
-		{"broken", "/opt/homebrew/bin/az: line 2: python: No such file or directory", false},
+		{"not signed in", "Please run 'az login' to setup account.", true, ""},
+		{"expired", "AADSTS70043: The refresh token has expired.\nRun the command below to authenticate interactively; additional arguments may be added as needed:\naz logout\naz login", true, ""},
+		{"offline", unexpected("requests.exceptions.ConnectionError", noNetwork), false, "the Azure CLI: " + noNetwork},
+		{"not allowed to", unexpected("PermissionError", noPermission), false, noPermission},
+		{"broken", "/opt/homebrew/bin/az: line 2: python: No such file or directory", false, ""},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			calls := fakeAz(t, "cat >&2 <<'E'\nERROR: "+tt.stderr+"\nE\nexit 1")
@@ -92,8 +106,12 @@ func TestFromCLIFails(t *testing.T) {
 			if errors.As(err, &need) != tt.signIn {
 				t.Errorf("got %T, want a sign-in: %v", err, tt.signIn)
 			}
-			if err == nil || strings.TrimPrefix(err.Error(), "sign-in required: ") != tt.stderr {
-				t.Errorf("got %v, want az's own explanation %q", err, tt.stderr)
+			if want := cmp.Or(tt.want, tt.stderr); err == nil || strings.TrimPrefix(err.Error(), "sign-in required: ") != want {
+				t.Errorf("got %v, want az's own explanation %q", err, want)
+			}
+			var network net.Error
+			if errors.As(err, &network) != (tt.name == "offline") {
+				t.Errorf("got %T, which says the wrong thing about the network", err)
 			}
 			if n := len(calls()); n != 1 {
 				t.Errorf("az ran %d times for one failure", n)
