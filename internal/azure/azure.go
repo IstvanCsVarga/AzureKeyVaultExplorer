@@ -69,8 +69,8 @@ type Vault struct {
 	Location       string `json:"location"`
 }
 
-// Taken from Microsoft's samples for Resource Graph. Only the SDK's fake and
-// ours have run it here, so change it with care.
+// Taken from Microsoft's samples for Resource Graph. The tests only run it on
+// fakes, which do not understand it, so try a change on the real Azure.
 const vaultQuery = `resources
 | where type =~ 'microsoft.keyvault/vaults'
 | join kind=leftouter (resourcecontainers | where type =~ 'microsoft.resources/subscriptions' | project subscriptionId, subscription = name) on subscriptionId
