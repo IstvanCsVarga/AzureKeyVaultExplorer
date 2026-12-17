@@ -61,6 +61,31 @@ VIAddVersionKey LegalCopyright "MIT License"
   ${EndIf}
 !macroend
 
+; What Strongroom starts this with when it installs a new version by itself: it
+; is about to quit then, and /RESTART has it start again.
+Var update
+Var restart
+
+!macro readParameters
+  ${GetParameters} $0
+  ClearErrors
+  ${GetOptions} $0 /UPDATE $1
+  ${IfNot} ${Errors}
+    StrCpy $update 60 ; how often to try, twice in a second
+  ${EndIf}
+  ClearErrors
+  ${GetOptions} $0 /RESTART $1
+  ${IfNot} ${Errors}
+    StrCpy $restart yes
+  ${EndIf}
+!macroend
+
+!macro startAgain
+  ${If} $restart == yes
+    Exec '"$INSTDIR\strongroom.exe"'
+  ${EndIf}
+!macroend
+
 ; Windows does not let go of a program that runs.
 !macro whenClosed attempt
   ${Do}
@@ -68,6 +93,11 @@ VIAddVersionKey LegalCopyright "MIT License"
     !insertmacro ${attempt}
     ${IfNot} ${Errors}
       ${Break}
+    ${EndIf}
+    ${If} $update > 0
+      IntOp $update $update - 1
+      Sleep 500
+      ${Continue}
     ${EndIf}
     ${If} ${Cmd} 'MessageBox MB_RETRYCANCEL|MB_ICONEXCLAMATION "Strongroom is still open. Close it and try again." /SD IDCANCEL IDCANCEL'
       Abort "Strongroom is still open. Nothing has changed."
@@ -87,9 +117,11 @@ Function .onInstFailed
   !insertmacro deleteNewFiles
   SetOutPath $TEMP ; nobody can delete the folder that they are in
   RMDir $INSTDIR ; only if nothing is in it
+  !insertmacro startAgain ; the version that is still there
 FunctionEnd
 
 Function .onInit
+  !insertmacro readParameters
   ${IfNot} ${AtLeastWin10}
   ${OrIfNot} ${IsNativeAMD64}
   ${AndIfNot} ${IsNativeARM64}
@@ -153,6 +185,7 @@ Section
   WriteRegDWORD HKCU "${UNINSTALL}" NoRepair 1
   ${GetSize} $INSTDIR /S=0K $0 $1 $2
   WriteRegDWORD HKCU "${UNINSTALL}" EstimatedSize $0
+  !insertmacro startAgain
 SectionEnd
 
 ; Deletes by name, because the folder may hold something else.

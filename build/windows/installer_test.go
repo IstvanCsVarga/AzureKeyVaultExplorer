@@ -94,9 +94,22 @@ func TestInstaller(t *testing.T) {
 	if code := run(t, filepath.Join(folder, "uninstall.exe"), "/S", "_?="+folder); code != 2 {
 		t.Errorf("removing the open app ended with %d, want 2", code)
 	}
+	// As Strongroom does it by itself: the installer starts while the app is
+	// still about to quit, and starts the new one.
+	updated := make(chan int)
+	go func() { updated <- run(t, setup, "/S", "/UPDATE", "/RESTART") }()
+	time.Sleep(3 * time.Second)
 	postMessage.Call(window, 0x0010, 0, 0) // WM_CLOSE
 	if err := app.Wait(); err != nil {
 		t.Errorf("the app ended with %v", err)
+	}
+	if code := <-updated; code != 0 {
+		t.Errorf("an update while the app quits ended with %d", code)
+	}
+	window = findWindow(t, "Strongroom")
+	closeWindow(t, window)
+	if err := os.Remove(program); err != nil {
+		t.Errorf("the app has not quit: %v", err)
 	}
 
 	write(t, program, "an old version")
@@ -208,6 +221,24 @@ var (
 	findWindowW = user32.NewProc("FindWindowW")
 	postMessage = user32.NewProc("PostMessageW")
 )
+
+// closeWindow closes a window and waits until its program has ended.
+func closeWindow(t *testing.T, window uintptr) {
+	t.Helper()
+	var id uint32
+	if _, err := windows.GetWindowThreadProcessId(windows.HWND(window), &id); err != nil {
+		t.Fatal(err)
+	}
+	process, err := windows.OpenProcess(windows.SYNCHRONIZE, false, id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer windows.CloseHandle(process)
+	postMessage.Call(window, 0x0010, 0, 0) // WM_CLOSE
+	if event, err := windows.WaitForSingleObject(process, 60_000); err != nil || event != windows.WAIT_OBJECT_0 {
+		t.Errorf("the app does not quit: %d, %v", event, err)
+	}
+}
 
 func findWindow(t *testing.T, title string) uintptr {
 	t.Helper()
