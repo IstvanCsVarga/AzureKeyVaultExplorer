@@ -5,6 +5,7 @@ package main
 import (
 	"bufio"
 	"bytes"
+	"context"
 	"embed"
 	"fmt"
 	"io/fs"
@@ -200,6 +201,26 @@ func listen(t *testing.T) (address string, heard func() []string) {
 	}
 }
 
+// needAlerts skips a test on an Intel Mac that cannot make an empty alert either
+// when Apple's own osascript asks for one. GitHub's have no graphics, and there
+// macOS waits for minutes for the icon.
+func needAlerts(t *testing.T) {
+	t.Helper()
+	if runtime.GOOS != "darwin" || runtime.GOARCH != "amd64" {
+		return
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
+	defer cancel()
+	out, err := exec.CommandContext(ctx, "osascript", "-l", "JavaScript", "-e",
+		`ObjC.import("AppKit"); $.NSApplication.sharedApplication; $.NSAlert.alloc.init; "made"`).CombinedOutput()
+	if ctx.Err() != nil {
+		t.Skip("macOS itself cannot make an alert here in 20 seconds")
+	}
+	if err != nil || !strings.Contains(string(out), "made") {
+		t.Fatalf("%s, %v", out, err)
+	}
+}
+
 // watch starts the app with a page and returns what the page has said, by name,
 // once it is done. The app then runs until quit.
 func watch(t *testing.T, page, target string, each func(name string)) (said map[string]string, quit func() (logs string)) {
@@ -344,6 +365,7 @@ func TestTheAppInItsWindow(t *testing.T) {
 // private key only leaves it for a file with a password.
 func TestChangesInTheWindow(t *testing.T) {
 	needClipboard(t)
+	needAlerts(t)
 	folder := t.TempDir()
 	t.Setenv(testFolder, folder)
 	target := fmt.Sprintf("changes-%d", os.Getpid())
@@ -388,6 +410,7 @@ func TestChangesInTheWindow(t *testing.T) {
 // and no secret may end up in the log.
 func TestNothingLeavesTheWindow(t *testing.T) {
 	needClipboard(t)
+	needAlerts(t)
 	address, heard := listen(t)
 	known := 0
 	check := func(name string) {
