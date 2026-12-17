@@ -11,12 +11,12 @@ jobs:
     name: Build Windows
     runs-on: windows-latest
     steps:
-    - uses: actions/checkout@v4
+    - uses: actions/checkout@v7
     - name: Setup .NET
-      uses: actions/setup-dotnet@v4
+      uses: actions/setup-dotnet@v6
       with:
         dotnet-version: 10.0.x
-    - uses: actions/cache@v3
+    - uses: actions/cache@v6
       with:
           path: ~/.nuget/win-packages
           key: ${{ runner.os }}-nuget-${{ hashFiles('**/*.csproj') }}
@@ -31,7 +31,7 @@ jobs:
         Compress-Archive -Path ".\src\publish\*" -DestinationPath "KeyVaultExplorer-win-x64.zip"
       shell: pwsh
     - name: Upload Artifact
-      uses: actions/upload-artifact@v4
+      uses: actions/upload-artifact@v7
       with:
         name: KeyVaultExplorer-win-x64
         path: KeyVaultExplorer-win-x64.zip
@@ -40,12 +40,12 @@ jobs:
     name: Build Windows ARM
     runs-on: windows-latest
     steps:
-    - uses: actions/checkout@v4
+    - uses: actions/checkout@v7
     - name: Setup .NET
-      uses: actions/setup-dotnet@v4
+      uses: actions/setup-dotnet@v6
       with:
         dotnet-version: 10.0.x
-    - uses: actions/cache@v3
+    - uses: actions/cache@v6
       with:
           path: ~/.nuget/win-packages
           key: ${{ runner.os }}-nuget-${{ hashFiles('**/*.csproj') }}
@@ -60,7 +60,7 @@ jobs:
         Compress-Archive -Path ".\src\publish\*" -DestinationPath "KeyVaultExplorer-win-arm64.zip"
       shell: pwsh
     - name: Upload Artifact
-      uses: actions/upload-artifact@v4
+      uses: actions/upload-artifact@v7
       with:
         name: KeyVaultExplorer-win-arm64
         path: KeyVaultExplorer-win-arm64.zip
@@ -69,12 +69,12 @@ jobs:
     name: Build macOS Arm64
     runs-on: macos-latest
     steps:
-    - uses: actions/checkout@v4
+    - uses: actions/checkout@v7
     - name: Setup .NET
-      uses: actions/setup-dotnet@v4
+      uses: actions/setup-dotnet@v6
       with:
         dotnet-version: 10.0.x
-    - uses: actions/cache@v3
+    - uses: actions/cache@v6
       with:
           path: ~/.nuget/macos-arm-packages
           key: ${{ runner.os }}-armnuget-${{ hashFiles('**/*.csproj') }}
@@ -108,7 +108,7 @@ jobs:
         ditto -c -k --sequesterRsrc --keepParent "${APP_NAME}" "KeyVaultExplorer-macOS-arm64.zip"
       shell: bash
     - name: Upload Artifact
-      uses: actions/upload-artifact@v4
+      uses: actions/upload-artifact@v7
       with:
         name: KeyVaultExplorer-macOS-arm64
         path: KeyVaultExplorer-macOS-arm64.zip
@@ -117,12 +117,12 @@ jobs:
     name: Build Linux
     runs-on: ubuntu-24.04
     steps:
-    - uses: actions/checkout@v4
+    - uses: actions/checkout@v7
     - name: Setup .NET
-      uses: actions/setup-dotnet@v4
+      uses: actions/setup-dotnet@v6
       with:
         dotnet-version: 10.0.x
-    - uses: actions/cache@v3
+    - uses: actions/cache@v6
       with:
           path: ~/.nuget/linux-packages
           key: ${{ runner.os }}-nuget-${{ hashFiles('**/*.csproj') }}
@@ -135,7 +135,7 @@ jobs:
     - name: Create Package
       run: tar -czf KeyVaultExplorer-linux-x64.tar.gz -C src/publish .
     - name: Upload Artifact
-      uses: actions/upload-artifact@v4
+      uses: actions/upload-artifact@v7
       with:
         name: KeyVaultExplorer-linux-x64
         path: KeyVaultExplorer-linux-x64.tar.gz
@@ -145,9 +145,9 @@ jobs:
     needs: [ build_macos, build_windows, build_windows_arm, build_linux]
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - name: Download built artifacts
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v8
       - name: Generate release notes
         id: notes
         env:

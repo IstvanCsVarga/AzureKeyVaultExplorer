@@ -20,10 +20,10 @@ jobs:
     runs-on: windows-latest
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Configure Microsoft Store CLI
-        uses: microsoft/microsoft-store-apppublisher@v1.1
+        uses: microsoft/microsoft-store-apppublisher@v1.4
 
       - name: Reconfigure store credentials
         shell: pwsh
@@ -59,7 +59,7 @@ jobs:
   #   needs: debug_store_access
   #   steps:
   #     - name: Checkout repository
-  #       uses: actions/checkout@v4
+  #       uses: actions/checkout@v7
   #
   #     - name: Setup .NET
   #       uses: actions/setup-dotnet@v4
@@ -126,7 +126,7 @@ jobs:
   #         }
   #
   #     - name: Configure Microsoft Store CLI
-  #       uses: microsoft/microsoft-store-apppublisher@v1.1
+  #       uses: microsoft/microsoft-store-apppublisher@v1.4
   #
   #     - name: Reconfigure store credentials
   #       shell: pwsh
