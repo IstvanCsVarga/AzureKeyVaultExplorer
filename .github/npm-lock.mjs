@@ -8,7 +8,7 @@ const week = 7 * 24 * 60 * 60 * 1000;
 async function check([path, { version, resolved, integrity }]) {
   // An entry can also name another package, which the page would then get instead.
   const name = path.split("node_modules/").pop();
-  const { versions, time } = await (await fetch(`https://registry.npmjs.org/${name.replace("/", "%2f")}`)).json();
+  const { versions, time } = await (await fetch(`https://registry.npmjs.org/${encodeURIComponent(name)}`)).json();
   const { tarball, integrity: published } = versions?.[version]?.dist ?? {};
   if (!resolved || resolved !== tarball || integrity !== published) return `${path} ${version} is not what the registry has`;
   if (!(Date.now() - Date.parse(time[version]) > week)) return `${path} ${version} is from ${time[version]}`;
