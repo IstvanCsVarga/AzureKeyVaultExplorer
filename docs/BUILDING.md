@@ -73,6 +73,7 @@ This makes a `.dmg` on macOS, and a `.deb` and an `.rpm` on Linux, all in `bin`.
 2. Sign it with the owner's key: `build/sign.sh v2.0.0 ~/.ssh/strongroom-release`. Do that in the clone that you have tagged: it downloads the files, and only signs if GitHub has built all of them from your commit.
 3. Try these files.
 4. Write in the notes what is new for people, and publish the draft. From then on, Strongroom tells everybody about it, and installs it for those who want that.
+5. Put the new version and the checksum of the `.dmg` into `Casks/strongroom.rb` of the [tap for Homebrew](https://github.com/IstvanCsVarga/homebrew-tap).
 
 Without the signature, nobody hears of a release.
 
