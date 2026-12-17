@@ -50,6 +50,7 @@ func (f *fixture) visits(t *testing.T, vault string) map[string]error {
 	_, remove := f.DeleteSecret(ctx, vault, "a")
 	_, removed := f.DeletedSecrets(ctx, vault)
 	_, many := f.ImportSecrets(ctx, vault)
+	_, save := f.ExportSecrets(ctx, vault, []string{"a"})
 	_, recoverIt := f.RecoverSecret(ctx, vault, "a")
 	_, exportKey := f.ExportKey(ctx, vault, "a", "")
 	_, exportCertificate := f.ExportCertificate(ctx, vault, "a", "", false)
@@ -60,7 +61,7 @@ func (f *fixture) visits(t *testing.T, vault string) map[string]error {
 		"Items": items, "Versions": versions, "Reveal": reveal, "Copy": copied, "KeyDetails": key, "CertificateDetails": certificate,
 		"OpenPortal": f.OpenPortal(ctx, vault, azure.Secret, "a"), "OpenPortal of the vault": f.OpenPortal(ctx, vault, "", ""),
 		"SaveSecret": create, "SaveSecret with a version": set, "SaveProperties": update, "ExportKey": exportKey,
-		"DeleteSecret": remove, "DeletedSecrets": removed, "ImportSecrets": many, "RecoverSecret": recoverIt,
+		"DeleteSecret": remove, "DeletedSecrets": removed, "ImportSecrets": many, "ExportSecrets": save, "RecoverSecret": recoverIt,
 		"ExportCertificate": exportCertificate, "ExportCertificate with its key": exportPrivate, "GrantAccess": grant, "AllowAddress": allow,
 	}
 }

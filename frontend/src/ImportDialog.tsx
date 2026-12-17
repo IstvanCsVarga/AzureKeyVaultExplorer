@@ -10,7 +10,8 @@ type Props = {
   close: () => void;
 };
 
-const some = (names: string[]) => (names.length > 12 ? `${names.slice(0, 12).join(", ")} and ${names.length - 12} more` : names.join(", "));
+/** some lists the first names. */
+export const some = (names: string[]) => (names.length > 12 ? `${names.slice(0, 12).join(", ")} and ${names.length - 12} more` : names.join(", "));
 
 /** ImportDialog creates the secrets in a file. Go has the user choose it, and reads it: the page never gets to see any of it. */
 export function ImportDialog({ vault, changed, close }: Props) {

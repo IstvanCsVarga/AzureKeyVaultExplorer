@@ -28,7 +28,7 @@ The last one opens windows, presses keys and uses the clipboard. Ask before you 
 Strongroom holds tokens that can act as the user across Azure. The [threat model](docs/threat-model.md) lists every protection with the test that proves it. If you change one, update both.
 
 - The page is not trusted. It may call the service in `internal/app` and nothing else, and Go checks everything that it sends.
-- Tokens never leave Go. A secret only goes to the page when the user wants to see it, and never into a log, an error, a title or a file.
+- Tokens never leave Go. A secret only goes to the page when the user wants to see it, and never into a log, an error or a title. It only goes into a file if the user has said yes to that in a dialog of the system.
 - All requests go through `internal/egress`. One client only reaches Azure, the other one only the releases on GitHub, and that one never gets a token.
 - Nothing changes in Azure without a yes in a dialog of the system.
 - `az` only gets plain letters, digits and `._:/-`. On Windows it is a batch file, so a shell reads its arguments.

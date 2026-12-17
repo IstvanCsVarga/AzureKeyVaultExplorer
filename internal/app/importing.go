@@ -22,6 +22,8 @@ const (
 	valueSize   = 25 << 10 // what Azure takes
 )
 
+var errMeanwhile = errors.New("you have signed in to something else meanwhile")
+
 // entry is a secret in a file.
 type entry struct{ name, value, contentType string }
 
@@ -120,7 +122,7 @@ func (s *Service) ImportSecrets(ctx context.Context, vault string) (*Imported, e
 		}
 		now, err := s.current()
 		if err == nil && now != c {
-			err = errors.New("you have signed in to something else meanwhile")
+			err = errMeanwhile
 		}
 		if err == nil {
 			_, err = c.azure.CreateSecret(ctx, vault, e.name, e.value, azure.Properties{Enabled: true, ContentType: e.contentType})
@@ -162,9 +164,14 @@ func readSecrets(path string) ([]entry, error) {
 	if inPath := (*fs.PathError)(nil); errors.As(err, &inPath) {
 		err = inPath.Err
 	}
-	switch {
-	case err != nil:
+	if err != nil {
 		return nil, fmt.Errorf("the file cannot be read: %w", err)
+	}
+	return parseSecrets(b)
+}
+
+func parseSecrets(b []byte) ([]entry, error) {
+	switch {
 	case len(b) > importSize:
 		return nil, fmt.Errorf("the file is larger than %d MB", importSize>>20)
 	case !utf8.Valid(b):
