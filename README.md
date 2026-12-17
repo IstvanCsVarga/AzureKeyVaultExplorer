@@ -36,7 +36,13 @@ Version 2.0.0 cannot do any of this yet. To hear of new ones, choose **Watch**, 
 
 ### macOS
 
-Open the disk image and drag Strongroom to Applications. It is not signed with a certificate from Apple yet, so macOS refuses to open it the first time:
+Open the disk image and drag Strongroom to Applications. Or use [Homebrew](https://brew.sh):
+
+```sh
+brew install --cask istvancsvarga/tap/strongroom
+```
+
+Strongroom is not signed with a certificate from Apple yet, so macOS refuses to open it the first time:
 
 1. Open Strongroom. When macOS says that it cannot check the app, choose **Done**.
 2. In System Settings, go to **Privacy & Security** and scroll down to **Security**. Choose **Open Anyway** next to Strongroom. The button is there for about an hour.
