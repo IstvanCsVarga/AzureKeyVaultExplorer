@@ -73,6 +73,11 @@ export function useItems(vault: string, connection: number) {
       if (secret) setSecrets((old) => ({ ...old, items: [...old.items.filter((i) => i.name !== secret.name), secret] }));
       refresh();
     },
+    /** removed takes a secret out of the list that Azure has just deleted, and reads everything again. */
+    removed: (name: string) => {
+      setSecrets((old) => ({ ...old, items: old.items.filter((i) => i.name !== name) }));
+      refresh();
+    },
   };
 }
 

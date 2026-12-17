@@ -88,6 +88,18 @@ const company: Service = {
   }),
   SaveSecret: async (_, name, _value, _from, p) => item(Kind.Secret, name, { ...p, version: "3".repeat(32), created: days(0), updated: days(0) }),
   SaveProperties: async (vault, name, version, _from, to) => ({ ...contents[vault].find((i) => i.kind === Kind.Secret && i.name === name)!, ...to, version, updated: days(0) }),
+  DeleteSecret: async (vault, name) => {
+    contents[vault] = contents[vault].filter((i) => i.kind !== Kind.Secret || i.name !== name);
+    return true;
+  },
+  DeletedSecrets: async () => [
+    { name: "old-login", deleted: days(-3), until: days(87) },
+    { name: "older-login", deleted: days(-80), until: null },
+  ],
+  RecoverSecret: async (vault, name) => {
+    contents[vault] = [...contents[vault], item(Kind.Secret, name)];
+    return true;
+  },
   ExportKey: async (_, name) => ({ file: `${name}.pem`, seconds: 0 }),
   ExportCertificate: async (_, name, _version, withKey) => ({ file: name + (withKey ? ".pfx" : ".crt"), seconds: withKey ? 30 : 0 }),
   CopyPassword: async () => 30,

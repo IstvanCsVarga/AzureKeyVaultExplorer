@@ -156,7 +156,7 @@ export function SecretDialog({ vault, item, edit, older, saved, close }: Props) 
         </fieldset>
         {trouble && (
           <div ref={reveal}>
-            <Trouble problem={trouble} vault={vault} saving />
+            <Trouble problem={trouble} vault={vault} change="save" />
           </div>
         )}
         <div className="buttons">

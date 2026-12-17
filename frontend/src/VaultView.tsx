@@ -1,9 +1,10 @@
 import type { CancellablePromise } from "@wailsio/runtime";
 import { useContext, useEffect, useMemo, useRef, useState, type KeyboardEvent } from "react";
 import type { Target } from "./address";
-import { Kind, Reason, service, type Item, type Vault } from "./api";
+import { Kind, problem as explain, Reason, service, type Item, type Vault } from "./api";
 import { AppContext } from "./context";
-import { Details } from "./Details";
+import { DeletedDialog } from "./DeletedDialog";
+import { Details, type Removal } from "./Details";
 import { enter, shortcut, useKeys, useSearch, useWhen } from "./hooks";
 import * as Icon from "./icons";
 import { id, kinds, plural, sorted, together, useItems, type Order } from "./items";
@@ -32,7 +33,7 @@ export type Goal = Target & { vault: string; visit: number };
 /** VaultView is an open vault. While another tab is active it stays, but hidden. */
 export function VaultView({ name, vault, active, visits, goal }: Props) {
   const app = useContext(AppContext);
-  const { lists, again, refresh, changed } = useItems(name, app.session.connection);
+  const { lists, again, refresh, changed, removed } = useItems(name, app.session.connection);
   const [kind, setKind] = useState(Kind.$zero);
   const [query, setQuery] = useState("");
   const [regex, setRegex] = useState(false);
@@ -42,6 +43,9 @@ export function VaultView({ name, vault, active, visits, goal }: Props) {
   const [sought, seek] = useState(goal); // until the user turns to something else
   const [writing, write] = useState<Writing | null>(null);
   const [saved, setSaved] = useState<Item>();
+  const [removal, setRemoval] = useState<Removal | null>(null);
+  const [news, setNews] = useState<{ name: string; back?: boolean } | null>(null); // the last secret that the user has deleted, or brought back
+  const [looking, look] = useState(false); // at what was deleted
   const [made, setMade] = useState(""); // the last version that the user has added
   const [kept, keep] = useState<string[]>([]); // what they have changed since the last search, which may not find it any more
   const search = useRef<HTMLInputElement>(null);
@@ -61,12 +65,15 @@ export function VaultView({ name, vault, active, visits, goal }: Props) {
   const select = (id: string) => {
     seek(null);
     pick(id);
+    setRemoval((old) => (old?.problem ? null : old));
+    setNews(null);
   };
   const item = shown.find((i) => id(i) === selected);
   const lost = sought && !target && ![sought.kind, Kind.Certificate].some((k) => lists[k].busy || lists[k].problem);
   useEffect(() => {
     if (!goal) return;
     seek(goal);
+    pick("");
     setQuery("");
     setKind(Kind.$zero);
     keep([]);
@@ -147,6 +154,12 @@ export function VaultView({ name, vault, active, visits, goal }: Props) {
     search.current?.focus();
   };
   const create = () => nothing || write({});
+  // Nothing that the user was looking for before may hide what they have just made.
+  const present = (secret: string) => {
+    setQuery("");
+    if (kind !== Kind.Secret) setKind(Kind.$zero);
+    select(`${Kind.Secret}/${secret}`);
+  };
   const save = (secret?: Item) => {
     const { item, edit, older } = writing!;
     setSaved(secret);
@@ -154,10 +167,32 @@ export function VaultView({ name, vault, active, visits, goal }: Props) {
     if (item) keep([...kept, id(item)]);
     if (secret && item && !edit) setMade(secret.version);
     if (!secret || item) return;
-    // Nothing that the user was looking for before may hide a new secret.
-    setQuery("");
-    if (kind !== Kind.Secret) setKind(Kind.$zero);
-    select(id(secret));
+    present(secret.name);
+  };
+  // Go asks the user before it deletes anything.
+  const remove = (secret: string) => {
+    if (removal && !removal.problem) return;
+    setRemoval({ name: secret });
+    service.DeleteSecret(name, secret).then(
+      (yes) => {
+        setRemoval(null);
+        if (!yes) return;
+        setNews({ name: secret });
+        removed(secret);
+        seek((old) => (old?.name.toLowerCase() === secret.toLowerCase() ? null : old)); // it is not missing
+      },
+      (e) => {
+        const problem = explain(e);
+        setRemoval({ name: secret, problem });
+        if (problem.reason === Reason.Unsure) refresh();
+      },
+    );
+  };
+  const back = (secret?: string) => {
+    refresh();
+    if (!secret) return;
+    present(secret);
+    setNews({ name: secret, back: true });
   };
   useKeys(
     active
@@ -193,6 +228,11 @@ export function VaultView({ name, vault, active, visits, goal }: Props) {
           <button title={`New secret (${shortcut("mod", "N")})`} onClick={create}>
             <Icon.Plus />
             New secret
+          </button>
+        )}
+        {!nothing && (
+          <button className="quiet" aria-label="Deleted secrets" title="Deleted secrets" onClick={() => look(true)}>
+            <Icon.Bin />
           </button>
         )}
         <button ref={reload} className="quiet" aria-label="Refresh" title={`Refresh (${shortcut("mod", "R")})`} data-busy={busy} onClick={refresh}>
@@ -235,6 +275,12 @@ export function VaultView({ name, vault, active, visits, goal }: Props) {
         {saved && (
           <p key={saved.updated} className="unseen">
             {saved.name} was saved
+          </p>
+        )}
+        {news && (
+          <p className="partly done">
+            <span>{news.back ? `${news.name} is back.` : `${news.name} was deleted. For a while it can be brought back.`}</span>
+            {!news.back && <button onClick={() => look(true)}>Deleted secrets</button>}
           </p>
         )}
         {problem ? <p className="partly">{capital(problem.message)}</p> : found && settled && <p className="unseen">{shown.length || "Nothing"} found</p>}
@@ -306,10 +352,11 @@ export function VaultView({ name, vault, active, visits, goal }: Props) {
               )
             )}
           </Table>
-          {active && item && <Details key={`${selected} ${sought?.visit ?? ""}`} version={sought?.version} vault={name} item={item} again={again} made={made} write={write} close={() => select("")} />}
+          {active && item && <Details key={`${selected} ${sought?.visit ?? ""}`} version={sought?.version} vault={name} item={item} again={again} made={made} write={write} remove={() => remove(item.name)} removal={removal?.name === item.name ? removal : undefined} close={() => select("")} />}
         </div>
       )}
       {/* Not a part of the details, which can go away while the user types. */}
+      {active && looking && <DeletedDialog vault={name} back={back} close={() => look(false)} />}
       {active && writing && <SecretDialog vault={name} {...writing} saved={save} close={() => write(null)} />}
     </section>
   );

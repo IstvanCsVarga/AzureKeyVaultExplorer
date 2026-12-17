@@ -15,6 +15,7 @@
 - **Copy a secret without showing it.** The clipboard is cleared after 30 seconds, or after a time that you choose.
 - **See secrets, keys and certificates** with their versions, dates and tags. Search forgives typos, and takes regular expressions.
 - **Create and change secrets.** Strongroom can make up a strong value for you. Save certificates as files, also as a `.pfx` with the private key.
+- **Delete secrets, and bring them back.** Strongroom only deletes what Azure still keeps for a while.
 - **Learn why a vault refuses you.** If you manage it, you can give yourself access, or let your address through its firewall, right there.
 
 Your company does not have to register an app for it, though [it can](docs/TROUBLESHOOTING.md#signing-in), and you do not need the Azure CLI.
@@ -86,7 +87,7 @@ What you can do in a vault depends on your roles there:
 |---|---|
 | see a vault in the list | any role that can read it in the Azure portal, such as Reader |
 | read secrets | Key Vault Secrets User |
-| create and change secrets | Key Vault Secrets Officer |
+| create, change, delete and bring back secrets | Key Vault Secrets Officer |
 | see keys and certificates | Key Vault Reader |
 | save a certificate with its private key | Key Vault Certificate User |
 

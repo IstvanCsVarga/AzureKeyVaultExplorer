@@ -177,6 +177,9 @@ func payments(v *fakeazure.Vault) {
 		}),
 		made("smtp-password", "", password, 501),
 	}
+	for name, ago := range map[string]int{"orders-db-password-2023": 3, "fraud-api-token-test": 41} {
+		v.Deleted = append(v.Deleted, &fakeazure.Deleted{Object: made(name, "", password, 700), At: days(-ago)})
+	}
 	v.Keys = []*fakeazure.Object{
 		key("card-data-encryption", 700, 335),
 		with(key("receipt-signing", 150), func(v *fakeazure.Version) { v.Expires = days(215) }),

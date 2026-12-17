@@ -135,10 +135,10 @@ func TestCreateSecretNeedsToKnow(t *testing.T) {
 
 func TestCreateSecretWithADeletedName(t *testing.T) {
 	v := vault("myvault")
-	v.Deleted = []string{"a"}
+	v.Deleted = []*fakeazure.Deleted{{Object: secret("a")}}
 	client, _ := connect(fakeazure.New(v))
 	_, err := client.CreateSecret(t.Context(), "myvault", "a", "new", Properties{Enabled: true})
-	if p := Explain(err); p == nil || !strings.Contains(p.Message, "deleted but recoverable") {
+	if p := Explain(err); p == nil || p.Reason != Deleted || !strings.Contains(p.Message, "deleted but recoverable") {
 		t.Errorf("got %+v", p)
 	}
 }
@@ -377,7 +377,9 @@ func TestWritesAreRefused(t *testing.T) {
 	_, err1 := client.CreateSecret(t.Context(), "myvault", "b", "new", Properties{Enabled: true})
 	_, err2 := client.AddVersion(t.Context(), "myvault", "a", "new", Properties{Enabled: true}, Properties{Enabled: true})
 	_, err3 := client.UpdateSecret(t.Context(), "myvault", "a", version, Properties{Enabled: true}, Properties{})
-	for i, err := range []error{err1, err2, err3} {
+	err4 := client.DeleteSecret(t.Context(), "myvault", "a", Deletable{1, 90})
+	err5 := client.RecoverSecret(t.Context(), "myvault", "a")
+	for i, err := range []error{err1, err2, err3, err4, err5} {
 		if p := Explain(err); p == nil || p.Reason != NoRole {
 			t.Errorf("%d: got %+v", i, p)
 		}
@@ -415,7 +417,10 @@ func TestWritesCheckNames(t *testing.T) {
 		}
 		_, err2 := client.AddVersion(t.Context(), tt[0], tt[1], "x", Properties{}, Properties{})
 		_, err3 := client.CreateSecret(t.Context(), tt[0], tt[1], "x", Properties{})
-		if err2 == nil || err3 == nil {
+		err4 := client.DeleteSecret(t.Context(), tt[0], tt[1], Deletable{})
+		err5 := client.RecoverSecret(t.Context(), tt[0], tt[1])
+		_, err6 := client.Deletable(t.Context(), tt[0], tt[1])
+		if err2 == nil || err3 == nil || err4 == nil || err5 == nil || err6 == nil {
 			t.Errorf("wrote %v", tt)
 		}
 	}
@@ -432,7 +437,7 @@ type losing struct {
 }
 
 func writes(r *http.Request) bool {
-	return r.Header.Get("Authorization") != "" && (r.Method == http.MethodPut || r.Method == http.MethodPatch)
+	return r.Header.Get("Authorization") != "" && r.Method != http.MethodGet && !strings.Contains(r.URL.Path, "ResourceGraph")
 }
 
 func (l *losing) RoundTrip(r *http.Request) (*http.Response, error) {
@@ -470,8 +475,10 @@ func TestChangesWithoutAnAnswer(t *testing.T) {
 		"UpdateSecret with tags": {func(c *Client, _ Vault) error {
 			return item(c.UpdateSecret(t.Context(), "myvault", "a", version, on, Properties{Enabled: true, Tags: map[string]string{"a": "b"}}))
 		}, true, false},
-		"GrantReading": {func(c *Client, v Vault) error { return c.GrantReading(t.Context(), v, user) }, true, true},
-		"AllowAddress": {func(c *Client, v Vault) error { return c.AllowAddress(t.Context(), v, fakeazure.Address) }, true, false},
+		"DeleteSecret":  {func(c *Client, _ Vault) error { return c.DeleteSecret(t.Context(), "myvault", "a", Deletable{1, 90}) }, true, false},
+		"RecoverSecret": {func(c *Client, _ Vault) error { return c.RecoverSecret(t.Context(), "myvault", "old") }, false, false},
+		"GrantReading":  {func(c *Client, v Vault) error { return c.GrantReading(t.Context(), v, user) }, true, true},
+		"AllowAddress":  {func(c *Client, v Vault) error { return c.AllowAddress(t.Context(), v, fakeazure.Address) }, true, false},
 	} {
 		for how, tt := range map[string]struct {
 			status int
@@ -493,6 +500,7 @@ func TestChangesWithoutAnAnswer(t *testing.T) {
 				v := vault("myvault")
 				v.RBAC, v.Network = new(true), network()
 				v.Secrets = []*fakeazure.Object{secret("a", &fakeazure.Version{ID: version, Value: "x"})}
+				v.Deleted = []*fakeazure.Deleted{{Object: secret("old")}}
 				az := &losing{Azure: fakeazure.New(v), lost: func(*http.Request) bool { return false }}
 				client := New(&fakeCredential{}, egress.New(az))
 				client.options.Retry.RetryDelay = time.Millisecond
