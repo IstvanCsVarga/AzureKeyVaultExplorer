@@ -19,7 +19,7 @@ The last one opens windows, presses keys and uses the clipboard. Ask before you 
 
 - Write the failing test first. A test that passes whatever the code does is worth nothing, so break the code once and see it fail.
 - Never use a real vault, account or secret. The demo and all tests run against `internal/fakeazure`.
-- Change only what the task needs. `src` is the C# app of version 1 and gets no changes.
+- Change only what the task needs.
 - No new dependency without asking. Every package is one more to trust.
 - Do not commit notes, plans or logs of your work, nor instructions that are only for you. `CLAUDE.md` and `.claude/` are ignored for that reason.
 

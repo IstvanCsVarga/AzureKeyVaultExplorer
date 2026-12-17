@@ -105,7 +105,7 @@ The [threat model](docs/threat-model.md) says what Strongroom protects against, 
 
 ## If you know Key Vault Explorer
 
-Up to version 1, this was Key Vault Explorer, an app in C#. Strongroom is written from scratch in Go and takes over no settings or pinned vaults. The two can be installed side by side. The old code is still in `src`, until Strongroom has proven itself.
+Up to version 1, this was Key Vault Explorer, an app in C#. Strongroom is written from scratch in Go and takes over no settings or pinned vaults. The two can be installed side by side. The last version of the old app is [1.0.9](https://github.com/IstvanCsVarga/strongroom/releases/tag/v1.0.9), and its code is in [that tag](https://github.com/IstvanCsVarga/strongroom/tree/v1.0.9).
 
 ## Help and contribute
 
