@@ -49,8 +49,8 @@ func ask(wails *application.App, window *application.WebviewWindow, q app.Questi
 	var pausing sync.WaitGroup
 	answered := make(chan struct{})
 	pausing.Go(func() {
-		// The dialog takes a moment to be there.
-		for tries := 0; tries < 300 && !switchButton(window, q.Action, false); tries++ {
+		// The dialog takes a moment to be there, on some computers a long one.
+		for tries := 0; tries < 3000 && !switchButton(window, q.Action, false); tries++ {
 			select {
 			case <-answered:
 				return
