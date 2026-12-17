@@ -18,6 +18,37 @@ type page struct {
 	err    error
 	asked  int
 	from   string // the version that asked
+
+	fixed     bool // this copy cannot replace itself
+	broken    error
+	slow      bool // downloads take for ever
+	prepared  []string
+	ready     string
+	discarded int
+	again     bool
+}
+
+func (p *page) CanInstall() bool { return !p.fixed }
+
+func (p *page) Prepare(ctx context.Context, r *update.Release) error {
+	p.prepared = append(p.prepared, r.Version)
+	if p.slow {
+		<-ctx.Done()
+		return ctx.Err()
+	}
+	if p.broken == nil {
+		p.ready = r.Version
+	}
+	return p.broken
+}
+
+func (p *page) Discard()    { p.ready = ""; p.discarded++ }
+func (p *page) StartAgain() { p.again = true }
+
+func (p *page) Finish() string {
+	version := p.ready
+	p.ready = ""
+	return version
 }
 
 func (p *page) Newer(ctx context.Context, current string) (*update.Release, error) {
@@ -36,6 +67,7 @@ func withUpdates(t *testing.T, saved string, p *page) *fixture {
 	t.Helper()
 	f := start(t, saved)
 	f.o.Updates = p
+	f.o.Quit = func() { f.quits++ }
 	return f
 }
 
@@ -121,6 +153,168 @@ func TestLookForUpdate(t *testing.T) {
 	f.Update(ctx)
 	if u := f.Update(t.Context()); u != (Update{Version: "2.1.0"}) {
 		t.Errorf("got %+v", u)
+	}
+}
+
+// Nothing is installed unless the user wants that, once or always. The app never
+// quits by itself, because somebody may be in the middle of something.
+func TestInstallUpdate(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		p := &page{latest: "2.1.0"}
+		f := withUpdates(t, "", p)
+		if f.InstallUpdate(t.Context()) == nil || f.Restart() == nil {
+			t.Error("did something before there was anything to install")
+		}
+		f.Update(t.Context())
+		if len(p.prepared) > 0 || f.Restart() == nil {
+			t.Errorf("downloaded %v, which nobody has asked for", p.prepared)
+		}
+		p.broken = errors.New("the disk is full")
+		if err := f.InstallUpdate(t.Context()); err == nil || err.Error() != "the disk is full" || f.Restart() == nil {
+			t.Errorf("got %v", err)
+		}
+		p.broken = nil
+		if err := f.InstallUpdate(t.Context()); err != nil {
+			t.Error(err)
+		}
+		time.Sleep(25 * time.Hour)
+		if u := f.Update(t.Context()); u != (Update{Version: "2.1.0", Ready: true}) || f.quits > 0 || p.again {
+			t.Errorf("got %+v, and quit %d times", u, f.quits)
+		}
+		if err := f.Restart(); err != nil || f.quits != 1 || !p.again {
+			t.Errorf("got %v, and quit %d times", err, f.quits)
+		}
+	})
+}
+
+func TestInstallUpdateGivenUp(t *testing.T) {
+	p := &page{latest: "2.1.0"}
+	f := withUpdates(t, "", p)
+	f.Update(t.Context())
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	if err := f.InstallUpdate(ctx); err == nil || f.Update(t.Context()).Ready {
+		t.Errorf("got %v", err)
+	}
+}
+
+// The app is gone when it turns out that installing did not work, and so is
+// whoever could be told.
+func TestUpdateThatDidNotWork(t *testing.T) {
+	p := &page{latest: "2.1.0"}
+	f := withUpdates(t, `{"updates":"install"}`, p)
+	f.Update(t.Context())
+	f.o.Close()
+	if p.ready != "" || !strings.Contains(f.saved(t), `"tried": "2.1.0"`) {
+		t.Errorf("%q is still ready, saved %s", p.ready, f.saved(t))
+	}
+
+	p = &page{latest: "2.1.0"}
+	f = withUpdates(t, f.saved(t), p)
+	if u := f.Update(t.Context()); u != (Update{Version: "2.1.0", Tried: true}) || len(p.prepared) > 0 {
+		t.Errorf("got %+v after %v", u, p.prepared)
+	}
+	f.o.Close()
+	// Whoever wants to can try it again.
+	if err := f.InstallUpdate(t.Context()); err != nil {
+		t.Error(err)
+	}
+	if u := f.Update(t.Context()); u != (Update{Version: "2.1.0", Ready: true}) {
+		t.Errorf("got %+v", u)
+	}
+	// The next version may well work.
+	p.latest = "2.1.1"
+	if u := f.LookForUpdate(t.Context()); u != (Update{Version: "2.1.1", Ready: true}) {
+		t.Errorf("got %+v", u)
+	}
+}
+
+func TestCloseWithoutAnUpdate(t *testing.T) {
+	f := withUpdates(t, "{}", &page{})
+	f.o.Close()
+	f.o.Updates = nil
+	f.o.Close()
+	if strings.Contains(f.saved(t), "tried") {
+		t.Errorf("saved %s", f.saved(t))
+	}
+}
+
+func TestUpdatesByThemselves(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		p := &page{latest: "2.1.0"}
+		f := withUpdates(t, "", p)
+		if err := f.SetUpdates("install"); err != nil {
+			t.Fatal(err)
+		}
+		for range 2 {
+			if u := f.Update(t.Context()); u != (Update{Version: "2.1.0", Ready: true}) || len(p.prepared) != 1 || f.quits > 0 {
+				t.Errorf("got %+v after %v, and quit %d times", u, p.prepared, f.quits)
+			}
+		}
+		// A still newer one takes its place.
+		p.latest = "2.2.0"
+		time.Sleep(25 * time.Hour)
+		if u := f.Update(t.Context()); u != (Update{Version: "2.2.0", Ready: true}) || p.ready != "2.2.0" {
+			t.Errorf("got %+v with %q", u, p.ready)
+		}
+		// Whoever changes their mind keeps the version that they have.
+		if err := f.SetUpdates("tell"); err != nil || p.ready != "" {
+			t.Errorf("got %v, and %q is ready", err, p.ready)
+		}
+		if u := f.Update(t.Context()); u != (Update{Version: "2.2.0"}) {
+			t.Errorf("got %+v", u)
+		}
+	})
+}
+
+// Nobody waits for a download that they do not want any more.
+func TestSetUpdatesEndsADownload(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		p := &page{latest: "2.1.0", slow: true}
+		f := withUpdates(t, `{"updates":"install"}`, p)
+		got := make(chan Update)
+		go func() { got <- f.Update(t.Context()) }()
+		synctest.Wait()
+		if err := f.SetUpdates("tell"); err != nil {
+			t.Error(err)
+		}
+		if u := <-got; u != (Update{Version: "2.1.0"}) {
+			t.Errorf("got %+v", u)
+		}
+		if u := f.Update(t.Context()); u != (Update{Version: "2.1.0"}) || len(p.prepared) != 1 {
+			t.Errorf("got %+v after %v", u, p.prepared)
+		}
+	})
+}
+
+func TestUpdatesByThemselvesThatFail(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		p := &page{latest: "2.1.0", broken: errors.New("the disk is full")}
+		f := withUpdates(t, `{"updates":"install"}`, p)
+		u := f.Update(t.Context())
+		if u.Version != "2.1.0" || u.Ready || u.Problem == nil || u.Problem.Message != "the disk is full" {
+			t.Errorf("got %+v", u)
+		}
+		f.Update(t.Context())
+		if len(p.prepared) != 1 {
+			t.Errorf("tried %d times without a break", len(p.prepared))
+		}
+		p.broken = nil
+		time.Sleep(61 * time.Minute)
+		if u := f.Update(t.Context()); u != (Update{Version: "2.1.0", Ready: true}) {
+			t.Errorf("got %+v", u)
+		}
+	})
+}
+
+func TestUpdatesWhereNothingCanBeInstalled(t *testing.T) {
+	p := &page{latest: "2.1.0", fixed: true}
+	f := withUpdates(t, `{"updates":"install"}`, p)
+	if u := f.Update(t.Context()); u != (Update{Version: "2.1.0"}) || len(p.prepared) > 0 || f.Settings().CanInstall {
+		t.Errorf("got %+v after %v", u, p.prepared)
+	}
+	if !withUpdates(t, "", &page{}).Settings().CanInstall {
+		t.Error("nobody can choose it where it would work")
 	}
 }
 

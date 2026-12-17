@@ -42,7 +42,7 @@ export let contents: Record<string, Item[]>;
 export const value = (name: string) => `value of ${name}`;
 
 const company: Service = {
-  Settings: async () => ({ theme: "system", clipboardSeconds: 30, pins: [], updates: "tell", version: "2.0.0", demo: false, notice: "" }),
+  Settings: async () => ({ theme: "system", clipboardSeconds: 30, pins: [], updates: "tell", canInstall: true, version: "2.0.0", demo: false, notice: "" }),
   Start: async () => next(ada),
   SignIn: async () => next(ada),
   UseCLI: async () => next(ada),
@@ -57,9 +57,11 @@ const company: Service = {
   SetClipboardSeconds: async () => {},
   SetPinned: async () => {},
   SetUpdates: async () => {},
-  Update: async () => ({ version: "", problem: null }),
-  LookForUpdate: async () => ({ version: "", problem: null }),
+  Update: async () => ({ version: "", ready: false, tried: false, problem: null }),
+  LookForUpdate: async () => ({ version: "", ready: false, tried: false, problem: null }),
   ShowUpdate: async () => {},
+  InstallUpdate: async () => {},
+  Restart: async () => {},
   Vaults: async () => [vault("payments-prod", "Production"), vault("web-prod", "Production"), vault("sandbox", "Development")],
   FindVaults: async (query) => ["payments-prod", "web-prod", "sandbox"].filter((name) => name.includes(query.toLowerCase())),
   AllowVault: async () => true,

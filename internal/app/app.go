@@ -48,6 +48,7 @@ type Options struct {
 	// Confirm waits for the user's answer. Without it, the answer is always no.
 	Confirm func(Question) bool
 	Updates Updates // where newer versions come from, or nil if there are none
+	Quit    func()
 	// SavePath lets the user choose where to save a file with the given name.
 	// It is empty if they don't want to.
 	SavePath func(title, name string) (string, error)
@@ -73,6 +74,7 @@ type Service struct {
 	known   Update     // what that has found
 	newest  *update.Release
 	next    time.Time // when to look again
+	giveUp  atomic.Pointer[context.CancelFunc]
 }
 
 // signIn is what a sign-in has to ask for to solve a problem.
@@ -347,6 +349,7 @@ type Settings struct {
 	ClipboardSeconds int      `json:"clipboardSeconds"`
 	Pins             []string `json:"pins"`
 	Updates          string   `json:"updates"`
+	CanInstall       bool     `json:"canInstall"` // newer versions
 	Version          string   `json:"version"`
 	Demo             bool     `json:"demo"`
 	Notice           string   `json:"notice"`
@@ -354,7 +357,7 @@ type Settings struct {
 
 func (s *Service) Settings() Settings {
 	v := s.o.Store.Get()
-	return Settings{v.Theme, v.ClipboardSeconds, v.Pins, v.Updates, s.o.Version, s.o.Demo, s.o.Notice}
+	return Settings{v.Theme, v.ClipboardSeconds, v.Pins, v.Updates, s.canInstall(), s.o.Version, s.o.Demo, s.o.Notice}
 }
 
 func (s *Service) SetTheme(theme string) error {

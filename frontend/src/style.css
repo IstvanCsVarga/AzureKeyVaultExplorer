@@ -614,11 +614,16 @@ button.quiet:hover {
   align-items: center;
 }
 .notice.news {
+  flex-wrap: wrap;
   justify-content: flex-start;
   background: var(--soft);
 }
 .notice.news > :last-child {
   margin-left: auto;
+}
+.news > [role="alert"] {
+  order: 1; /* below the buttons */
+  flex-basis: 100%;
 }
 .empty {
   display: flex;
@@ -1240,7 +1245,11 @@ form > .buttons p {
   grid-column: 1 / -1;
   justify-self: stretch;
   margin-top: -8px;
+}
+.settings .news > p {
+  flex-basis: 100%;
   color: var(--muted);
+  text-align: right;
 }
 .settings dd small {
   display: block;

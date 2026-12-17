@@ -65,7 +65,8 @@ type github struct {
 	files  map[string]string // by version and name
 	asked  []string
 	err    error
-	then   func() // runs once a file has been sent
+	then   func()                // runs once a file has been sent
+	stall  func(context.Context) // runs before a file is sent
 }
 
 func (g *github) publish(t *testing.T, version string, by owner) {
@@ -109,13 +110,17 @@ func (g *github) RoundTrip(r *http.Request) (*http.Response, error) {
 		if g.then != nil {
 			g.then()
 		}
+		if g.stall != nil {
+			g.stall(r.Context())
+			return nil, context.Cause(r.Context())
+		}
 		return answer(200, body)
 	}
 	return answer(404, "Not Found")
 }
 
-func newSource(g *github, trusted ...owner) *Source {
-	s := &Source{client: egress.Releases(g)}
+func newUpdater(g *github, trusted ...owner) *Updater {
+	s := &Updater{client: egress.Releases(g)}
 	for _, o := range trusted {
 		s.signers = append(s.signers, o.PublicKey())
 	}
@@ -157,7 +162,7 @@ func TestNewer(t *testing.T) {
 	} {
 		g := &github{}
 		g.publish(t, test.latest, o)
-		r, err := newSource(g, o).Newer(t.Context(), test.current)
+		r, err := newUpdater(g, o).Newer(t.Context(), test.current)
 		if err != nil {
 			t.Errorf("%s after %s: %v", test.latest, test.current, err)
 			continue
@@ -205,7 +210,7 @@ func TestNewerTrustsOnlyTheOwner(t *testing.T) {
 		g := &github{}
 		g.publish(t, "2.1.0", o)
 		test.change(g.files)
-		r, err := newSource(g, o, spare).Newer(t.Context(), "2.0.0")
+		r, err := newUpdater(g, o, spare).Newer(t.Context(), "2.0.0")
 		if found := r != nil; found != test.ok || (err == nil) != test.ok && name != "an older release under a new name" {
 			t.Errorf("%s: found %v, %v", name, r, err)
 		}
@@ -241,7 +246,7 @@ func TestNewerWhileOneIsPublished(t *testing.T) {
 	g.publish(t, "2.2.0", o)
 	g.publish(t, "2.1.0", o)
 	g.then = func() { g.latest = "2.2.0" }
-	if r, err := newSource(g, o).Newer(t.Context(), "2.0.0"); err != nil || r.Version != "2.1.0" {
+	if r, err := newUpdater(g, o).Newer(t.Context(), "2.0.0"); err != nil || r.Version != "2.1.0" {
 		t.Errorf("got %v, %v", r, err)
 	}
 }
@@ -249,7 +254,7 @@ func TestNewerWhileOneIsPublished(t *testing.T) {
 func TestNewerWithoutAKey(t *testing.T) {
 	g := &github{}
 	g.publish(t, "2.1.0", newOwner(t))
-	if r, err := newSource(g).Newer(t.Context(), "2.0.0"); r != nil || err == nil {
+	if r, err := newUpdater(g).Newer(t.Context(), "2.0.0"); r != nil || err == nil {
 		t.Errorf("trusted somebody without knowing the owner: %v, %v", r, err)
 	}
 	if len(g.asked) > 0 {
@@ -263,7 +268,7 @@ func TestNewerForOwnBuilds(t *testing.T) {
 	for _, current := range []string{"dev", "0.0.0", "", "2.0", "2.0.0-rc1", "v2.0.0"} {
 		g := &github{}
 		g.publish(t, "2.1.0", o)
-		if r, err := newSource(g, o).Newer(t.Context(), current); r != nil || err == nil || len(g.asked) > 0 {
+		if r, err := newUpdater(g, o).Newer(t.Context(), current); r != nil || err == nil || len(g.asked) > 0 {
 			t.Errorf("%q: got %v, %v after asking %v", current, r, err, g.asked)
 		}
 	}
@@ -272,14 +277,14 @@ func TestNewerForOwnBuilds(t *testing.T) {
 func TestNewerWithoutAnAnswer(t *testing.T) {
 	o := newOwner(t)
 	g := &github{err: errors.New("no network")}
-	if r, err := newSource(g, o).Newer(t.Context(), "2.0.0"); r != nil || err == nil {
+	if r, err := newUpdater(g, o).Newer(t.Context(), "2.0.0"); r != nil || err == nil {
 		t.Errorf("got %v, %v", r, err)
 	}
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
 	g = &github{}
 	g.publish(t, "2.1.0", o)
-	if _, err := newSource(g, o).Newer(ctx, "2.0.0"); !errors.Is(err, context.Canceled) {
+	if _, err := newUpdater(g, o).Newer(ctx, "2.0.0"); !errors.Is(err, context.Canceled) {
 		t.Errorf("got %v after it was cancelled", err)
 	}
 }

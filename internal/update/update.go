@@ -1,5 +1,5 @@
-// Package update finds newer versions of Strongroom. It trusts a release only
-// if the owner has signed its list of checksums, with a key that neither GitHub
+// Package update finds newer versions of Strongroom, and on macOS and Windows
+// puts them in the place of the one that runs. It trusts a release only if the owner has signed its list of checksums, with a key that neither GitHub
 // nor the build has. So whoever takes over one of those cannot send anything to
 // the users.
 package update
@@ -16,10 +16,13 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"os"
 	"regexp"
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"time"
 
 	"golang.org/x/crypto/ssh"
@@ -41,17 +44,31 @@ const (
 //go:embed signers
 var signers []byte
 
-// Source is where releases come from.
-type Source struct {
+// Updater finds newer versions, and can install one when the app quits.
+type Updater struct {
 	client  *http.Client
 	signers []ssh.PublicKey
+
+	place  string // what a new version takes the place of, if this copy can do that
+	folder string // where to get it ready
+
+	mu       sync.Mutex // held while getting a version ready
+	ready    string     // the version that Finish installs
+	work     string     // what it needs for that, in folder
+	again    atomic.Bool
+	quitting atomic.Pointer[context.CancelFunc] // ends what holds mu
 }
 
-// New returns a source that trusts the keys in the app. The client has to be
+// New returns an updater that trusts the keys in the app. The client has to be
 // one from egress.Releases.
-func New(client *http.Client) (*Source, error) {
+func New(client *http.Client) (*Updater, error) {
 	keys, err := parseSigners(signers)
-	return &Source{client, keys}, err
+	u := &Updater{client: client, signers: keys}
+	if program, err := os.Executable(); err == nil {
+		u.place = placeOf(program)
+		u.folder = folderFor(u.place)
+	}
+	return u, err
 }
 
 // Release is a version that the owner has signed.
@@ -64,17 +81,18 @@ type Release struct {
 func (r *Release) Page() string { return releases + "tag/v" + r.Version }
 
 // Newer returns the latest release if it is newer than current, or nil.
-func (s *Source) Newer(ctx context.Context, current string) (*Release, error) {
+func (u *Updater) Newer(ctx context.Context, current string) (*Release, error) {
 	now, ok := parseVersion(current)
 	if !ok || now == (version{}) {
 		return nil, errors.New("this is not a released version, so there is nothing to compare it with")
 	}
-	if len(s.signers) == 0 {
+	if len(u.signers) == 0 {
 		return nil, errors.New("this version does not know who may sign a new one")
 	}
+	u.tidy()
 	ctx, cancel := context.WithTimeout(ctx, patience)
 	defer cancel()
-	list, err := s.get(ctx, "latest/download/SHA256SUMS", listSize)
+	list, err := u.read(ctx, "latest/download/SHA256SUMS")
 	if err != nil {
 		return nil, err
 	}
@@ -83,11 +101,11 @@ func (s *Source) Newer(ctx context.Context, current string) (*Release, error) {
 		return nil, err
 	}
 	// By its version, because another release may have become the latest.
-	signature, err := s.get(ctx, "download/v"+r.Version+"/SHA256SUMS.sig", listSize)
+	signature, err := u.read(ctx, "download/v"+r.Version+"/SHA256SUMS.sig")
 	if err != nil {
 		return nil, fmt.Errorf("the signature is missing: %w", err)
 	}
-	if err := verify(list, signature, s.signers); err != nil {
+	if err := verify(list, signature, u.signers); err != nil {
 		return nil, err
 	}
 	if latest, _ := parseVersion(r.Version); slices.Compare(latest[:], now[:]) <= 0 {
@@ -96,25 +114,32 @@ func (s *Source) Newer(ctx context.Context, current string) (*Release, error) {
 	return r, nil
 }
 
-// get returns a small file.
-func (s *Source) get(ctx context.Context, path string, limit int64) ([]byte, error) {
+// read returns a small file.
+func (u *Updater) read(ctx context.Context, path string) ([]byte, error) {
+	var b bytes.Buffer
+	err := u.get(ctx, path, &b, listSize)
+	return b.Bytes(), err
+}
+
+// get writes a file of a release to to, but not much more than limit.
+func (u *Updater) get(ctx context.Context, path string, to io.Writer, limit int64) error {
 	r, err := http.NewRequestWithContext(ctx, http.MethodGet, releases+path, nil)
 	if err != nil {
-		return nil, err
+		return err
 	}
-	resp, err := s.client.Do(r)
+	resp, err := u.client.Do(r)
 	if err != nil {
-		return nil, err
+		return err
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("GitHub answered %d %s", resp.StatusCode, http.StatusText(resp.StatusCode))
+		return fmt.Errorf("GitHub answered %d %s", resp.StatusCode, http.StatusText(resp.StatusCode))
 	}
-	b, err := io.ReadAll(io.LimitReader(resp.Body, limit+1))
-	if err == nil && int64(len(b)) > limit {
+	n, err := io.Copy(to, io.LimitReader(resp.Body, limit+1))
+	if err == nil && n > limit {
 		err = errors.New("GitHub sent more than there should be")
 	}
-	return b, err
+	return err
 }
 
 type version [3]int

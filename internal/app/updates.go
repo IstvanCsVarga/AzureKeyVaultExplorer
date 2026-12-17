@@ -1,6 +1,7 @@
 package app
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -12,16 +13,38 @@ import (
 	"github.com/IstvanCsVarga/strongroom/internal/update"
 )
 
-// Updates finds newer versions. Package update does it for real.
+// Updates finds newer versions and installs them. Package update does it for
+// real.
 type Updates interface {
 	// Newer returns the latest release if it is newer than current, or nil.
 	Newer(ctx context.Context, current string) (*update.Release, error)
+	CanInstall() bool
+	// Prepare gets a release ready, and Discard drops it.
+	Prepare(ctx context.Context, r *update.Release) error
+	Discard()
+	// StartAgain has Finish start the app once more.
+	StartAgain()
+	// Finish installs what is ready, and returns the version of that.
+	Finish() string
+}
+
+// Close is the last thing that the app does.
+func (o Options) Close() {
+	_ = o.Clipboard.Close()
+	if o.Updates == nil {
+		return
+	}
+	if version := o.Updates.Finish(); version != "" {
+		_ = o.Store.Update(func(v *store.Settings) { v.Tried = version })
+	}
 }
 
 // Update is what is known about newer versions.
 type Update struct {
 	Version string   `json:"version"` // the newest one, if it is newer than this one
-	Problem *Problem `json:"problem"` // why the last look found nothing out
+	Ready   bool     `json:"ready"`   // it is installed when Strongroom quits
+	Tried   bool     `json:"tried"`   // that was so the last time, and did not work
+	Problem *Problem `json:"problem"` // why the last look found nothing out, or got nothing ready
 }
 
 // Update tells whether there is a newer version, unless the user does not want
@@ -51,26 +74,84 @@ func (s *Service) look(ctx context.Context) Update {
 	if s.o.Updates == nil {
 		return Update{}
 	}
+	ctx, done := s.untilNotWanted(ctx)
+	defer done()
 	newest, err := s.o.Updates.Newer(ctx, s.o.Version)
 	if ctx.Err() != nil {
 		return s.known // nobody waits for this any more
 	}
 	wait := 24 * time.Hour
-	if err != nil {
-		wait = time.Hour
-		if far := (*url.Error)(nil); errors.As(err, &far) {
-			err = far.Err // without the long address
-		}
-		s.known.Problem = s.explain(nil, err, "")
-	} else {
+	if err == nil {
+		before, saved := s.known, s.o.Store.Get()
 		s.newest, s.known = newest, Update{}
 		if newest != nil {
 			s.known.Version = newest.Version
+			s.known.Ready = before.Ready && before.Version == newest.Version
+			s.known.Tried = !s.known.Ready && saved.Tried == newest.Version
+			// What did not work would not work tomorrow either.
+			if s.canInstall() && saved.Updates == store.InstallUpdates && !s.known.Tried {
+				err = s.o.Updates.Prepare(ctx, newest)
+				s.known.Ready = err == nil
+			}
 		}
+	}
+	if ctx.Err() != nil {
+		return s.known
+	}
+	s.known.Problem = s.explainUpdate(err)
+	if err != nil {
+		wait = time.Hour
 	}
 	// Without Round, the time in which a computer sleeps would not count.
 	s.next = time.Now().Add(wait).Round(0)
 	return s.known
+}
+
+// untilNotWanted ends with SetUpdates, which may come in the middle of a long
+// download.
+func (s *Service) untilNotWanted(ctx context.Context) (context.Context, context.CancelFunc) {
+	ctx, cancel := context.WithCancel(ctx)
+	s.giveUp.Store(&cancel)
+	return ctx, cancel
+}
+
+func (s *Service) explainUpdate(err error) *Problem {
+	if far := (*url.Error)(nil); errors.As(err, &far) {
+		err = far.Err // without the long address
+	}
+	return s.explain(nil, err, "")
+}
+
+func (s *Service) canInstall() bool { return s.o.Updates != nil && s.o.Updates.CanInstall() }
+
+// InstallUpdate gets the newest version ready. It takes the place of this one
+// when the app quits.
+func (s *Service) InstallUpdate(ctx context.Context) error {
+	s.looking.Lock()
+	defer s.looking.Unlock()
+	if s.newest == nil || !s.canInstall() {
+		return s.fail(nil, errors.New("there is nothing to install"))
+	}
+	ctx, done := s.untilNotWanted(ctx)
+	defer done()
+	err := s.o.Updates.Prepare(ctx, s.newest)
+	if err = cmp.Or(err, ctx.Err()); err != nil {
+		return failure{s.explainUpdate(err)}
+	}
+	s.known = Update{Version: s.newest.Version, Ready: true}
+	return nil
+}
+
+// Restart quits the app to install what is ready, and starts it again.
+func (s *Service) Restart() error {
+	s.looking.Lock()
+	defer s.looking.Unlock()
+	if !s.known.Ready {
+		return s.fail(nil, errors.New("there is nothing to install"))
+	}
+	s.o.Updates.StartAgain()
+	s.o.Quit()
+	return nil
 }
 
 // ShowUpdate shows in the browser what is new.
@@ -89,5 +170,19 @@ func (s *Service) SetUpdates(what string) error {
 	if !slices.Contains(store.Updates, what) {
 		return s.fail(nil, fmt.Errorf("there is no setting %q for newer versions", what))
 	}
-	return s.fail(nil, s.o.Store.Update(func(v *store.Settings) { v.Updates = what }))
+	if err := s.o.Store.Update(func(v *store.Settings) { v.Updates = what }); err != nil {
+		return s.fail(nil, err)
+	}
+	if cancel := s.giveUp.Load(); cancel != nil {
+		(*cancel)()
+	}
+	s.looking.Lock()
+	defer s.looking.Unlock()
+	if what == store.InstallUpdates {
+		s.next = time.Time{} // so that the next look gets it ready
+	} else if s.canInstall() {
+		s.o.Updates.Discard()
+		s.known.Ready = false
+	}
+	return nil
 }

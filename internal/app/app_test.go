@@ -146,6 +146,7 @@ type fixture struct {
 	board    *board
 	settings string
 	opened   []string
+	quits    int
 	themes   []string
 
 	questions []Question
