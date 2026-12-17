@@ -16,11 +16,15 @@ const key = async (name) => {
   await wait(100);
 };
 
-// look chooses a theme. Then the web view knows how the system's own parts look.
+// look chooses a theme and waits until the page has it. Then the web view knows
+// how the system's own parts look.
 const look = async (theme) => {
   await click("label", theme);
-  await wait(500);
-  return `${document.documentElement.dataset.theme}, dark system: ${matchMedia("(prefers-color-scheme: dark)").matches}`;
+  const page = document.documentElement.dataset;
+  const system = matchMedia("(prefers-color-scheme: dark)");
+  const done = () => page.theme === theme.toLowerCase() && system.matches === (theme === "Dark");
+  for (const end = Date.now() + 10_000; !done() && Date.now() < end; ) await wait(50);
+  return `${page.theme}, dark system: ${system.matches}`;
 };
 
 run(async () => {
