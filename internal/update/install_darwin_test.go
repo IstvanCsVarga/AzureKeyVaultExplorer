@@ -1,6 +1,7 @@
 package update
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
@@ -48,6 +49,22 @@ func image(t *testing.T, version, system string, program []byte) string {
 	t.Helper()
 	folder := t.TempDir()
 	bundle(t, folder, version, system, program)
+	return pack(t, folder)
+}
+
+// changed is an app that is not what was signed any more.
+func changed(t *testing.T) string {
+	t.Helper()
+	folder := t.TempDir()
+	app := bundle(t, folder, "2.1.0", "13.0", script("2.1.0"))
+	if err := os.WriteFile(filepath.Join(app, "Contents", "MacOS", "strongroom"), script("9.9.9"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	return pack(t, folder)
+}
+
+func pack(t *testing.T, folder string) string {
+	t.Helper()
 	path := filepath.Join(t.TempDir(), "image.dmg")
 	tool(t, "hdiutil", "create", "-quiet", "-volname", "Strongroom", "-srcfolder", folder, "-fs", "HFS+", "-format", "ULFO", path)
 	b, err := os.ReadFile(path)
@@ -138,6 +155,10 @@ func TestInstallNotWantedAnyMore(t *testing.T) {
 	if err := u.Prepare(t.Context(), newer(t, u)); err != nil {
 		t.Fatal(err)
 	}
+	old := filepath.Join(u.folder, prefix+"1") // of one that was cut short
+	if err := os.Mkdir(old, 0o700); err != nil {
+		t.Fatal(err)
+	}
 	u.Discard()
 	u.Finish()
 	if v := versionOf(t, u.place); v != "2.0.0" {
@@ -152,13 +173,16 @@ func TestInstallThatFails(t *testing.T) {
 	o := newOwner(t)
 	for name, test := range map[string]struct{ content, want string }{
 		"for a later macOS": {image(t, "2.1.0", "99.0", script("2.1.0")), "needs macOS 99.0"},
-		"no disk image":     {"hello", ""},
+		"no disk image":     {"hello", "hdiutil"},
+		"changed":           {changed(t), "codesign"},
 	} {
 		g := &github{}
 		g.file(t, o, "2.1.0", "Strongroom-2.1.0.dmg", test.content)
 		u := installed(t, g, o)
 		if err := u.Prepare(t.Context(), newer(t, u)); err == nil || !strings.Contains(err.Error(), test.want) {
 			t.Errorf("%s: got %v", name, err)
+		} else if unfit := (*UnfitError)(nil); !errors.As(err, &unfit) {
+			t.Errorf("%s: would get it again and again", name)
 		}
 		u.Finish()
 		if v := versionOf(t, u.place); v != "2.0.0" {

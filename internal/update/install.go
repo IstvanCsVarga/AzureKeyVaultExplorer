@@ -30,6 +30,13 @@ func asset(version string) string {
 // installed.
 func (u *Updater) CanInstall() bool { return u.place != "" }
 
+// UnfitError is about a release that cannot be installed here, so getting it once
+// more would not help.
+type UnfitError struct{ Err error }
+
+func (e *UnfitError) Error() string { return e.Err.Error() }
+func (e *UnfitError) Unwrap() error { return e.Err }
+
 // Prepare downloads r and gets it ready for Finish. Until then, the app stays as
 // it is.
 func (u *Updater) Prepare(ctx context.Context, r *Release) error {
@@ -44,6 +51,9 @@ func (u *Updater) Prepare(ctx context.Context, r *Release) error {
 	ctx, cancel := context.WithTimeout(ctx, longest)
 	defer cancel()
 	u.quitting.Store(&cancel)
+	if u.over.Load() { // Finish may have been faster
+		return errors.New("Strongroom is quitting")
+	}
 	u.clear()
 	err := os.MkdirAll(u.folder, 0o700)
 	if err == nil {
@@ -53,7 +63,9 @@ func (u *Updater) Prepare(ctx context.Context, r *Release) error {
 		name := asset(r.Version)
 		file := filepath.Join(u.work, name)
 		if err = u.download(ctx, r, name, file); err == nil {
-			err = unpack(ctx, u.work, file)
+			if err = unpack(ctx, u.work, file); err != nil {
+				err = &UnfitError{err}
+			}
 		}
 	}
 	if err = errors.Join(err, ctx.Err()); err != nil {
@@ -68,7 +80,7 @@ func (u *Updater) Prepare(ctx context.Context, r *Release) error {
 func (u *Updater) download(ctx context.Context, r *Release, name, to string) error {
 	want, ok := r.files[name]
 	if !ok {
-		return errors.New("the release has nothing for this computer")
+		return &UnfitError{errors.New("the release has nothing for this computer")}
 	}
 	file, err := os.OpenFile(to, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
 	if err != nil {
@@ -79,16 +91,14 @@ func (u *Updater) download(ctx context.Context, r *Release, name, to string) err
 	}
 	// Reads it again, so that this is about what the disk has.
 	if got, err := checksum(to); err != nil || got != want {
-		return errors.Join(fmt.Errorf("%s is not the file that was signed", name), err)
+		return &UnfitError{errors.Join(fmt.Errorf("%s is not the file that was signed", name), err)}
 	}
 	return nil
 }
 
 // tidy removes what is left of the last update, or of one that was cut short. It
-// must not run before this is the only copy of the app.
+// must not run before this is the only copy of the app, and needs u.mu.
 func (u *Updater) tidy() {
-	u.mu.Lock()
-	defer u.mu.Unlock()
 	if u.folder == "" || u.work != "" {
 		return
 	}
@@ -111,6 +121,7 @@ func (u *Updater) Discard() {
 	u.mu.Lock()
 	defer u.mu.Unlock()
 	u.clear()
+	u.tidy()
 }
 
 // StartAgain has Finish start the app once more.
@@ -120,6 +131,7 @@ func (u *Updater) StartAgain() { u.again.Store(true) }
 // ready, and gives up on what is not. It returns the version that it has tried
 // to install, if any.
 func (u *Updater) Finish() string {
+	u.over.Store(true)
 	if cancel := u.quitting.Load(); cancel != nil {
 		(*cancel)()
 	}

@@ -72,9 +72,9 @@ type Service struct {
 
 	looking sync.Mutex // held while looking for a newer version
 	known   Update     // what that has found
-	newest  *update.Release
-	next    time.Time // when to look again
+	next    time.Time  // when to look again
 	giveUp  atomic.Pointer[context.CancelFunc]
+	newest  atomic.Pointer[update.Release] // what known is about, if it is newer than this
 }
 
 // signIn is what a sign-in has to ask for to solve a problem.

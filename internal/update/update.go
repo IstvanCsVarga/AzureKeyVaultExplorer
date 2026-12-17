@@ -56,6 +56,7 @@ type Updater struct {
 	ready    string     // the version that Finish installs
 	work     string     // what it needs for that, in folder
 	again    atomic.Bool
+	over     atomic.Bool                        // the app is quitting
 	quitting atomic.Pointer[context.CancelFunc] // ends what holds mu
 }
 
@@ -89,7 +90,9 @@ func (u *Updater) Newer(ctx context.Context, current string) (*Release, error) {
 	if len(u.signers) == 0 {
 		return nil, errors.New("this version does not know who may sign a new one")
 	}
+	u.mu.Lock()
 	u.tidy()
+	u.mu.Unlock()
 	ctx, cancel := context.WithTimeout(ctx, patience)
 	defer cancel()
 	list, err := u.read(ctx, "latest/download/SHA256SUMS")

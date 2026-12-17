@@ -24,7 +24,7 @@ If your problem is not here, [ask](https://github.com/IstvanCsVarga/strongroom/d
 
 **There is no button to install a new version.** On Linux, the package manager does that. On macOS, Strongroom has to be in a folder that you can change, such as Applications, and not still in the disk image. On Windows, it has to come from the installer. Otherwise, download the new version from the releases page.
 
-**"Installing it did not work the last time."** On macOS, look whether System Settings has Strongroom under **Privacy & Security**, **App Management**, and allow it there. On Windows, a virus scanner, or Strongroom in another session of yours, may have kept the old program open. Then choose **Install** again. Strongroom does not do that by itself, so that it does not fail every day. You can always install the new version from the releases page over the old one.
+**"Installing it did not work the last time."** The new version may need a later macOS than yours. If not, on macOS, look whether System Settings has Strongroom under **Privacy & Security**, **App Management**, and allow it there. On Windows, a virus scanner, or Strongroom in another session of yours, may have kept the old program open. Then choose **Install** again. Strongroom does not do that by itself, so that it does not fail every day. You can always install the new version from the releases page over the old one.
 
 ## Signing in
 

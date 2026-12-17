@@ -40,16 +40,23 @@ func unpack(ctx context.Context, work, image string) error {
 	if err := os.Mkdir(volume, 0o700); err != nil {
 		return err
 	}
-	// Ending these two halfway could leave the image open for ever.
-	whole, cancel := context.WithTimeout(context.WithoutCancel(ctx), time.Minute)
-	defer cancel()
-	if _, err := run(whole, "/usr/bin/hdiutil", "attach", "-quiet", "-readonly", "-nobrowse", "-noautoopen", "-mountpoint", volume, image); err != nil {
+	// Ending this halfway could leave the image open for ever.
+	hdiutil := func(args ...string) error {
+		whole, cancel := context.WithTimeout(context.WithoutCancel(ctx), time.Minute)
+		defer cancel()
+		_, err := run(whole, "/usr/bin/hdiutil", args...)
 		return err
 	}
 	app := fresh(work)
-	_, err := run(ctx, "/usr/bin/ditto", filepath.Join(volume, "Strongroom.app"), app)
-	if _, open := run(whole, "/usr/bin/hdiutil", "detach", "-quiet", "-force", volume); err != nil || open != nil {
-		return errors.Join(err, open)
+	err := hdiutil("attach", "-quiet", "-readonly", "-nobrowse", "-noautoopen", "-mountpoint", volume, image)
+	if err == nil {
+		_, err = run(ctx, "/usr/bin/ditto", filepath.Join(volume, "Strongroom.app"), app)
+	}
+	if open := hdiutil("detach", "-quiet", "-force", volume); err == nil {
+		err = open
+	}
+	if err != nil {
+		return err
 	}
 	if _, err := run(ctx, "/usr/bin/codesign", "--verify", "--strict", app); err != nil {
 		return err

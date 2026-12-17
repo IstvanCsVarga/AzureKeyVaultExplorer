@@ -1,7 +1,6 @@
 package app
 
 import (
-	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -83,7 +82,8 @@ func (s *Service) look(ctx context.Context) Update {
 	wait := 24 * time.Hour
 	if err == nil {
 		before, saved := s.known, s.o.Store.Get()
-		s.newest, s.known = newest, Update{}
+		s.known = Update{}
+		s.newest.Store(newest)
 		if newest != nil {
 			s.known.Version = newest.Version
 			s.known.Ready = before.Ready && before.Version == newest.Version
@@ -92,7 +92,14 @@ func (s *Service) look(ctx context.Context) Update {
 			if s.canInstall() && saved.Updates == store.InstallUpdates && !s.known.Tried {
 				err = s.o.Updates.Prepare(ctx, newest)
 				s.known.Ready = err == nil
+				if unfit := (*update.UnfitError)(nil); errors.As(err, &unfit) {
+					s.known.Tried = true
+					_ = s.o.Store.Update(func(v *store.Settings) { v.Tried = newest.Version })
+				}
 			}
+		}
+		if before.Ready && !s.known.Ready { // it is not the newest, or was withdrawn
+			s.o.Updates.Discard()
 		}
 	}
 	if ctx.Err() != nil {
@@ -129,16 +136,19 @@ func (s *Service) canInstall() bool { return s.o.Updates != nil && s.o.Updates.C
 func (s *Service) InstallUpdate(ctx context.Context) error {
 	s.looking.Lock()
 	defer s.looking.Unlock()
-	if s.newest == nil || !s.canInstall() {
+	newest := s.newest.Load()
+	if newest == nil || !s.canInstall() {
 		return s.fail(nil, errors.New("there is nothing to install"))
 	}
 	ctx, done := s.untilNotWanted(ctx)
 	defer done()
-	err := s.o.Updates.Prepare(ctx, s.newest)
-	if err = cmp.Or(err, ctx.Err()); err != nil {
+	if err := s.o.Updates.Prepare(ctx, newest); err != nil {
+		if ctx.Err() != nil {
+			return nil // the user has changed the setting
+		}
 		return failure{s.explainUpdate(err)}
 	}
-	s.known = Update{Version: s.newest.Version, Ready: true}
+	s.known = Update{Version: newest.Version, Ready: true}
 	return nil
 }
 
@@ -156,9 +166,7 @@ func (s *Service) Restart() error {
 
 // ShowUpdate shows in the browser what is new.
 func (s *Service) ShowUpdate() error {
-	s.looking.Lock()
-	newest := s.newest
-	s.looking.Unlock()
+	newest := s.newest.Load() // without s.looking, which a download can hold for long
 	if newest == nil {
 		return s.fail(nil, errors.New("there is no newer version"))
 	}

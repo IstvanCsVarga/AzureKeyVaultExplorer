@@ -101,6 +101,50 @@ func TestPrepareWithoutAPlace(t *testing.T) {
 	}
 }
 
+// Quitting may come just before that has begun.
+func TestPrepareWhenItIsOver(t *testing.T) {
+	o := newOwner(t)
+	g := &github{}
+	g.file(t, o, "2.1.0", "Strongroom-2.1.0.dmg", "the new version")
+	u := newUpdater(g, o)
+	r := newer(t, u)
+	u.place, u.folder = filepath.Join(t.TempDir(), "Strongroom"), t.TempDir()
+	u.Finish()
+	asked := len(g.asked)
+	if err := u.Prepare(t.Context(), r); err == nil || len(g.asked) > asked {
+		t.Errorf("got %v after asking for %v", err, g.asked[asked:])
+	}
+}
+
+// Getting a file again only helps if it did not arrive.
+func TestWhatIsWorthAnotherTry(t *testing.T) {
+	const path = "v2.1.0/Strongroom-2.1.0.dmg"
+	o := newOwner(t)
+	for name, test := range map[string]struct {
+		change func(*github)
+		again  bool
+	}{
+		"another file":            {func(g *github) { g.files[path] = "a virus" }, false},
+		"nothing for this system": {func(g *github) { g.file(t, o, "2.1.0", "strongroom_2.1.0_amd64.deb", "") }, false},
+		"no network":              {func(g *github) { g.err = errors.New("no network") }, true},
+		"GitHub in trouble":       {func(g *github) { delete(g.files, path) }, true},
+	} {
+		g := &github{}
+		g.file(t, o, "2.1.0", "Strongroom-2.1.0.dmg", "the new version")
+		u := newUpdater(g, o)
+		if name == "nothing for this system" {
+			test.change(g)
+		}
+		r := newer(t, u)
+		test.change(g)
+		err := u.download(t.Context(), r, "Strongroom-2.1.0.dmg", filepath.Join(t.TempDir(), "file"))
+		var unfit *UnfitError
+		if err == nil || errors.As(err, &unfit) == test.again {
+			t.Errorf("%s: %T %v", name, err, err)
+		}
+	}
+}
+
 // Whoever quits does not want to wait for a download.
 func TestFinishEndsADownload(t *testing.T) {
 	if runtime.GOOS == "linux" {

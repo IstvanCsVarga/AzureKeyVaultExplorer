@@ -188,13 +188,43 @@ func TestInstallUpdate(t *testing.T) {
 }
 
 func TestInstallUpdateGivenUp(t *testing.T) {
-	p := &page{latest: "2.1.0"}
-	f := withUpdates(t, "", p)
-	f.Update(t.Context())
-	ctx, cancel := context.WithCancel(t.Context())
-	cancel()
-	if err := f.InstallUpdate(ctx); err == nil || f.Update(t.Context()).Ready {
-		t.Errorf("got %v", err)
+	synctest.Test(t, func(t *testing.T) {
+		p := &page{latest: "2.1.0", slow: true}
+		f := withUpdates(t, "", p)
+		f.Update(t.Context())
+		got := make(chan error)
+		go func() { got <- f.InstallUpdate(t.Context()) }()
+		synctest.Wait()
+		// That page is from before, so there is no need to wait for it.
+		if err := f.ShowUpdate(); err != nil || len(f.opened) != 1 {
+			t.Errorf("opened %v, %v", f.opened, err)
+		}
+		if err := f.SetUpdates("install"); err != nil {
+			t.Error(err)
+		}
+		if err := <-got; err != nil { // the user has not failed at anything
+			t.Error(err)
+		}
+		p.slow = false
+		if u := f.Update(t.Context()); u != (Update{Version: "2.1.0", Ready: true}) {
+			t.Errorf("got %+v", u)
+		}
+	})
+}
+
+// What the window says is out is what gets installed, or nothing.
+func TestUpdateThatWasWithdrawn(t *testing.T) {
+	for _, now := range []string{"", "2.2.0"} {
+		p := &page{latest: "2.1.0"}
+		f := withUpdates(t, "", p)
+		f.Update(t.Context())
+		if err := f.InstallUpdate(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+		p.latest = now
+		if u := f.LookForUpdate(t.Context()); u != (Update{Version: now}) || p.ready != "" {
+			t.Errorf("says %+v, and would install %q", u, p.ready)
+		}
 	}
 }
 
@@ -303,6 +333,26 @@ func TestUpdatesByThemselvesThatFail(t *testing.T) {
 		time.Sleep(61 * time.Minute)
 		if u := f.Update(t.Context()); u != (Update{Version: "2.1.0", Ready: true}) {
 			t.Errorf("got %+v", u)
+		}
+	})
+}
+
+// Such as one for a later macOS. It would be downloaded every hour for nothing.
+func TestUpdatesThatDoNotFit(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		p := &page{latest: "2.1.0", broken: &update.UnfitError{Err: errors.New("the new version needs macOS 99.0")}}
+		f := withUpdates(t, `{"updates":"install"}`, p)
+		if u := f.Update(t.Context()); !u.Tried || u.Ready || u.Problem == nil || u.Problem.Message != "the new version needs macOS 99.0" {
+			t.Errorf("got %+v", u)
+		}
+		time.Sleep(61 * time.Minute)
+		if u := f.Update(t.Context()); u != (Update{Version: "2.1.0", Tried: true}) {
+			t.Errorf("got %+v", u)
+		}
+		again := withUpdates(t, f.saved(t), p)
+		again.Update(t.Context())
+		if len(p.prepared) != 1 {
+			t.Errorf("got it %d times", len(p.prepared))
 		}
 	})
 }

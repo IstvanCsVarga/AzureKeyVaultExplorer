@@ -119,11 +119,28 @@ test("the settings say what is known about new versions", async () => {
   expect(go.ShowUpdate).toHaveBeenCalledOnce();
 });
 
+// Go drops it then.
+test("what is ready is not any more once the setting has changed", async () => {
+  go.Update.mockResolvedValue({ version: "2.1.0", ready: false, tried: false, problem: null });
+  const user = start();
+  await user.click(await screen.findByRole("button", { name: "Install" }));
+  await screen.findByText(/2\.1\.0 is ready/);
+  await user.click(screen.getByRole("button", { name: "Settings" }));
+  go.Settings.mockResolvedValue({ ...settings, updates: "install" });
+  await user.selectOptions(await screen.findByRole("combobox", { name: "New versions" }), "Install them when I quit");
+  go.Settings.mockResolvedValue(settings);
+  await user.selectOptions(await screen.findByRole("combobox", { name: "New versions" }), "Tell me");
+  await screen.findAllByText(/2\.1\.0 is out/);
+  expect(screen.queryByText(/is ready/)).toBeNull();
+  expect(screen.queryByRole("button", { name: "Restart now" })).toBeNull();
+});
+
 test("nobody has to be told", async () => {
   const user = start();
   await user.click(await screen.findByRole("button", { name: "Settings" }));
   const select = await screen.findByRole<HTMLSelectElement>("combobox", { name: "New versions" });
   expect(select.selectedOptions[0].textContent).toBe("Tell me");
+  expect(screen.getByText(/when it starts, and once a day/)).toBeTruthy();
   expect([...select.options].map((o) => o.textContent)).toEqual(["Install them when I quit", "Tell me", "Never look for them"]);
   go.Settings.mockResolvedValue({ ...settings, updates: "off" });
   const asked = go.Update.mock.calls.length;
@@ -131,4 +148,5 @@ test("nobody has to be told", async () => {
   expect(go.SetUpdates).toHaveBeenCalledExactlyOnceWith("off");
   await later(10);
   expect(go.Update.mock.calls.length).toBe(asked + 1); // Go says that there is none
+  expect(screen.getByText("To find them, Strongroom asks GitHub when you look.")).toBeTruthy();
 });

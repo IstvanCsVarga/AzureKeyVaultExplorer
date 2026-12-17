@@ -19,6 +19,7 @@ export function useUpdate(wish?: string) {
   return useLoad(wish ? "update" : "", service.Update, { again: `${wish} ${hours}` });
 }
 
+/** News starts over when the setting changes, because Go drops what is ready then. */
 function News(news: Update) {
   const app = useContext(AppContext);
   const { version, tried } = news;
@@ -62,13 +63,13 @@ function News(news: Update) {
 
 /** UpdateNotice says at the top that there is a newer version, once for each. */
 export function UpdateNotice() {
-  const { update } = useContext(AppContext);
+  const app = useContext(AppContext);
   const [read, setRead] = useState("");
-  const news = update.value;
+  const news = app.update.value;
   if (!news?.version || news.version === read) return null;
   return (
     <div className="notice news">
-      <News {...news} />
+      <News key={app.settings.updates} {...news} />
       <button className="quiet" aria-label="Dismiss" title="Dismiss" onClick={() => setRead(news.version)}>
         <Icon.Close />
       </button>
@@ -115,10 +116,10 @@ export function UpdateSettings({ save }: { save: (call: PromiseLike<void>) => vo
       <dd className="news">
         {known?.problem && <p role="alert">The last try did not work. {capital(known.problem.message)}.</p>}
         {known?.version ? (
-          <News {...known} />
+          <News key={app.settings.updates} {...known} />
         ) : (
           <>
-            {!known?.problem && <p role="status">{looked ? "This is the newest version." : "To find them, Strongroom asks GitHub when it starts, and once a day."}</p>}
+            {!known?.problem && <p role="status">{looked ? "This is the newest version." : `To find them, Strongroom asks GitHub ${app.settings.updates === "off" ? "when you look" : "when it starts, and once a day"}.`}</p>}
             <button aria-disabled={busy} onClick={look}>
               {busy ? "Looking…" : "Look now"}
             </button>
