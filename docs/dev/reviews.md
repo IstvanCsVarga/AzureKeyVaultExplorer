@@ -231,3 +231,30 @@ One reviewer, who found 7 problems. A second one had to stop early and reported 
 **Dropped.** Nothing.
 
 **What held.** 25,000 secrets and 5,000 vaults. The check of the npm packages. What happens to the sign-in of another version. The checks of the clipboard, of exports and of the questions before a change. No password of a proxy got into an error.
+
+## Before step 8: the fixes, and where the real Azure differs
+
+One reviewer, who found 6 problems, all low. Each was run again here, or read in the code, before anything was changed. The first came from the fixes of the review before, and the second was a gap in them.
+
+**Intent.** The fixes hold and cost nothing in everyday use. Where the real Azure and the real `az` answer differently from the made-up ones of the tests, the app is still right, and so is what it advises.
+
+**Fixed**
+
+| Finding | Severity | Fix |
+|---|---|---|
+| Every request that was given up, such as by going on to the next item, and every missing role led to a new connection and another search for the proxy | low | `TestGivingUp`, `TestRefusalsForTheNetwork` |
+| A script for proxies that can only be had inside the VPN was not asked for again for a minute, so trying again failed | low | `TestTryingAgainAsksForTheProxy` |
+| With the session of `az` and no network, the window showed a traceback of Python's | low | `TestFromCLIFails` |
+| For a chosen version of a certificate, the window offered to save a private key that cannot leave the vault | low | `TestPrivateCertificateThatStaysInside`, `TestCertificateGoCannotRead` |
+| A certificate could not be saved with its key if its PEM starts with another certificate of the chain | low | `TestPrivateCertificate` |
+| For keys and certificates, the window told people to ask for a role that opens neither | low | "the role for" in `frontend/src/vaults.test.tsx`, "a missing role for details and files" in `frontend/src/changes.test.tsx` |
+
+**Found while fixing this**
+
+- Microsoft's page calls Strongroom "Microsoft Azure CLI", and nothing had prepared people for that. The window and the help do now.
+
+**Dropped.** Nothing.
+
+**What held.** Connections and locks under the race detector. What a proxy is blamed for. The fake answers like the real Azure in its errors, its paging and the versions of its interfaces, as far as Microsoft's documentation says. What `az` prints for a token.
+
+**What nobody could check here** needs a real account: see the list in [progress.md](progress.md).
