@@ -63,7 +63,7 @@ gh attestation verify Strongroom-*.dmg --repo IstvanCsVarga/AzureKeyVaultExplore
 
 ## Sign in
 
-Choose **Sign in with your browser**, which opens Microsoft's own sign-in page. If you have already run `az login`, Strongroom starts with that session.
+Choose **Sign in with your browser**, which opens Microsoft's own sign-in page. It may say "Microsoft Azure CLI", because Strongroom signs in under that name. If you have already run `az login`, Strongroom starts with that session.
 
 What you can do in a vault depends on your roles there:
 

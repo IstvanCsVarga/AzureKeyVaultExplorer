@@ -22,7 +22,9 @@ If your problem is not here, [ask](https://github.com/IstvanCsVarga/AzureKeyVaul
 
 ## Signing in
 
-**The browser shows an error that starts with AADSTS.** To Microsoft, Strongroom is the Azure CLI. If your company has blocked that, or only lets some people use it, this is where you find out. The text next to the code says what somebody who manages your tenant has to allow.
+**Microsoft's page says "Microsoft Azure CLI".** That is right. Strongroom signs in under that name, so that nobody has to register an app for it. The sign-in records of your company show the same name.
+
+**The browser shows an error that starts with AADSTS, or says that you don't have access to this.** To Microsoft, Strongroom is the Azure CLI. If your company has blocked that, or only lets some people use it, this is where you find out. The text next to the code says what somebody who manages your tenant has to allow. The session of `az` is no way around it, because it is the same app to Microsoft.
 
 **"The sign-in was not finished in the browser."** The page was closed, or something in the browser got in the way. Try again, and keep the page open until it says that you are done.
 

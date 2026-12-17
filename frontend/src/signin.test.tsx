@@ -48,7 +48,8 @@ test("a sign-in can be cancelled, and tried again when it fails", async () => {
   let answer!: () => void;
   go.SignIn.mockImplementationOnce(() => new Promise((resolve) => (answer = () => resolve(next(ada)))));
   await user.click(screen.getByRole("button", { name: "Try again" }));
-  expect(screen.getByRole("dialog", { name: "Finish signing in in your browser" })).toBeTruthy();
+  // Microsoft's page shows that name, which would look wrong to whoever is careful.
+  expect(screen.getByRole("dialog", { name: "Finish signing in in your browser" }).textContent).toContain("“Microsoft Azure CLI”");
   await later(10);
   await act(async () => answer());
   expect(await screen.findByRole("button", { name: "payments-prod" })).toBeTruthy();

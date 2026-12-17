@@ -46,7 +46,11 @@ export function SignIn({ ask, close }: { ask: string; close: () => void }) {
   const failed = !busy && problem;
   return (
     <Dialog title={failed ? "The sign-in did not work" : "Finish signing in in your browser"} close={cancel}>
-      {failed ? <Trouble problem={problem} retry={reload} /> : <p>Microsoft's sign-in page is open there. Strongroom goes on by itself as soon as you are done.</p>}
+      {failed ? (
+        <Trouble problem={problem} retry={reload} />
+      ) : (
+        <p>Microsoft's sign-in page is open there. It may say “Microsoft Azure CLI”, because Strongroom signs in under that name. As soon as you are done, Strongroom goes on by itself.</p>
+      )}
       <div className="buttons">
         <button onClick={cancel}>{failed ? "Close" : "Cancel"}</button>
       </div>
