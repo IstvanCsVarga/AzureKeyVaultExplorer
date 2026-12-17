@@ -6,7 +6,7 @@
 
 Strongroom interacts with Azure Key Vault, which stores sensitive secrets, keys, and certificates. We take security seriously. The [threat model](docs/threat-model.md) says what it protects against, how that is tested, and what it cannot do.
 
-If you discover a security vulnerability, please report it privately:
+If you discover a security vulnerability, please report it privately, either [on GitHub](https://github.com/IstvanCsVarga/strongroom/security/advisories/new) or by email:
 
 1. **Email**: istvan-csaba.varga@outlook.com
 2. **Subject line**: `[SECURITY] Strongroom - <brief description>`
