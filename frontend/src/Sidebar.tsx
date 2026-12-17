@@ -1,4 +1,5 @@
 import { useContext, useState, type KeyboardEvent, type RefObject } from "react";
+import { address, possible, type Target } from "./address";
 import { service, type Vault } from "./api";
 import { AppContext } from "./context";
 import { tenantName } from "./format";
@@ -9,13 +10,10 @@ import { help, Trouble } from "./Trouble";
 /** typed are the attributes of every field, so that nothing that is typed is kept, checked or changed. */
 export const typed = { autoComplete: "off", autoCorrect: "off", autoCapitalize: "off", spellCheck: false } as const;
 
-/** possible says whether Azure would allow this name for a vault. */
-const possible = (name: string) => /^(?!.*--)[a-z][a-z0-9-]{1,22}[a-z0-9]$/i.test(name);
-
 type Props = {
   vaults: Loaded<Vault[] | null>;
   active: string;
-  open: (name: string) => void;
+  open: (name: string, item?: Target) => void;
   search: RefObject<HTMLInputElement | null>;
   ask: (dialog: "settings" | "tenants") => void;
 };
@@ -24,13 +22,14 @@ export function Sidebar({ vaults, active, open, search, ask }: Props) {
   const app = useContext(AppContext);
   const [query, setQuery] = useState("");
   const wanted = query.trim();
-  const { found, settled } = useSearch(query, () => service.FindVaults(wanted), [vaults.value]);
+  const exact = address(query); // which is not a name to search for
+  const { found, settled } = useSearch(exact ? "" : query, () => service.FindVaults(wanted), [vaults.value]);
 
   const all = vaults.value ?? [];
   const pins = [...(app.settings.pins ?? [])].sort();
   const listed = (name: string) => all.some((v) => v.name.toLowerCase() === name.toLowerCase());
-  const matches = all.filter((v) => !found || found.has(v.name));
-  const pinned = found ? pins.filter((p) => !listed(p) && p.toLowerCase().includes(wanted.toLowerCase())) : pins;
+  const matches = all.filter((v) => !exact && (!found || found.has(v.name)));
+  const pinned = exact ? [] : found ? pins.filter((p) => !listed(p) && p.toLowerCase().includes(wanted.toLowerCase())) : pins;
   // Azure keeps some subscriptions' names to itself. Those go last, with their ID.
   const subscriptions = [...new Map(matches.map((v) => [v.subscriptionId, v.subscription]))].sort(
     ([a, nameA], [b, nameB]) => Number(a === nameA) - Number(b === nameB) || nameA.localeCompare(nameB) || a.localeCompare(b),
@@ -41,13 +40,13 @@ export function Sidebar({ vaults, active, open, search, ask }: Props) {
   ].filter((g) => g.vaults.length);
   const byName = possible(wanted) && !listed(wanted) && !pins.some((p) => p.toLowerCase() === wanted.toLowerCase());
   const names = groups.flatMap((g) => g.vaults);
-  const first = wanted && (names.find((n) => n.toLowerCase() === wanted.toLowerCase()) ?? names[0] ?? (byName ? wanted : ""));
+  const first = wanted && !exact && (names.find((n) => n.toLowerCase() === wanted.toLowerCase()) ?? names[0] ?? (byName ? wanted : ""));
 
-  const go = (name: string) => {
+  const go = (name: string, item?: Target) => {
     setQuery("");
-    open(name);
+    open(name, item);
   };
-  const openFirst = useWhen(settled && !vaults.busy, query, () => first && go(first));
+  const openFirst = useWhen(settled && !vaults.busy, query, () => (exact ? go(exact.vault, exact.item) : first && go(first)));
   const keys = (e: KeyboardEvent) => {
     if (e.key === "Enter") openFirst();
     if (e.key === "Escape") {
@@ -84,9 +83,21 @@ export function Sidebar({ vaults, active, open, search, ask }: Props) {
             ))}
           </section>
         ))}
+        {exact && (
+          <button className="by-name" onClick={() => go(exact.vault, exact.item)}>
+            <span>
+              Open <b>{exact.item?.name ?? exact.vault}</b>
+              {exact.item && ` in ${exact.vault}`}
+            </span>
+            <Enter />
+          </button>
+        )}
         {byName && (
           <button className="by-name" onClick={() => go(wanted)}>
-            Open <b>{wanted}</b> by name {wanted === first && <Enter />}
+            <span>
+              Open <b>{wanted}</b> by name
+            </span>
+            {wanted === first && <Enter />}
           </button>
         )}
         {vaults.busy && !vaults.value && <Skeleton />}
@@ -96,7 +107,7 @@ export function Sidebar({ vaults, active, open, search, ask }: Props) {
             No vaults are listed for you in this tenant. You may still have access to one. If you know its name, type it above.
           </p>
         )}
-        {wanted && found && !groups.length && !byName && <p className="hint">No vault matches.</p>}
+        {wanted && !exact && found && !groups.length && !byName && <p className="hint">No vault matches.</p>}
       </div>
       <Account ask={ask} />
     </nav>

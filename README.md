@@ -11,7 +11,7 @@
   <img src="docs/images/light.png" alt="An open vault with its secrets. One has just been copied, and a line at the bottom counts down until the clipboard is cleared.">
 </picture>
 
-- **Find a vault by typing a part of its name.** All vaults that Azure shows you are listed at once, across subscriptions.
+- **Find a vault by typing a part of its name.** All vaults that Azure shows you are listed at once, across subscriptions. Paste the address of a secret, and you are there.
 - **Copy a secret without showing it.** The clipboard is cleared after 30 seconds, or after a time that you choose.
 - **See secrets, keys and certificates** with their versions, dates and tags. Search forgives typos, and takes regular expressions.
 - **Create and change secrets.** Save certificates as files, also as a `.pfx` with the private key.

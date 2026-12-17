@@ -1,5 +1,6 @@
 import type { CancellablePromise } from "@wailsio/runtime";
 import { useContext, useEffect, useMemo, useRef, useState, type KeyboardEvent } from "react";
+import type { Target } from "./address";
 import { Kind, Reason, service, type Item, type Vault } from "./api";
 import { AppContext } from "./context";
 import { Details } from "./Details";
@@ -22,10 +23,14 @@ type Props = {
   vault?: Vault | null; // null if Azure does not list it
   active: boolean;
   visits: number; // changes when the user opens a vault
+  goal: Goal | null; // the last item in this vault that they had the address of
 };
 
+/** Goal is an item whose address the user has given. Each visit is a new one, also to the same item. */
+export type Goal = Target & { vault: string; visit: number };
+
 /** VaultView is an open vault. While another tab is active it stays, but hidden. */
-export function VaultView({ name, vault, active, visits }: Props) {
+export function VaultView({ name, vault, active, visits, goal }: Props) {
   const app = useContext(AppContext);
   const { lists, again, refresh, changed } = useItems(name, app.session.connection);
   const [kind, setKind] = useState(Kind.$zero);
@@ -33,7 +38,8 @@ export function VaultView({ name, vault, active, visits }: Props) {
   const [regex, setRegex] = useState(false);
   const [caseSensitive, setCaseSensitive] = useState(false);
   const [order, setOrder] = useState<Order>({ by: "name", down: false });
-  const [selected, select] = useState("");
+  const [picked, pick] = useState("");
+  const [sought, seek] = useState(goal); // until the user turns to something else
   const [writing, write] = useState<Writing | null>(null);
   const [saved, setSaved] = useState<Item>();
   const [made, setMade] = useState(""); // the last version that the user has added
@@ -48,7 +54,23 @@ export function VaultView({ name, vault, active, visits }: Props) {
     () => sorted(everything.filter((i) => (!kind || i.kind === kind) && (!found || found.has(id(i)) || kept.includes(id(i)))), order),
     [everything, kind, found, order, kept],
   );
+  // The secret and the key of a certificate are not in the list, but it is.
+  const same = (kind: Kind) => everything.find((i) => i.kind === kind && i.name.toLowerCase() === sought?.name.toLowerCase());
+  const target = sought && (same(sought.kind) ?? same(Kind.Certificate));
+  const selected = sought ? (target ? id(target) : "") : picked;
+  const select = (id: string) => {
+    seek(null);
+    pick(id);
+  };
   const item = shown.find((i) => id(i) === selected);
+  const lost = sought && !target && ![sought.kind, Kind.Certificate].some((k) => lists[k].busy || lists[k].problem);
+  useEffect(() => {
+    if (!goal) return;
+    seek(goal);
+    setQuery("");
+    setKind(Kind.$zero);
+    keep([]);
+  }, [goal]);
 
   // What the user has just changed about the vault takes Azure a while. The
   // vault can open in parts, because each role starts to work by itself.
@@ -144,7 +166,7 @@ export function VaultView({ name, vault, active, visits }: Props) {
           "mod+f": () => enter(search.current),
           "mod+r": refresh,
           f5: refresh,
-          escape: () => (selected ? select("") : setQuery("")),
+          escape: () => (selected || sought ? select("") : setQuery("")),
         }
       : {},
   );
@@ -216,6 +238,14 @@ export function VaultView({ name, vault, active, visits }: Props) {
           </p>
         )}
         {problem ? <p className="partly">{capital(problem.message)}</p> : found && settled && <p className="unseen">{shown.length || "Nothing"} found</p>}
+        {lost && (
+          <p className="partly">
+            <Icon.Warning />
+            <span>
+              There is no {sought.kind} called {sought.name} in this vault.
+            </span>
+          </p>
+        )}
         {missing.length > 0 && !shut && (
           <p className="partly">
             <Icon.Warning />
@@ -276,7 +306,7 @@ export function VaultView({ name, vault, active, visits }: Props) {
               )
             )}
           </Table>
-          {active && item && <Details key={selected} vault={name} item={item} again={again} made={made} write={write} close={() => select("")} />}
+          {active && item && <Details key={`${selected} ${sought?.visit ?? ""}`} version={sought?.version} vault={name} item={item} again={again} made={made} write={write} close={() => select("")} />}
         </div>
       )}
       {/* Not a part of the details, which can go away while the user types. */}
