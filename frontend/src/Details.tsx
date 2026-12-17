@@ -14,6 +14,7 @@ const pause = 150; // before loading, for people who hold an arrow key down
 type Props = {
   vault: string;
   item: Item;
+  version?: string; // to open at first, in place of the current one
   again: string; // what was loaded is out of date when this changes
   made: string; // the last version that the user has added to something
   write: (w: Writing) => void;
@@ -21,12 +22,21 @@ type Props = {
 };
 
 /** Details is the panel about one item. Its value is hidden, and gone with it. */
-export function Details({ vault, item, again, made, write, close }: Props) {
+export function Details({ vault, item, version: wanted = "", again, made, write, close }: Props) {
   const app = useContext(AppContext);
   const versions = useLoad("versions", () => service.Versions(vault, item.kind, item.name), { again, wait: pause });
   const [chosen, choose] = useState<Item | null>(null); // a version, or null for the current one
   useEffect(() => choose(null), [made]);
   const all = versions.value ?? [];
+  const [sought, seek] = useState(wanted);
+  const [lost, lose] = useState(false); // whether there is no such version
+  useEffect(() => {
+    if (!sought || !versions.value) return;
+    const found = all.find((v) => v.version === sought);
+    choose(found ?? null);
+    lose(!found);
+    seek("");
+  }, [sought, versions.value]);
   // The vault's list and that of the versions come at different times. Whichever
   // has heard of the latest change knows the current version, and that may be one
   // which the other does not have yet.
@@ -40,7 +50,8 @@ export function Details({ vault, item, again, made, write, close }: Props) {
   // Azure itself looks after the secrets that belong to certificates.
   const own = item.kind === Kind.Secret && !item.managed;
 
-  return (
+  const trouble = versions.problem && <Trouble problem={versions.problem} vault={vault} role={roleFor(item.kind)} retry={versions.reload} />;
+  const panel = (contents: ReactNode) => (
     <section className="details" aria-label={item.name}>
       <header>
         <Icon.KindIcon kind={item.kind} />
@@ -52,6 +63,15 @@ export function Details({ vault, item, again, made, write, close }: Props) {
           <Icon.Close />
         </button>
       </header>
+      {contents}
+    </section>
+  );
+  // The current version in place of the one that was asked for could be copied unnoticed.
+  if (sought) return panel(trouble ?? <p className="hint">Looking for the version in the address…</p>);
+
+  return panel(
+    <>
+      {lost && <p className="state">The version in the address is not there. This is the current one.</p>}
       {(!shown.enabled || limit?.level) && (
         <p className="state" data-level={limit?.level}>
           {[!shown.enabled && "Disabled", limit?.level && limit.text].filter(Boolean).join(". ")}
@@ -60,7 +80,7 @@ export function Details({ vault, item, again, made, write, close }: Props) {
       {item.kind === Kind.Secret && (
         <Value key={`${app.session.connection} ${version || current.created}`} vault={vault} name={item.name} version={version} older={older} />
       )}
-      {versions.problem && <Trouble problem={versions.problem} vault={vault} role={roleFor(item.kind)} retry={versions.reload} />}
+      {trouble}
       {own && (
         <div className="titled">
           <h3>Properties</h3>
@@ -113,7 +133,7 @@ export function Details({ vault, item, again, made, write, close }: Props) {
           )}
         </>
       )}
-    </section>
+    </>,
   );
 }
 

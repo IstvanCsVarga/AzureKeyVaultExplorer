@@ -195,6 +195,169 @@ test("a vault that is not listed opens only if the user agrees", async () => {
   expect(go.AllowVault).toHaveBeenCalledTimes(3);
 });
 
+const address = (path: string, vault = "payments-prod") => `https://${vault}.vault.azure.net/${path}`;
+
+/** paste puts an address into the search for vaults, as from the clipboard, and presses Enter. */
+async function paste(user: ReturnType<typeof start>, text: string) {
+  const search = await screen.findByRole("searchbox", { name: "Find a vault" });
+  await user.clear(search);
+  await user.click(search);
+  await user.paste(text);
+  await user.keyboard("{Enter}");
+}
+
+test("the address of a secret leads to it", async () => {
+  const user = start();
+  await screen.findByRole("button", { name: "payments-prod" });
+  const search = screen.getByRole("searchbox", { name: "Find a vault" });
+  await user.click(search);
+  await user.paste(`@Microsoft.KeyVault(SecretUri=${address("secrets/DB-password/")})`);
+  expect(screen.getByRole("button", { name: "Open DB-password in payments-prod" })).toBeTruthy();
+  expect(screen.queryByRole("button", { name: "web-prod" })).toBeNull(); // Enter must not mean another vault
+  await user.keyboard("{Enter}");
+  expect(await screen.findByRole("region", { name: "db-password" })).toBeTruthy();
+  expect(screen.getByRole("row", { selected: true }).textContent).toContain("db-password");
+  expect((search as HTMLInputElement).value).toBe("");
+  expect(go.FindVaults).not.toHaveBeenCalled(); // an address is not a name
+  expect(go.Reveal).not.toHaveBeenCalled();
+  expect(go.AllowVault).not.toHaveBeenCalled(); // this one is listed
+});
+
+test("an address finds its item, whatever the open vault shows", async () => {
+  const user = await open("payments-prod", "db-password");
+  await user.click(screen.getByRole("button", { name: "Certificates 1" }));
+  await user.type(screen.getByRole("searchbox", { name: "Find in payments-prod" }), "pay");
+  await paste(user, address("keys/signing"));
+  expect(await screen.findByRole("region", { name: "signing" })).toBeTruthy();
+  expect(rows()).toHaveLength(5);
+  // The user goes on from there as from anything else.
+  await user.click(screen.getByRole("row", { name: /^api-token/ }));
+  expect(screen.getByRole("region", { name: "api-token" })).toBeTruthy();
+  expect(screen.queryByRole("region", { name: "signing" })).toBeNull();
+  await paste(user, address("keys/signing"));
+  expect(await screen.findByRole("region", { name: "signing" })).toBeTruthy();
+  await user.keyboard("{Escape}");
+  expect(screen.queryByRole("region", { name: "signing" })).toBeNull();
+});
+
+// Copying the current value in place of the one that was asked for could go unnoticed.
+test("an address with a version opens that version, and nothing before", async () => {
+  let arrive!: () => void;
+  const versions = go.Versions.getMockImplementation()!;
+  go.Versions.mockImplementationOnce((...args) => new Promise((resolve) => (arrive = () => resolve(versions(...args)))) as never);
+  const user = start();
+  await paste(user, address(`secrets/db-password/${"1".repeat(32)}`));
+  expect(await screen.findByRole("region", { name: "db-password" })).toBeTruthy();
+  await waitFor(() => expect(go.Versions).toHaveBeenCalled());
+  expect(screen.queryByRole("button", { name: "Copy value" })).toBeNull();
+  expect(screen.queryByRole("button", { name: "Edit" })).toBeNull();
+  await act(async () => arrive());
+  await user.click(await screen.findByRole("button", { name: "Copy value" }));
+  expect(go.Copy).toHaveBeenCalledExactlyOnceWith("payments-prod", "db-password", "1".repeat(32), "");
+  // Another item, and back: now it is the current version again.
+  await user.click(screen.getByRole("row", { name: /^api-token/ }));
+  await user.click(screen.getByRole("row", { name: /^db-password/ }));
+  await user.click(await screen.findByRole("button", { name: "Copy value" }));
+  expect(go.Copy).toHaveBeenLastCalledWith("payments-prod", "db-password", "", "");
+  // The same item can be open already.
+  await paste(user, address(`secrets/db-password/${"1".repeat(32)}`));
+  await waitFor(() => expect(within(screen.getByRole("group", { name: "Versions" })).getAllByRole("button")[1].getAttribute("aria-pressed")).toBe("true"));
+});
+
+test("an address of a version that is gone says so", async () => {
+  const user = start();
+  await paste(user, address(`secrets/db-password/${"9".repeat(32)}`));
+  expect(await screen.findByText("The version in the address is not there. This is the current one.")).toBeTruthy();
+});
+
+test("a version that cannot be looked up is not replaced by the current one", async () => {
+  go.Versions.mockRejectedValue(trouble(Reason.Unreachable));
+  const user = start();
+  await paste(user, address(`secrets/db-password/${"1".repeat(32)}`));
+  const details = await screen.findByRole("region", { name: "db-password" });
+  expect(await within(details).findByRole("button", { name: "Try again" })).toBeTruthy();
+  expect(within(details).queryByRole("button", { name: "Copy value" })).toBeNull();
+});
+
+test("an address of something that is not there says so", async () => {
+  const user = start();
+  await paste(user, address("secrets/db-passwort"));
+  const text = "There is no secret called db-passwort in this vault.";
+  expect(await screen.findByText(text)).toBeTruthy();
+  expect(rows()).toHaveLength(5);
+  await user.click(screen.getByRole("row", { name: /^api-token/ }));
+  expect(screen.queryByText(text)).toBeNull();
+  await paste(user, address("secrets/db-passwort"));
+  expect(await screen.findByText(text)).toBeTruthy();
+  await user.keyboard("{Escape}");
+  expect(screen.queryByText(text)).toBeNull();
+});
+
+test("nothing is called missing that could not be listed, or not yet", async () => {
+  let arrive!: () => void;
+  go.Items.mockImplementation(async (name, kind) => {
+    if (kind === Kind.Key) throw trouble(Reason.NoRole);
+    if (kind === Kind.Secret) await new Promise<void>((resolve) => (arrive = resolve));
+    return { items: contents[name].filter((i) => i.kind === kind), next: "" };
+  });
+  const user = start();
+  await paste(user, address("secrets/db-password"));
+  await waitFor(() => expect(rows()).toEqual(["pay"]));
+  expect(screen.queryByText(/^There is no/)).toBeNull();
+  await act(async () => arrive());
+  expect(await screen.findByRole("region", { name: "db-password" })).toBeTruthy();
+  await paste(user, address("keys/nothing"));
+  await later(500);
+  expect(screen.queryByText(/^There is no/)).toBeNull();
+});
+
+// Azure keeps a secret and a key for each certificate, and the list leaves them out.
+test("the address of a certificate's secret leads to the certificate", async () => {
+  contents["payments-prod"].push(item(Kind.Secret, "pay", { managed: true }));
+  const user = start();
+  await paste(user, address("secrets/pay"));
+  expect((await screen.findByRole("row", { selected: true })).textContent).toContain("pay");
+  expect(await screen.findByText("CN=pay.contoso.example")).toBeTruthy();
+  expect(screen.queryByText(/^There is no/)).toBeNull();
+});
+
+test("an address in a vault that is not listed needs a yes", async () => {
+  contents["build-agents"] = [item(Kind.Secret, "agent-token")];
+  const user = start();
+  go.AllowVault.mockResolvedValueOnce(false);
+  await paste(user, address("secrets/agent-token", "build-agents"));
+  await waitFor(() => expect(go.AllowVault).toHaveBeenCalledExactlyOnceWith("build-agents"));
+  await later(100);
+  expect(screen.queryByRole("tab")).toBeNull();
+  await paste(user, address("secrets/agent-token", "build-agents"));
+  expect(await screen.findByRole("region", { name: "agent-token" })).toBeTruthy();
+});
+
+test("an address counts once, not when its vault is opened again", async () => {
+  const user = start();
+  await paste(user, address(`secrets/db-password/${"1".repeat(32)}`));
+  await screen.findByRole("region", { name: "db-password" });
+  await user.click(screen.getByRole("tab", { name: "payments-prod" }));
+  await user.keyboard("{Delete}");
+  await waitFor(() => expect(screen.queryByRole("tab")).toBeNull());
+  await user.click(screen.getByRole("button", { name: "payments-prod" }));
+  await screen.findByRole("row", { name: /^db-password/ });
+  await later(500);
+  expect(screen.queryByRole("region", { name: "db-password" })).toBeNull();
+  // Pasted again, it does, and with another version too.
+  await paste(user, address("secrets/db-password"));
+  const details = within(await screen.findByRole("region", { name: "db-password" }));
+  await user.click(await details.findByRole("button", { name: "Copy value" }));
+  expect(go.Copy.mock.lastCall?.[2]).not.toBe("1".repeat(32));
+});
+
+test("the address of a vault opens it", async () => {
+  const user = start();
+  await paste(user, address("", "web-prod"));
+  expect(await screen.findByRole("tab", { name: "web-prod", selected: true })).toBeTruthy();
+  expect(screen.queryByRole("row", { selected: true })).toBeNull();
+});
+
 test("a vault is not called unlisted before the list is there", async () => {
   go.Settings.mockResolvedValue({ ...settings, pins: ["build-agents", "web-prod"] });
   let answer!: () => void;

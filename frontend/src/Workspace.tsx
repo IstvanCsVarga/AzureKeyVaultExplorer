@@ -1,4 +1,5 @@
 import { useContext, useEffect, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
+import type { Target } from "./address";
 import { service } from "./api";
 import { AppContext } from "./context";
 import { enter, shortcut, useKeys, useLoad } from "./hooks";
@@ -6,7 +7,7 @@ import * as Icon from "./icons";
 import { SettingsDialog } from "./SettingsDialog";
 import { Sidebar } from "./Sidebar";
 import { TenantDialog } from "./TenantDialog";
-import { VaultView } from "./VaultView";
+import { VaultView, type Goal } from "./VaultView";
 
 const scrollTo = (tab: HTMLElement | null) => tab?.scrollIntoView({ block: "nearest", inline: "nearest" });
 
@@ -17,25 +18,28 @@ export function Workspace({ notices }: { notices: ReactNode }) {
   const [tabs, setTabs] = useState<string[]>([]);
   const [active, setActive] = useState("");
   const [visits, setVisits] = useState(0);
+  const [goal, setGoal] = useState<Goal | null>(null);
   const [dialog, setDialog] = useState<"settings" | "tenants" | null>(null);
   const search = useRef<HTMLInputElement>(null);
 
-  const show = (tab: string) => {
+  const show = (tab: string, item?: Target) => {
     setTabs((old) => (old.includes(tab) ? old : [...old, tab]));
     setActive(tab);
     setVisits((n) => n + 1);
+    setGoal((old) => (item ? { ...item, vault: tab, visit: (old?.visit ?? 0) + 1 } : old));
   };
   // Vault names are the same in any case, so there is only one way to write them here.
-  const open = (name: string) => {
+  const open = (name: string, item?: Target) => {
     const tab = name.toLowerCase();
-    if (tabs.includes(tab) || vaults.value?.some((v) => v.name.toLowerCase() === tab)) return show(tab);
-    void service.AllowVault(tab).then((yes) => yes && show(tab), app.fail); // the user is asked about this one
+    if (tabs.includes(tab) || vaults.value?.some((v) => v.name.toLowerCase() === tab)) return show(tab, item);
+    void service.AllowVault(tab).then((yes) => yes && show(tab, item), app.fail); // the user is asked about this one
   };
   const close = (tab: string) => {
     const at = tabs.indexOf(tab);
     const left = tabs.filter((t) => t !== tab);
     setTabs(left);
     if (tab === active) setActive(left[Math.min(at, left.length - 1)] ?? "");
+    setGoal((old) => (old?.vault === tab ? { ...old, vault: "" } : old)); // the user is done with it
   };
   // The first thing to do, also after the last tab is closed, is to open a vault.
   useEffect(() => {
@@ -76,14 +80,14 @@ export function Workspace({ notices }: { notices: ReactNode }) {
         </div>
         <div className="notices">{notices}</div>
         {tabs.map((tab) => (
-          <VaultView key={tab} name={tab} vault={vaults.value && (vaults.value.find((v) => v.name.toLowerCase() === tab) ?? null)} active={tab === active} visits={visits} />
+          <VaultView key={tab} name={tab} vault={vaults.value && (vaults.value.find((v) => v.name.toLowerCase() === tab) ?? null)} active={tab === active} visits={visits} goal={goal?.vault === tab ? goal : null} />
         ))}
         {!active && (
           <div className="empty">
             <Icon.Vault />
             <h1>Open a vault</h1>
             <p>
-              Choose one on the left, or press <kbd>{shortcut("mod", "K")}</kbd> and type a part of its name.
+              Choose one on the left, or press <kbd>{shortcut("mod", "K")}</kbd> and type a part of its name. The address of a secret leads right to it.
             </p>
           </div>
         )}

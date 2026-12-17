@@ -439,15 +439,19 @@ button.quiet:hover {
 }
 .vaults .by-name {
   width: 100%;
+  height: auto;
+  min-height: 28px;
+  padding-block: 4px;
   justify-content: flex-start;
-  gap: 4px;
   margin-top: 8px;
   border-style: dashed;
   background: none;
 }
-.by-name b {
-  overflow: hidden;
-  text-overflow: ellipsis;
+.by-name span {
+  min-width: 0;
+  text-align: left;
+  white-space: normal;
+  overflow-wrap: anywhere; /* a long name is the point of this button */
 }
 .vaults kbd {
   flex: none;
