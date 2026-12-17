@@ -233,6 +233,23 @@ jobs:
         run: wails3 build
       - name: Test
         run: go test ./...
+      # GitHub's ARM machines start with a window of Windows itself in front, and
+      # then no other program gets the keyboard.
+      - name: Close the window that asks for a Microsoft account
+        if: runner.arch == 'ARM64'
+        run: |
+          $user = Add-Type -PassThru -Namespace Test -Name User -MemberDefinition (
+            '[DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();' +
+            '[DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern int GetWindowText(IntPtr window, System.Text.StringBuilder text, int size);' +
+            '[DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(IntPtr window, out uint process);')
+          $window = $user::GetForegroundWindow()
+          $title = [System.Text.StringBuilder]::new(256)
+          [void]$user::GetWindowText($window, $title, $title.Capacity)
+          [uint32]$id = 0
+          [void]$user::GetWindowThreadProcessId($window, [ref]$id)
+          "In front: '$title' of $((Get-Process -Id $id).Name)"
+          if ("$title" -eq 'Microsoft account') { Stop-Process -Id $id -Force }
+        shell: pwsh
       - name: Test the window
         run: go test -count=1 -timeout 20m -tags 'demo production' -v .
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
