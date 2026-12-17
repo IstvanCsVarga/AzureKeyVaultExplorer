@@ -315,7 +315,7 @@ func (c *Client) CertificateDetails(ctx context.Context, vault, name, version st
 	if err := CheckItem(name, version); err != nil {
 		return CertificateInfo{}, err
 	}
-	got, err := v.certificates.GetCertificate(ctx, name, version, nil)
+	got, err := v.certificate(ctx, name, version)
 	if err != nil {
 		return CertificateInfo{}, err
 	}

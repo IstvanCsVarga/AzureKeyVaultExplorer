@@ -27,7 +27,7 @@ func (c *Client) PrivateCertificate(ctx context.Context, vault, name, version st
 	if err := CheckItem(name, version); err != nil {
 		return nil, Value{}, err
 	}
-	got, err := v.certificates.GetCertificate(ctx, name, version, nil)
+	got, err := v.certificate(ctx, name, version)
 	if err != nil {
 		return nil, Value{}, err
 	}
@@ -58,6 +58,18 @@ func (c *Client) PrivateCertificate(ctx context.Context, vault, name, version st
 		return nil, Value{}, fmt.Errorf("could not export %s: %w", name, err)
 	}
 	return file, newValue(text), nil
+}
+
+// certificate gets a certificate with its policy. There is one for all versions,
+// and Key Vault leaves it out if asked for a certain one.
+func (v *vaultClient) certificate(ctx context.Context, name, version string) (azcertificates.Certificate, error) {
+	got, err := v.certificates.GetCertificate(ctx, name, version, nil)
+	if err == nil && got.Policy == nil {
+		var p azcertificates.GetCertificatePolicyResponse
+		p, err = v.certificates.GetCertificatePolicy(ctx, name, nil)
+		got.Policy = &p.CertificatePolicy
+	}
+	return got.Certificate, err
 }
 
 // readPrivate reads what Key Vault keeps for a certificate: PEM, or PKCS #12

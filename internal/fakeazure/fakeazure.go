@@ -351,7 +351,10 @@ func (a *Azure) get(kind string) http.HandlerFunc {
 		var ver *Version
 		if o != nil {
 			ver = o.Versions[len(o.Versions)-1]
-			if id := r.PathValue("version"); id != "" {
+			if id := r.PathValue("version"); id == "policy" && kind == "certificates" {
+				reply(w, http.StatusOK, policyOf(o))
+				return
+			} else if id != "" {
 				ver = nil
 				if i := slices.IndexFunc(o.Versions, func(x *Version) bool { return x.ID == id }); i >= 0 {
 					ver = o.Versions[i]
@@ -383,13 +386,22 @@ func (a *Azure) get(kind string) http.HandlerFunc {
 			answer["kid"] = base + "keys/" + o.Name + "/" + ver.ID
 			answer["sid"] = base + "secrets/" + o.Name + "/" + ver.ID
 			answer["cer"] = base64.StdEncoding.EncodeToString(ver.CER)
-			answer["policy"] = map[string]any{
-				"key_props":    map[string]any{"exportable": !ver.Locked},
-				"secret_props": map[string]any{"contentType": cmp.Or(ver.ContentType, "application/x-pkcs12")},
-				"x509_props":   map[string]any{"subject": "CN=" + o.Name, "sans": map[string]any{"dns_names": []string{o.Name}}},
+			if r.PathValue("version") == "" {
+				answer["policy"] = policyOf(o)
 			}
 		}
 		reply(w, http.StatusOK, answer)
+	}
+}
+
+// policyOf is the one policy that a certificate has for all its versions. It does
+// not come along with a version that was asked for.
+func policyOf(o *Object) map[string]any {
+	last := o.Versions[len(o.Versions)-1]
+	return map[string]any{
+		"key_props":    map[string]any{"exportable": !last.Locked},
+		"secret_props": map[string]any{"contentType": cmp.Or(last.ContentType, "application/x-pkcs12")},
+		"x509_props":   map[string]any{"subject": "CN=" + o.Name, "sans": map[string]any{"dns_names": []string{o.Name}}},
 	}
 }
 

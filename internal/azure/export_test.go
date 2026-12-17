@@ -153,11 +153,13 @@ func TestPrivateCertificateThatStaysInside(t *testing.T) {
 		v := certified(c.cert, secret)
 		v.Certificates[0].Versions[0].Locked = true
 		client, _ := connect(fakeazure.New(v))
-		if _, _, err := client.PrivateCertificate(t.Context(), "myvault", "web", ""); err == nil || !strings.Contains(err.Error(), "cannot leave") {
-			t.Errorf("%s: got %v", name, err)
-		}
-		if info, err := client.CertificateDetails(t.Context(), "myvault", "web", ""); err != nil || info.Exportable {
-			t.Errorf("%s: got %+v, %v", name, info, err)
+		for _, version := range []string{"", v.Certificates[0].Versions[0].ID} {
+			if _, _, err := client.PrivateCertificate(t.Context(), "myvault", "web", version); err == nil || !strings.Contains(err.Error(), "cannot leave") {
+				t.Errorf("%s, version %q: got %v", name, version, err)
+			}
+			if info, err := client.CertificateDetails(t.Context(), "myvault", "web", version); err != nil || info.Exportable || info.ContentType != "application/x-pkcs12" {
+				t.Errorf("%s, version %q: got %+v, %v", name, version, info, err)
+			}
 		}
 	}
 	client, _ := connect(fakeazure.New(certified(c.cert, "")))

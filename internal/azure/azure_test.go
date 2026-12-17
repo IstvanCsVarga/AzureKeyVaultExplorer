@@ -505,15 +505,17 @@ func TestCertificateGoCannotRead(t *testing.T) {
 	v := vault("myvault")
 	v.Certificates = []*fakeazure.Object{secret("k1", &fakeazure.Version{CER: der, NotBefore: t0, Expires: t0.AddDate(1, 0, 0)})}
 	client, _ := connect(fakeazure.New(v))
-	c, err := client.CertificateDetails(t.Context(), "myvault", "k1", "")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if c.Subject != "CN=k1" || !slices.Equal(c.Names, []string{"k1"}) || !c.NotAfter.Equal(t0.AddDate(1, 0, 0)) || len(c.Thumbprint) != 40 {
-		t.Errorf("got %+v", c)
-	}
-	if block, _ := pem.Decode([]byte(c.PEM)); block == nil || string(block.Bytes) != string(der) {
-		t.Errorf("not the certificate in PEM form: %q", c.PEM)
+	for _, version := range []string{"", v.Certificates[0].Versions[0].ID} {
+		c, err := client.CertificateDetails(t.Context(), "myvault", "k1", version)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if c.Subject != "CN=k1" || !slices.Equal(c.Names, []string{"k1"}) || !c.NotAfter.Equal(t0.AddDate(1, 0, 0)) || len(c.Thumbprint) != 40 {
+			t.Errorf("got %+v", c)
+		}
+		if block, _ := pem.Decode([]byte(c.PEM)); block == nil || string(block.Bytes) != string(der) {
+			t.Errorf("not the certificate in PEM form: %q", c.PEM)
+		}
 	}
 }
 
