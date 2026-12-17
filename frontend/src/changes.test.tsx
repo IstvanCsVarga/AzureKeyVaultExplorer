@@ -67,6 +67,33 @@ test("a new secret is saved as it was typed, and opened", async () => {
   expect(rows()).toHaveLength(6);
 });
 
+test("a random value is filled in, hidden, and saved", async () => {
+  const user = await open("payments-prod");
+  await user.click(await screen.findByRole("button", { name: "New secret" }));
+  await user.type(box().getByLabelText("Name"), "smtp-login");
+  await user.click(box().getByRole("button", { name: "Generate a random value" }));
+  const made = text("Value");
+  expect(made).toMatch(/^[A-Za-z0-9]{32}$/);
+  expect((box().getByLabelText("Value") as HTMLInputElement).type).toBe("password");
+  expect(document.activeElement).toBe(box().getByLabelText("Value"));
+  expect(box().getByText(/^32 characters/)).toBeTruthy();
+  expect(box().queryByRole("button", { name: /Generate/ })).toBeNull(); // it would replace what is there
+  await user.click(box().getByRole("button", { name: "Create" }));
+  expect(go.SaveSecret).toHaveBeenCalledExactlyOnceWith("payments-prod", "smtp-login", made, null, plain);
+  await closed();
+  expect(document.body.innerHTML).not.toContain(made);
+});
+
+test("a new version can have a random value, but not an edited one", async () => {
+  const user = await open("payments-prod", "db-password");
+  await edit(user);
+  expect(box().queryByRole("button", { name: /Generate/ })).toBeNull();
+  await user.click(box().getByRole("button", { name: "Cancel" }));
+  await user.click(await screen.findByRole("button", { name: "New version" }));
+  await user.click(box().getByRole("button", { name: "Generate a random value" }));
+  expect(text("Value")).toHaveLength(32);
+});
+
 test("every new secret is announced, also one like the last", async () => {
   const user = await open("payments-prod");
   await user.click(await screen.findByRole("button", { name: "Secrets 3" }));
