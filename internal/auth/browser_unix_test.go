@@ -54,7 +54,7 @@ func TestBrowserThatStaysOpen(t *testing.T) {
 	start = time.Now()
 	ctx, cancel := context.WithTimeout(t.Context(), 500*time.Millisecond)
 	defer cancel()
-	if _, _, err := b.SignIn(ctx, policy.TokenRequestOptions{}, ""); !errors.Is(err, context.DeadlineExceeded) {
+	if _, _, err := b.SignIn(ctx, App{}, policy.TokenRequestOptions{}, ""); !errors.Is(err, context.DeadlineExceeded) {
 		t.Errorf("got %v, want context.DeadlineExceeded", err)
 	}
 	if err := b.SignOut(t.Context()); err != nil {
@@ -73,7 +73,7 @@ func TestNoBrowser(t *testing.T) {
 	} {
 		prepare()
 		start := time.Now()
-		_, _, err := b.SignIn(t.Context(), policy.TokenRequestOptions{}, "")
+		_, _, err := b.SignIn(t.Context(), App{}, policy.TokenRequestOptions{}, "")
 		if err == nil || !strings.Contains(err.Error(), "could not open the browser") {
 			t.Errorf("%s: got %v", what, err)
 		}

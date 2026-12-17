@@ -1296,6 +1296,9 @@ form > .buttons p {
 .welcome section button {
   height: 34px;
 }
+.welcome section button.quiet {
+  width: auto;
+}
 .welcome section small {
   margin-top: 8px;
 }

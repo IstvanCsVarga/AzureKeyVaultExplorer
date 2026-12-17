@@ -27,7 +27,11 @@ type Settings struct {
 	Opened []string `json:"opened"`
 	// Account identifies the browser sign-in to resume. It contains no tokens.
 	Account json.RawMessage `json:"account,omitempty"`
-	Updates string          `json:"updates"` // one of Updates
+	// AppID and AppTenant are the app that the browser sign-in uses, if it is
+	// not the Azure CLI.
+	AppID     string `json:"appId,omitempty"`
+	AppTenant string `json:"appTenant,omitempty"`
+	Updates   string `json:"updates"` // one of Updates
 	// Tried is the version that Strongroom last changed to, or tried to.
 	Tried string `json:"tried,omitempty"`
 }

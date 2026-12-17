@@ -46,7 +46,7 @@ type entra struct {
 	page    bool               // answer everything with a web page, as some proxies do
 }
 
-type grant struct{ Kind, Tenant, Scope string }
+type grant struct{ Kind, Tenant, Scope, App string }
 
 func (e *entra) RoundTrip(r *http.Request) (*http.Response, error) {
 	e.mu.Lock()
@@ -86,7 +86,7 @@ func (e *entra) token(r *http.Request, tenant string) (*http.Response, error) {
 	body, _ := io.ReadAll(r.Body)
 	form, _ := url.ParseQuery(string(body))
 	scope := strings.Fields(form.Get("scope"))[0]
-	g := grant{form.Get("grant_type"), tenant, scope}
+	g := grant{form.Get("grant_type"), tenant, scope, form.Get("client_id")}
 	e.grants = append(e.grants, g)
 	if e.stall != nil && g.Kind == "refresh_token" {
 		close(e.stall)
@@ -208,7 +208,7 @@ func approves(page url.Values) url.Values {
 
 func signIn(t *testing.T, b *Browser) (*Session, json.RawMessage) {
 	t.Helper()
-	s, account, err := b.SignIn(t.Context(), policy.TokenRequestOptions{}, "")
+	s, account, err := b.SignIn(t.Context(), App{}, policy.TokenRequestOptions{}, "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -273,7 +273,7 @@ func TestBrowserSignIn(t *testing.T) {
 func TestBrowserSignInAnswersAChallenge(t *testing.T) {
 	b := newBrowser(t, &entra{t: t})
 	pages := userSignsIn(t, approves)
-	s, _, err := b.SignIn(t.Context(), policy.TokenRequestOptions{
+	s, _, err := b.SignIn(t.Context(), App{}, policy.TokenRequestOptions{
 		TenantID: string(fabrikam), Scopes: []string{vaultScope}, Claims: `{"access_token":{"acrs":{"essential":true}}}`,
 	}, "ana@contoso.com")
 	if err != nil {
@@ -320,7 +320,7 @@ func TestBrowserSignInFails(t *testing.T) {
 			tt.entra(e)
 			b := newBrowser(t, e)
 			userSignsIn(t, tt.answer)
-			s, _, err := b.SignIn(t.Context(), policy.TokenRequestOptions{}, "")
+			s, _, err := b.SignIn(t.Context(), App{}, policy.TokenRequestOptions{}, "")
 			if err == nil {
 				t.Fatalf("signed in as %+v", s.Account)
 			}
@@ -341,7 +341,7 @@ func TestBrowserSignInCanBeCancelled(t *testing.T) {
 		}
 		cancel()
 	}()
-	if _, _, err := b.SignIn(ctx, policy.TokenRequestOptions{}, ""); !errors.Is(err, context.Canceled) {
+	if _, _, err := b.SignIn(ctx, App{}, policy.TokenRequestOptions{}, ""); !errors.Is(err, context.Canceled) {
 		t.Errorf("got %v, want context.Canceled", err)
 	}
 }
@@ -352,7 +352,7 @@ func TestBrowserResume(t *testing.T) {
 	pages := userSignsIn(t, approves)
 	_, account := signIn(t, b)
 
-	s, err := restart(b).Resume(t.Context(), account, fabrikam)
+	s, err := restart(b).Resume(t.Context(), App{}, account, fabrikam)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -367,11 +367,76 @@ func TestBrowserResume(t *testing.T) {
 	}
 }
 
+// A company can have Strongroom sign in as an app that it has registered. Most
+// companies only let their own people use such an app, so it has to name their
+// tenant: the usual sign-in page for everybody refuses it.
+func TestCompanyApp(t *testing.T) {
+	app, err := ParseApp("ABCDEF01-2345-6789-abcd-ef0123456789", string(fabrikam))
+	if err != nil {
+		t.Fatal(err)
+	}
+	const id = "abcdef01-2345-6789-abcd-ef0123456789"
+	e := &entra{t: t}
+	b := newBrowser(t, e)
+	pages := userSignsIn(t, approves)
+	s, account, err := b.SignIn(t.Context(), app, policy.TokenRequestOptions{}, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if s.Tenant != fabrikam {
+		t.Errorf("signed in to %s", s.Tenant)
+	}
+	page := pages()[0]
+	if !strings.HasPrefix(page.String(), "https://login.microsoftonline.com/"+string(fabrikam)+"/") || page.Query().Get("client_id") != id {
+		t.Errorf("opened %s", page)
+	}
+	if back := page.Query().Get("redirect_uri"); !strings.HasPrefix(back, "http://localhost:") {
+		t.Errorf("wants the answer at %s, which nobody has registered", back)
+	}
+	s, err = restart(b).Resume(t.Context(), app, account, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := token(t, s, vaultScope); err != nil {
+		t.Error(err)
+	}
+	for _, g := range e.grants {
+		if g.App != id || g.Tenant != string(fabrikam) {
+			t.Errorf("asked for a token with %+v", g)
+		}
+	}
+	// Microsoft knows the app nowhere else, so signing in there would never end well.
+	var need *SignInRequiredError
+	before := len(e.grants)
+	if _, err := s.Switch(t.Context(), contoso); err == nil || errors.As(err, &need) || !strings.Contains(err.Error(), "only signs in to the tenant") {
+		t.Errorf("another tenant: got %v", err)
+	}
+	if _, _, err := b.SignIn(t.Context(), app, policy.TokenRequestOptions{TenantID: string(contoso)}, ""); err == nil || len(pages()) > 1 || len(e.grants) > before {
+		t.Errorf("signing in to another tenant: got %v", err)
+	}
+	// What one app got is of no use to another.
+	if _, err := restart(b).Resume(t.Context(), App{}, account, fabrikam); !errors.As(err, &need) {
+		t.Errorf("got %v, want SignInRequiredError", err)
+	}
+}
+
+func TestParseApp(t *testing.T) {
+	if app, err := ParseApp("", ""); err != nil || app != (App{}) {
+		t.Errorf("got %+v, %v", app, err)
+	}
+	const id = "abcdef01-2345-6789-abcd-ef0123456789"
+	for _, pair := range [][2]string{{id, ""}, {"", id}, {id, "contoso.com"}, {"strongroom", id}, {id + "&prompt=none", id}} {
+		if app, err := ParseApp(pair[0], pair[1]); err == nil || app != (App{}) {
+			t.Errorf("made %+v of %q, %v", app, pair, err)
+		}
+	}
+}
+
 func TestResumeWithoutAUsableAccount(t *testing.T) {
 	b := newBrowser(t, &entra{t: t})
 	for _, account := range []string{"", "null", "{}", "{nope", `{"version":"9"}`, `{"version":"1.0"}`} {
 		var need *SignInRequiredError
-		if _, err := b.Resume(t.Context(), json.RawMessage(account), contoso); !errors.As(err, &need) {
+		if _, err := b.Resume(t.Context(), App{}, json.RawMessage(account), contoso); !errors.As(err, &need) {
 			t.Errorf("account %q: got %v, want SignInRequiredError", account, err)
 		}
 	}
@@ -388,19 +453,19 @@ func TestOutagesAreNotSignedOut(t *testing.T) {
 	offline := errors.New("no such host")
 	e.set(func() { e.offline = offline })
 	var need *SignInRequiredError
-	if _, err := restart(b).Resume(t.Context(), account, fabrikam); !errors.Is(err, offline) || errors.As(err, &need) {
+	if _, err := restart(b).Resume(t.Context(), App{}, account, fabrikam); !errors.Is(err, offline) || errors.As(err, &need) {
 		t.Errorf("offline: got %v", err)
 	}
 	// A stored token that is still valid needs no network.
-	if _, err := restart(b).Resume(t.Context(), account, contoso); err != nil {
+	if _, err := restart(b).Resume(t.Context(), App{}, account, contoso); err != nil {
 		t.Errorf("offline with a valid token: %v", err)
 	}
 	e.set(func() { e.offline, e.page = nil, true })
-	if _, err := restart(b).Resume(t.Context(), account, fabrikam); err == nil || errors.As(err, &need) {
+	if _, err := restart(b).Resume(t.Context(), App{}, account, fabrikam); err == nil || errors.As(err, &need) {
 		t.Errorf("behind a proxy that wants attention: got %v", err)
 	}
 	e.set(func() { e.page = false })
-	if _, err := restart(b).Resume(t.Context(), account, fabrikam); err != nil {
+	if _, err := restart(b).Resume(t.Context(), App{}, account, fabrikam); err != nil {
 		t.Errorf("the saved sign-in did not survive: %v", err)
 	}
 	for what, trouble := range map[string]func(){
@@ -431,11 +496,11 @@ func TestDamagedTokensAreReplaced(t *testing.T) {
 
 	b = restart(b)
 	var need *SignInRequiredError
-	if _, err := b.Resume(t.Context(), account, contoso); !errors.As(err, &need) {
+	if _, err := b.Resume(t.Context(), App{}, account, contoso); !errors.As(err, &need) {
 		t.Errorf("got %v, want SignInRequiredError", err)
 	}
 	_, account = signIn(t, b)
-	if _, err := restart(b).Resume(t.Context(), account, contoso); err != nil {
+	if _, err := restart(b).Resume(t.Context(), App{}, account, contoso); err != nil {
 		t.Error(err)
 	}
 	if n := len(pages()); n != 2 {
@@ -456,7 +521,7 @@ func TestSignInWithDamagedTokens(t *testing.T) {
 
 	b = restart(b)
 	start := time.Now()
-	if _, _, err := b.SignIn(t.Context(), policy.TokenRequestOptions{}, ""); err == nil || !strings.Contains(err.Error(), "could not be saved") {
+	if _, _, err := b.SignIn(t.Context(), App{}, policy.TokenRequestOptions{}, ""); err == nil || !strings.Contains(err.Error(), "could not be saved") {
 		t.Errorf("got %v", err)
 	}
 	if d := time.Since(start); d > 5*time.Second {
@@ -475,7 +540,7 @@ func TestTokensThatCannotBeSaved(t *testing.T) {
 			return err
 		},
 		"signing in": func(b *Browser, _ *Session) error {
-			_, _, err := b.SignIn(t.Context(), policy.TokenRequestOptions{}, "")
+			_, _, err := b.SignIn(t.Context(), App{}, policy.TokenRequestOptions{}, "")
 			return err
 		},
 	} {
@@ -500,7 +565,7 @@ func TestTokensThatCannotBeSaved(t *testing.T) {
 			_ = os.Remove(lock)
 			// What is there may be only half written.
 			var need *SignInRequiredError
-			if _, err := restart(b).Resume(t.Context(), account, contoso); !errors.As(err, &need) {
+			if _, err := restart(b).Resume(t.Context(), App{}, account, contoso); !errors.As(err, &need) {
 				t.Errorf("the old tokens are still there: %v", err)
 			}
 			s, _ = signIn(t, b)
@@ -523,7 +588,7 @@ func TestRefusalsKeepTheTokens(t *testing.T) {
 		t.Errorf("got %v, want SignInRequiredError", err)
 	}
 	e.set(func() { e.refuse = nil })
-	if _, err := restart(b).Resume(t.Context(), account, contoso); err != nil {
+	if _, err := restart(b).Resume(t.Context(), App{}, account, contoso); err != nil {
 		t.Errorf("the sign-in is gone: %v", err)
 	}
 }
@@ -574,7 +639,7 @@ func TestSignOut(t *testing.T) {
 	}
 
 	var need *SignInRequiredError
-	if _, err := restart(b).Resume(t.Context(), account, contoso); !errors.As(err, &need) {
+	if _, err := restart(b).Resume(t.Context(), App{}, account, contoso); !errors.As(err, &need) {
 		t.Errorf("tokens survived signing out: %v", err)
 	}
 	e.set(func() { e.grants = nil })
@@ -622,7 +687,7 @@ func TestSignOutDuringARefresh(t *testing.T) {
 
 	e.set(func() { e.stall = nil })
 	var need *SignInRequiredError
-	if _, err := restart(b).Resume(t.Context(), account, contoso); !errors.As(err, &need) {
+	if _, err := restart(b).Resume(t.Context(), App{}, account, contoso); !errors.As(err, &need) {
 		t.Errorf("a refresh put the tokens back after signing out: %v", err)
 	}
 }
@@ -642,7 +707,7 @@ func askForToken(ctx context.Context, c *browserCredential) error {
 
 func TestSignOutWaitsForWritesInProgress(t *testing.T) {
 	b := newBrowser(t, &entra{t: t})
-	c, _, err := b.credential(azidentity.AuthenticationRecord{}, "")
+	c, _, err := b.credential(App{}, azidentity.AuthenticationRecord{}, "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -678,7 +743,7 @@ func TestSignOutWaitsForWritesInProgress(t *testing.T) {
 func TestSignOutDuringASignIn(t *testing.T) {
 	e := &entra{t: t}
 	b := newBrowser(t, e)
-	c, _, err := b.credential(azidentity.AuthenticationRecord{}, "")
+	c, _, err := b.credential(App{}, azidentity.AuthenticationRecord{}, "")
 	if err != nil {
 		t.Fatal(err)
 	}

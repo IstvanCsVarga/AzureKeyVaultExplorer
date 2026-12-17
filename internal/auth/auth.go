@@ -33,6 +33,28 @@ func ParseTenantID(s string) (TenantID, error) {
 	return TenantID(id), nil
 }
 
+// App is what the browser sign-in introduces itself as: an app that the user's
+// company has registered with Microsoft, or the Azure CLI if it is empty.
+type App struct {
+	ID     string
+	Tenant TenantID // where it is registered
+}
+
+func ParseApp(id, tenant string) (App, error) {
+	if id == "" && tenant == "" {
+		return App{}, nil
+	}
+	id = strings.ToLower(id)
+	if !guid.MatchString(id) {
+		return App{}, fmt.Errorf("%q is not an application ID", id)
+	}
+	in, err := ParseTenantID(tenant)
+	if err != nil {
+		return App{}, err
+	}
+	return App{id, in}, nil
+}
+
 // Method is how the user signed in.
 type Method string
 
