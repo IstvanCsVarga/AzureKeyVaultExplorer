@@ -163,8 +163,8 @@ func put(format uintptr, data []uint16) error {
 	return nil // the memory belongs to Windows now
 }
 
-// refuseNavigation has nothing to do here: run starts the web view without any
-// way to other pages.
+// refuseNavigation has nothing to do here: the app's page refuses to be left,
+// and run starts the web view without any way to other pages.
 func refuseNavigation() error { return nil }
 
 // switchButton turns the button for yes of the window's question on or off. It

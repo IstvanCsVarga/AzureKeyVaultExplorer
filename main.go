@@ -84,8 +84,8 @@ func run(o app.Options, page fs.FS, board clipboard.Board) error {
 		Windows: application.WindowsOptions{
 			WebviewUserDataPath: webData(o.Demo),
 			// The page and its calls never leave the app, so the web view needs
-			// no address. Without any, it cannot leave for another page either.
-			AdditionalBrowserArgs: []string{`--host-resolver-rules="MAP * ~NOTFOUND"`},
+			// no address. WebRTC could do without one, but then needs UDP.
+			AdditionalBrowserArgs: []string{`--host-resolver-rules="MAP * ~NOTFOUND"`, "--webrtc-ip-handling-policy=disable_non_proxied_udp"},
 		},
 	})
 	if runtime.GOOS == "darwin" {

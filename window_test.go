@@ -47,7 +47,8 @@ func TestMain(m *testing.M) {
 		os.Exit(m.Run())
 	}
 	page := fstest.MapFS{"index.html": {Data: []byte(`<!doctype html><head></head><body>`)}}
-	if name == "user" || name == "changes" || name == "paste" {
+	// On Windows, the app's page itself refuses to be left.
+	if name == "user" || name == "changes" || name == "paste" || name == "hostile" && runtime.GOOS == "windows" {
 		page = ownPage()
 	}
 	for _, file := range []string{"person.js", "service.js", name + ".js"} {

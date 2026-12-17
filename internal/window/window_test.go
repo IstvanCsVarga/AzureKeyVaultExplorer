@@ -134,6 +134,7 @@ func TestPagesAreLockedDown(t *testing.T) {
 		for _, rule := range []string{
 			"default-src 'none'", "script-src 'self'", "style-src 'self'", "connect-src 'self'", "base-uri 'none'",
 			"form-action 'none'", "frame-ancestors 'none'", "require-trusted-types-for 'script'", "trusted-types 'none'",
+			"sandbox allow-scripts allow-same-origin allow-forms",
 		} {
 			if !strings.Contains(csp, "; "+rule+";") {
 				t.Errorf("%s: the policy lacks %q: %s", path, rule, csp)
@@ -142,7 +143,8 @@ func TestPagesAreLockedDown(t *testing.T) {
 		if strings.Contains(csp, "unsafe") || strings.Contains(csp, "*") || strings.Contains(csp, "http") {
 			t.Errorf("%s: the policy is too loose: %s", path, csp)
 		}
-		if w.Header().Get("X-Content-Type-Options") != "nosniff" || w.Header().Get("Referrer-Policy") != "no-referrer" {
+		if w.Header().Get("X-Content-Type-Options") != "nosniff" || w.Header().Get("Referrer-Policy") != "no-referrer" ||
+			w.Header().Get("Connection-Allowlist") != "(response-origin)" {
 			t.Errorf("%s: headers %v", path, w.Header())
 		}
 	}

@@ -15,10 +15,13 @@ import (
 // maxCall is more than any call needs: Key Vault secrets are at most 25 KB.
 const maxCall = 1 << 20
 
-// policy allows the app's own files and nothing else. The last two rules make
-// the browser refuse to turn text into markup or code.
+// policy allows the app's own files and nothing else. Two more rules make the
+// browser refuse to turn text into markup or code. The last one takes away what
+// the page never needs: other windows, downloads, and messages that look as if
+// the system had sent them.
 const policy = "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; connect-src 'self'; " +
-	"base-uri 'none'; form-action 'none'; frame-ancestors 'none'; require-trusted-types-for 'script'; trusted-types 'none'"
+	"base-uri 'none'; form-action 'none'; frame-ancestors 'none'; require-trusted-types-for 'script'; trusted-types 'none'; " +
+	"sandbox allow-scripts allow-same-origin allow-forms"
 
 // Protect wraps everything the window can reach. It has to run before Wails'
 // own handlers.
@@ -26,6 +29,8 @@ func Protect(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		h := w.Header()
 		h.Set("Content-Security-Policy", policy)
+		// That has no rule for WebRTC. This does, in the web view of Windows.
+		h.Set("Connection-Allowlist", "(response-origin)")
 		h.Set("X-Content-Type-Options", "nosniff")
 		h.Set("Referrer-Policy", "no-referrer")
 		h.Set("Cache-Control", "no-store")
