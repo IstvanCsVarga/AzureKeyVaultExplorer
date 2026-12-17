@@ -26,6 +26,7 @@ import (
 	"github.com/IstvanCsVarga/strongroom/internal/clipboard"
 	"github.com/IstvanCsVarga/strongroom/internal/search"
 	"github.com/IstvanCsVarga/strongroom/internal/store"
+	"github.com/IstvanCsVarga/strongroom/internal/update"
 )
 
 // Auth signs the user in. Package auth does it for real.
@@ -46,6 +47,8 @@ type Options struct {
 	ShowTheme func()             // has what the system draws follow the theme in Store
 	// Confirm waits for the user's answer. Without it, the answer is always no.
 	Confirm func(Question) bool
+	Updates Updates // where newer versions come from, or nil if there are none
+	Quit    func()
 	// SavePath lets the user choose where to save a file with the given name.
 	// It is empty if they don't want to.
 	SavePath func(title, name string) (string, error)
@@ -66,6 +69,12 @@ type Service struct {
 	copies  atomic.Int64 // how often something was to be copied
 	copying sync.Mutex   // held while writing to the clipboard
 	asking  sync.Mutex   // held while a dialog is open
+
+	looking sync.Mutex // held while looking for a newer version
+	known   Update     // what that has found
+	next    time.Time  // when to look again
+	giveUp  atomic.Pointer[context.CancelFunc]
+	newest  atomic.Pointer[update.Release] // what known is about, if it is newer than this
 }
 
 // signIn is what a sign-in has to ask for to solve a problem.
@@ -339,6 +348,8 @@ type Settings struct {
 	Theme            string   `json:"theme"`
 	ClipboardSeconds int      `json:"clipboardSeconds"`
 	Pins             []string `json:"pins"`
+	Updates          string   `json:"updates"`
+	CanInstall       bool     `json:"canInstall"` // newer versions
 	Version          string   `json:"version"`
 	Demo             bool     `json:"demo"`
 	Notice           string   `json:"notice"`
@@ -346,7 +357,7 @@ type Settings struct {
 
 func (s *Service) Settings() Settings {
 	v := s.o.Store.Get()
-	return Settings{v.Theme, v.ClipboardSeconds, v.Pins, s.o.Version, s.o.Demo, s.o.Notice}
+	return Settings{v.Theme, v.ClipboardSeconds, v.Pins, v.Updates, s.canInstall(), s.o.Version, s.o.Demo, s.o.Notice}
 }
 
 func (s *Service) SetTheme(theme string) error {

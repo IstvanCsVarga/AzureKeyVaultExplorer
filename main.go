@@ -43,6 +43,7 @@ func run(o app.Options, page fs.FS, board clipboard.Board) error {
 	var wails *application.App
 	var window *application.WebviewWindow
 	o.Clipboard, o.Version = clipboard.New(board), version
+	o.Quit = func() { wails.Quit() }
 	o.OpenURL = func(link string) error { return wails.Browser.OpenURL(link) }
 	o.Confirm = func(q app.Question) bool { return confirm(wails, window, q) }
 	o.SavePath = func(title, name string) (string, error) { return savePath(wails, window, title, name) }
@@ -78,7 +79,7 @@ func run(o app.Options, page fs.FS, board clipboard.Board) error {
 				}
 			},
 		},
-		OnShutdown: func() { _ = o.Clipboard.Close() },
+		OnShutdown: o.Close,
 		Mac:        application.MacOptions{ApplicationShouldTerminateAfterLastWindowClosed: true},
 		Linux:      application.LinuxOptions{ApplicationID: id}, // also the name of its icon
 		Windows: application.WindowsOptions{

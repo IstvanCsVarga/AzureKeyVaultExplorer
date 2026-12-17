@@ -20,6 +20,12 @@ If your problem is not here, [ask](https://github.com/IstvanCsVarga/strongroom/d
 
 **On Linux, the window closes at once or stays empty.** WebKit shows the window's page in a sandbox, and Ubuntu 24.04 only lets installed programs make one. Install the package instead of copying the program from it.
 
+## New versions
+
+**There is no button to install a new version.** On Linux, the package manager does that. On macOS, Strongroom has to be in a folder that you can change, such as Applications, and not still in the disk image. On Windows, it has to come from the installer. Otherwise, download the new version from the releases page.
+
+**"Installing it did not work the last time."** The new version may need a later macOS than yours. If not, on macOS, look whether System Settings has Strongroom under **Privacy & Security**, **App Management**, and allow it there. On Windows, a virus scanner, or Strongroom in another session of yours, may have kept the old program open. Then choose **Install** again. Strongroom does not do that by itself, so that it does not fail every day. You can always install the new version from the releases page over the old one.
+
 ## Signing in
 
 **Microsoft's page says "Microsoft Azure CLI".** That is right. Strongroom signs in under that name, so that nobody has to register an app for it. The sign-in records of your company show the same name.

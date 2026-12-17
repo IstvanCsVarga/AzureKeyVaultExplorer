@@ -14,7 +14,7 @@ func TestDefaultsWhenNoFile(t *testing.T) {
 		t.Fatal(err)
 	}
 	got := s.Get()
-	if got.Theme != "system" || got.ClipboardSeconds != 30 || len(got.Pins) != 0 {
+	if got.Theme != "system" || got.ClipboardSeconds != 30 || got.Updates != "tell" || len(got.Pins) != 0 {
 		t.Errorf("unexpected defaults: %+v", got)
 	}
 }
@@ -101,7 +101,7 @@ func TestPinsIgnoreCaseAndDuplicates(t *testing.T) {
 // People edit this file by hand, and old versions may have written it.
 func TestOddValuesBecomeDefaults(t *testing.T) {
 	for _, content := range []string{
-		`{"theme":"purple","clipboardSeconds":-5,"pins":null,"signIn":"carrier pigeon"}`,
+		`{"theme":"purple","clipboardSeconds":-5,"pins":null,"signIn":"carrier pigeon","updates":"sometimes"}`,
 		`{"clipboardSeconds":99999999999}`, `{}`, `null`,
 	} {
 		path := filepath.Join(t.TempDir(), "settings.json")
@@ -112,7 +112,7 @@ func TestOddValuesBecomeDefaults(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if got := s.Get(); got.Theme != "system" || got.ClipboardSeconds != 30 || got.Pins == nil || got.SignIn != "" {
+		if got := s.Get(); got.Theme != "system" || got.ClipboardSeconds != 30 || got.Pins == nil || got.SignIn != "" || got.Updates != "tell" {
 			t.Errorf("%s gave %+v", content, got)
 		}
 	}

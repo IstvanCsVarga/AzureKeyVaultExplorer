@@ -22,7 +22,7 @@ export function Welcome({ notices }: { notices: ReactNode }) {
         <button onClick={app.takeCLI}>{app.askingCLI ? "Asking the Azure CLI…" : "Use the Azure CLI"}</button>
         <small>
           The browser opens Microsoft's own sign-in page. If you have run “az login” on this computer, the Azure CLI's session works as well. Strongroom talks to
-          Azure and to nobody else.
+          Azure, and asks GitHub whether there is a newer version.
         </small>
       </section>
     </main>

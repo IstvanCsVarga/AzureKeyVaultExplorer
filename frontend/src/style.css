@@ -610,6 +610,21 @@ button.quiet:hover {
   border-bottom: 1px solid var(--line);
   background: var(--caution);
 }
+.news {
+  align-items: center;
+}
+.notice.news {
+  flex-wrap: wrap;
+  justify-content: flex-start;
+  background: var(--soft);
+}
+.notice.news > :last-child {
+  margin-left: auto;
+}
+.news > [role="alert"] {
+  order: 1; /* below the buttons */
+  flex-basis: 100%;
+}
 .empty {
   display: flex;
   flex-direction: column;
@@ -1224,6 +1239,16 @@ form > .buttons p {
   gap: 8px;
 }
 .settings dd > div {
+  text-align: right;
+}
+.settings dd.news {
+  grid-column: 1 / -1;
+  justify-self: stretch;
+  margin-top: -8px;
+}
+.settings .news > p {
+  flex-basis: 100%;
+  color: var(--muted);
   text-align: right;
 }
 .settings dd small {

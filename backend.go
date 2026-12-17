@@ -11,6 +11,7 @@ import (
 	"github.com/IstvanCsVarga/strongroom/internal/auth"
 	"github.com/IstvanCsVarga/strongroom/internal/egress"
 	"github.com/IstvanCsVarga/strongroom/internal/store"
+	"github.com/IstvanCsVarga/strongroom/internal/update"
 )
 
 // signIn offers both ways to sign in.
@@ -31,6 +32,10 @@ func backend() (app.Options, error) {
 	if err != nil {
 		notice = err.Error()
 	}
+	newer, err := update.New(egress.Releases(egress.Transport()))
+	if err != nil {
+		return app.Options{}, err
+	}
 	client := egress.New(egress.Transport())
-	return app.Options{Auth: signIn{auth.NewBrowser(client)}, HTTP: client, Store: settings, Notice: notice}, nil
+	return app.Options{Auth: signIn{auth.NewBrowser(client)}, HTTP: client, Store: settings, Updates: newer, Notice: notice}, nil
 }
