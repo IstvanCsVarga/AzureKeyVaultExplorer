@@ -174,7 +174,7 @@ export function SecretDialog({ vault, item, edit, older, saved, close }: Props) 
 
 type FieldProps = { id: string; "aria-describedby"?: string };
 
-function Field({ label, hint, children }: { label: string; hint?: ReactNode; children: (field: FieldProps) => ReactNode }) {
+export function Field({ label, hint, children }: { label: string; hint?: ReactNode; children: (field: FieldProps) => ReactNode }) {
   const id = useId();
   return (
     <div className="field">

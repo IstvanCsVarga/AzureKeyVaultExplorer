@@ -30,7 +30,17 @@ If your problem is not here, [ask](https://github.com/IstvanCsVarga/strongroom/d
 
 **Microsoft's page says "Microsoft Azure CLI".** That is right. Strongroom signs in under that name, so that nobody has to register an app for it. The sign-in records of your company show the same name.
 
-**The browser shows an error that starts with AADSTS, or says that you don't have access to this.** To Microsoft, Strongroom is the Azure CLI. If your company has blocked that, or only lets some people use it, this is where you find out. The text next to the code says what somebody who manages your tenant has to allow. The session of `az` is no way around it, because it is the same app to Microsoft.
+**The browser shows an error that starts with AADSTS, or says that you don't have access to this.** To Microsoft, Strongroom is the Azure CLI. If your company has blocked that, or only lets some people use it, this is where you find out. The text next to the code says what somebody who manages your tenant has to allow. The session of `az` is no way around it, because it is the same app to Microsoft. An app of your company is one, see below.
+
+**Your company wants Strongroom to have its own app.** Then Microsoft's page and the sign-in records show that app, and your company decides who may use it and for what. Somebody who manages your tenant does this once, in the [Microsoft Entra admin center](https://entra.microsoft.com):
+
+1. Under **App registrations**, choose **New registration**. Give it a name, and keep it to accounts in your own directory.
+2. Under **Authentication**, add the platform **Mobile and desktop applications** with the address `http://localhost`. It needs no secret and no certificate.
+3. Under **API permissions**, add the delegated permission `user_impersonation` of **Azure Service Management** and that of **Azure Key Vault**. Then choose **Grant admin consent**.
+4. To let only some people use it, find the app under **Enterprise apps**, set **Assignment required?** to **Yes** in its **Properties**, and add them under **Users and groups**.
+5. Give everybody the **Application (client) ID** and the **Directory (tenant) ID** from the **Overview** of the registration.
+
+In Strongroom, sign out, choose **Use an app of your company**, and enter both. Only do that with IDs that come from your company: whoever runs an app can use what you allow it. If Microsoft's page then says that it does not know the app, compare the two IDs. The app only signs in to the tenant that it is registered in. It is only for signing in with the browser, not for the session of `az`.
 
 **"The sign-in was not finished in the browser."** The page was closed, or something in the browser got in the way. Try again, and keep the page open until it says that you are done.
 

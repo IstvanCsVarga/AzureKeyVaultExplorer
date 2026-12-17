@@ -32,9 +32,9 @@ import (
 // Auth signs the user in. Package auth does it for real.
 type Auth interface {
 	FromCLI(ctx context.Context, tenant auth.TenantID) (*auth.Session, error)
-	Resume(ctx context.Context, account json.RawMessage, tenant auth.TenantID) (*auth.Session, error)
+	Resume(ctx context.Context, app auth.App, account json.RawMessage, tenant auth.TenantID) (*auth.Session, error)
 	// SignIn is the only method that may open a browser.
-	SignIn(ctx context.Context, request policy.TokenRequestOptions, hint string) (*auth.Session, json.RawMessage, error)
+	SignIn(ctx context.Context, app auth.App, request policy.TokenRequestOptions, hint string) (*auth.Session, json.RawMessage, error)
 	SignOut(ctx context.Context) error
 }
 
@@ -233,7 +233,7 @@ func (s *Service) Start(ctx context.Context) State {
 	case store.SignedOut:
 		return s.state(nil)
 	case string(auth.MethodBrowser):
-		session, err = s.o.Auth.Resume(ctx, saved.Account, tenant)
+		session, err = s.o.Auth.Resume(ctx, app(saved), saved.Account, tenant)
 	default:
 		session, err = s.o.Auth.FromCLI(ctx, tenant)
 		if err != nil && saved.SignIn == "" {
@@ -251,11 +251,12 @@ func (s *Service) Start(ctx context.Context) State {
 // SignIn. To start afresh, in the account's own tenant, pass nothing.
 func (s *Service) SignIn(ctx context.Context, problem string) (State, error) {
 	wish := s.wish()
-	var saved struct {
+	saved := s.o.Store.Get()
+	var last struct {
 		Username string `json:"username"`
 	}
-	_ = json.Unmarshal(s.o.Store.Get().Account, &saved) // there may be none
-	hint := saved.Username
+	_ = json.Unmarshal(saved.Account, &last) // there may be none
+	hint := last.Username
 	if c, err := s.current(); err == nil {
 		hint = c.session.Account.Name
 	}
@@ -266,7 +267,7 @@ func (s *Service) SignIn(ctx context.Context, problem string) (State, error) {
 		return State{}, s.fail(nil, errors.New("you have signed in again since, or changed the tenant"))
 	}
 
-	session, account, err := s.o.Auth.SignIn(ctx, want.request, hint)
+	session, account, err := s.o.Auth.SignIn(ctx, app(saved), want.request, hint)
 	if err != nil {
 		return s.refuse(wish, s.explain(nil, err, ""))
 	}
@@ -285,6 +286,55 @@ func (s *Service) SignIn(ctx context.Context, problem string) (State, error) {
 		return s.state(s.explain(c, back, want.tenant)), nil
 	}
 	return s.state(s.explain(c, err, "")), nil
+}
+
+// app is what to sign in as.
+func app(v store.Settings) auth.App {
+	a, _ := auth.ParseApp(v.AppID, v.AppTenant) // or the Azure CLI
+	return a
+}
+
+// SetApp changes what the browser sign-in introduces itself as, while nobody is
+// signed in. It tells whether it did, because a made-up app could be there to
+// get at somebody's vaults, so the user has to agree.
+func (s *Service) SetApp(ctx context.Context, id, tenant string) (bool, error) {
+	to, err := auth.ParseApp(id, tenant)
+	if err != nil {
+		return false, s.fail(nil, err)
+	}
+	if to == app(s.o.Store.Get()) {
+		return true, nil
+	}
+	wish := s.wish()
+	if c, _ := s.current(); c != nil {
+		return false, s.fail(nil, errors.New("sign out first"))
+	}
+	if to.ID != "" {
+		yes, err := s.confirmed(ctx, nil, Question{
+			"Sign in as your company's app?",
+			fmt.Sprintf("Application %s in the tenant %s. Go on only if your company gave you both: whoever runs an app can use what you allow it.", to.ID, to.Tenant),
+			"Use it",
+		})
+		if !yes || err != nil {
+			return false, s.fail(nil, err)
+		}
+	}
+	if err := s.o.Auth.SignOut(ctx); err != nil { // what is stored is for the old one
+		return false, s.fail(nil, err)
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if wish != s.wishes || ctx.Err() != nil {
+		return false, s.fail(nil, errors.New("you have signed in since, or given up"))
+	}
+	s.change(nil)
+	err = s.o.Store.Update(func(v *store.Settings) {
+		v.AppID, v.AppTenant = to.ID, string(to.Tenant)
+		if v.SignIn == string(auth.MethodBrowser) {
+			v.SignIn, v.TenantID, v.Account = store.SignedOut, "", nil
+		}
+	})
+	return err == nil, s.fail(nil, err)
 }
 
 // UseCLI signs in with the Azure CLI's session, in the CLI's own tenant.
@@ -348,6 +398,8 @@ type Settings struct {
 	Theme            string   `json:"theme"`
 	ClipboardSeconds int      `json:"clipboardSeconds"`
 	Pins             []string `json:"pins"`
+	AppID            string   `json:"appId"` // what SetApp has set, or empty
+	AppTenant        string   `json:"appTenant"`
 	Updates          string   `json:"updates"`
 	CanInstall       bool     `json:"canInstall"` // newer versions
 	Version          string   `json:"version"`
@@ -357,7 +409,8 @@ type Settings struct {
 
 func (s *Service) Settings() Settings {
 	v := s.o.Store.Get()
-	return Settings{v.Theme, v.ClipboardSeconds, v.Pins, v.Updates, s.canInstall(), s.o.Version, s.o.Demo, s.o.Notice}
+	app := app(v)
+	return Settings{v.Theme, v.ClipboardSeconds, v.Pins, app.ID, string(app.Tenant), v.Updates, s.canInstall(), s.o.Version, s.o.Demo, s.o.Notice}
 }
 
 func (s *Service) SetTheme(theme string) error {

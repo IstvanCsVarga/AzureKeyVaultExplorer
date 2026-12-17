@@ -17,7 +17,7 @@
 - **Create and change secrets.** Save certificates as files, also as a `.pfx` with the private key.
 - **Learn why a vault refuses you.** If you manage it, you can give yourself access, or let your address through its firewall, right there.
 
-Your company does not have to register an app for it, and you do not need the Azure CLI.
+Your company does not have to register an app for it, though [it can](docs/TROUBLESHOOTING.md#signing-in), and you do not need the Azure CLI.
 
 ## Install
 

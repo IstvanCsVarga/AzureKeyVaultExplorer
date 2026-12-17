@@ -38,12 +38,12 @@ func (a *Auth) FromCLI(ctx context.Context, tenant auth.TenantID) (*auth.Session
 	return auth.Open(ctx, auth.MethodCLI, a, tenant)
 }
 
-func (a *Auth) Resume(ctx context.Context, _ json.RawMessage, tenant auth.TenantID) (*auth.Session, error) {
+func (a *Auth) Resume(ctx context.Context, _ auth.App, _ json.RawMessage, tenant auth.TenantID) (*auth.Session, error) {
 	return auth.Open(ctx, auth.MethodBrowser, a, tenant)
 }
 
 // SignIn takes as long as somebody who is quick in the browser.
-func (a *Auth) SignIn(ctx context.Context, request policy.TokenRequestOptions, _ string) (*auth.Session, json.RawMessage, error) {
+func (a *Auth) SignIn(ctx context.Context, _ auth.App, request policy.TokenRequestOptions, _ string) (*auth.Session, json.RawMessage, error) {
 	select {
 	case <-time.After(3 * time.Second):
 	case <-ctx.Done():

@@ -93,6 +93,48 @@ test("the first start can use the Azure CLI, or says why not", async () => {
 });
 
 // A laptop is often awake before its network is.
+test("a company can have its own app for the sign-in", async () => {
+  const id = "abcdef01-2345-6789-abcd-ef0123456789";
+  const settings = await go.Settings();
+  go.Start.mockResolvedValue({ ...nobody, problem: problem(Reason.SignIn, { signIn: "as the Azure CLI", message: "it has expired" }) });
+  const user = start();
+  expect(await screen.findByText(/it has expired/i)).toBeTruthy();
+  await user.click(await screen.findByRole("button", { name: "Use an app of your company" }));
+  const dialog = within(await screen.findByRole("dialog", { name: "An app of your company" }));
+  await user.click(dialog.getByRole("button", { name: "Save" }));
+  expect(go.SetApp).not.toHaveBeenCalled(); // the fields are still empty
+  await user.type(dialog.getByRole("textbox", { name: "Application (client) ID" }), ` ${id} `); // as people copy it
+  await user.type(dialog.getByRole("textbox", { name: "Directory (tenant) ID" }), fabrikam);
+  go.SetApp.mockResolvedValueOnce(false); // a no to the question of the system
+  await user.click(dialog.getByRole("button", { name: "Save" }));
+  expect(go.SetApp).toHaveBeenCalledExactlyOnceWith(id, fabrikam);
+  go.SetApp.mockRejectedValueOnce(trouble(Reason.Other, { message: "sign out first" }));
+  await user.click(dialog.getByRole("button", { name: "Save" }));
+  expect(await dialog.findByText("Sign out first")).toBeTruthy();
+
+  go.Settings.mockResolvedValue({ ...settings, appId: id, appTenant: fabrikam });
+  go.Stay.mockResolvedValueOnce(next(nobody));
+  await user.click(dialog.getByRole("button", { name: "Save" }));
+  await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+  expect(screen.queryByText(/it has expired/i)).toBeNull(); // that was the other app's sign-in
+  expect(screen.getByText(new RegExp(id))).toBeTruthy();
+
+  // Microsoft's page shows the company's name for it, not the Azure CLI's.
+  go.SignIn.mockReturnValue(new Promise(() => {}));
+  go.Stay.mockResolvedValue(nobody);
+  await user.click(screen.getByRole("button", { name: "Sign in with your browser" }));
+  expect((await screen.findByRole("dialog", { name: /in your browser/ })).textContent).not.toContain("Azure CLI");
+  await user.click(screen.getByRole("button", { name: "Cancel" }));
+
+  await user.click(screen.getByRole("button", { name: "Use an app of your company" }));
+  expect(screen.getByRole<HTMLInputElement>("textbox", { name: "Application (client) ID" }).value).toBe(id);
+  go.Settings.mockResolvedValue(settings);
+  await user.click(screen.getByRole("button", { name: "Stop using it" }));
+  expect(go.SetApp).toHaveBeenLastCalledWith("", "");
+  await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+  expect(screen.queryByText(new RegExp(id))).toBeNull();
+});
+
 test("a start without a network can be tried again", async () => {
   const offline = { ...nobody, problem: problem(Reason.Unreachable, { message: "dial tcp: lookup login.microsoftonline.com: no such host" }) };
   go.Start.mockResolvedValueOnce(offline).mockResolvedValueOnce(offline);

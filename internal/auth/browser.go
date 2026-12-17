@@ -52,9 +52,9 @@ func newBrowserWith(store string, client *http.Client) *Browser {
 //
 // It also returns the account to give to Resume after a restart. The account
 // holds no tokens, and is nil if this system has nowhere safe to keep them.
-func (b *Browser) SignIn(ctx context.Context, request policy.TokenRequestOptions, hint string) (*Session, json.RawMessage, error) {
+func (b *Browser) SignIn(ctx context.Context, app App, request policy.TokenRequestOptions, hint string) (*Session, json.RawMessage, error) {
 	b.discardForeign()
-	c, stored, err := b.credential(azidentity.AuthenticationRecord{}, hint)
+	c, stored, err := b.credential(app, azidentity.AuthenticationRecord{}, hint)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -109,9 +109,9 @@ func (b *Browser) SignIn(ctx context.Context, request policy.TokenRequestOptions
 	return s, account, err
 }
 
-// Resume opens a session with an account from an earlier SignIn. It never
-// opens the browser.
-func (b *Browser) Resume(ctx context.Context, account json.RawMessage, tenant TenantID) (*Session, error) {
+// Resume opens a session with an account from an earlier SignIn as the same app.
+// It never opens the browser.
+func (b *Browser) Resume(ctx context.Context, app App, account json.RawMessage, tenant TenantID) (*Session, error) {
 	var record azidentity.AuthenticationRecord
 	request := policy.TokenRequestOptions{TenantID: string(tenant)}
 	if err := json.Unmarshal(account, &record); err != nil || record.HomeAccountID == "" {
@@ -120,7 +120,7 @@ func (b *Browser) Resume(ctx context.Context, account json.RawMessage, tenant Te
 	if b.discardForeign() {
 		return nil, &SignInRequiredError{request, errors.New("your sign-in was saved by another version of Strongroom, and macOS only hands it over for your password")}
 	}
-	c, _, err := b.credential(record, "")
+	c, _, err := b.credential(app, record, "")
 	if err != nil {
 		return nil, err
 	}
@@ -162,7 +162,7 @@ func (b *Browser) discardForeign() bool {
 }
 
 // credential reports whether the tokens it gets will be stored.
-func (b *Browser) credential(record azidentity.AuthenticationRecord, hint string) (*browserCredential, bool, error) {
+func (b *Browser) credential(app App, record azidentity.AuthenticationRecord, hint string) (*browserCredential, bool, error) {
 	store, storeErr := cache.New(&cache.Options{Name: b.store})
 	azure, err := azidentity.NewInteractiveBrowserCredential(&azidentity.InteractiveBrowserCredentialOptions{
 		// Naming the cloud keeps AZURE_AUTHORITY_HOST from choosing the login page.
@@ -174,6 +174,8 @@ func (b *Browser) credential(record azidentity.AuthenticationRecord, hint string
 		AdditionallyAllowedTenants:     []string{"*"},
 		AuthenticationRecord:           record,
 		Cache:                          store,
+		ClientID:                       app.ID,
+		TenantID:                       string(app.Tenant),
 		DisableAutomaticAuthentication: true,
 		LoginHint:                      hint,
 	})
@@ -182,11 +184,12 @@ func (b *Browser) credential(record azidentity.AuthenticationRecord, hint string
 	}
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	return &browserCredential{azure, b, b.signedIn}, storeErr == nil, nil
+	return &browserCredential{azure, app, b, b.signedIn}, storeErr == nil, nil
 }
 
 type browserCredential struct {
 	azure    *azidentity.InteractiveBrowserCredential
+	app      App
 	browser  *Browser
 	signedIn context.Context
 }
@@ -207,6 +210,9 @@ func (c *browserCredential) use(ctx context.Context, request policy.TokenRequest
 	signedOut := &SignInRequiredError{request, errors.New("you signed out")}
 	if c.signedIn.Err() != nil {
 		return signedOut
+	}
+	if home, asked := string(c.app.Tenant), request.TenantID; home != "" && asked != "" && !strings.EqualFold(asked, home) {
+		return errors.New("your company's app only signs in to the tenant that it is registered in")
 	}
 	running, cancel := context.WithCancel(ctx)
 	defer cancel()

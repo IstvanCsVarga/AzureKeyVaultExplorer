@@ -48,7 +48,7 @@ func TestTokensOfAnotherVersion(t *testing.T) {
 		storedByAnother(t, name)
 		b = restart(b)
 		var need *SignInRequiredError
-		if _, err := b.Resume(t.Context(), account, contoso); !errors.As(err, &need) || !strings.Contains(err.Error(), "another version of Strongroom") {
+		if _, err := b.Resume(t.Context(), App{}, account, contoso); !errors.As(err, &need) || !strings.Contains(err.Error(), "another version of Strongroom") {
 			t.Errorf("%s: got %v", name, err)
 		}
 		if areForeign(b.store) {
@@ -58,7 +58,7 @@ func TestTokensOfAnotherVersion(t *testing.T) {
 	e.set(func() { e.offline = nil })
 	storedByAnother(t, b.store)
 	_, account = signIn(t, b)
-	if _, err := restart(b).Resume(t.Context(), account, contoso); err != nil {
+	if _, err := restart(b).Resume(t.Context(), App{}, account, contoso); err != nil {
 		t.Error(err)
 	}
 	if n := len(pages()); n != 2 {

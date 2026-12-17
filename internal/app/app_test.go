@@ -38,6 +38,7 @@ type login struct {
 	calls []string
 	// asked holds the requests SignIn got.
 	asked []policy.TokenRequestOptions
+	app   auth.App // of the last sign-in
 
 	cli, resume, signIn, signOut error
 	account                      json.RawMessage
@@ -46,6 +47,8 @@ type login struct {
 	user  string // if not the usual one
 	// during runs once while somebody waits for a token.
 	during func()
+	// signingOut runs while tokens are deleted.
+	signingOut func()
 }
 
 func (l *login) note(format string, args ...any) {
@@ -76,18 +79,19 @@ func (l *login) FromCLI(ctx context.Context, tenant auth.TenantID) (*auth.Sessio
 	return auth.Open(ctx, auth.MethodCLI, l, tenant)
 }
 
-func (l *login) Resume(ctx context.Context, account json.RawMessage, tenant auth.TenantID) (*auth.Session, error) {
+func (l *login) Resume(ctx context.Context, app auth.App, account json.RawMessage, tenant auth.TenantID) (*auth.Session, error) {
 	l.note("resume %s %s", account, tenant)
+	l.app = app
 	if l.resume != nil {
 		return nil, l.resume
 	}
 	return auth.Open(ctx, auth.MethodBrowser, l, tenant)
 }
 
-func (l *login) SignIn(ctx context.Context, request policy.TokenRequestOptions, hint string) (*auth.Session, json.RawMessage, error) {
+func (l *login) SignIn(ctx context.Context, app auth.App, request policy.TokenRequestOptions, hint string) (*auth.Session, json.RawMessage, error) {
 	l.note("browser %s %s", request.TenantID, hint)
 	l.mu.Lock()
-	l.asked = append(l.asked, request)
+	l.asked, l.app = append(l.asked, request), app
 	delete(l.needs, request.TenantID)
 	l.mu.Unlock()
 	if l.signIn != nil {
@@ -97,7 +101,13 @@ func (l *login) SignIn(ctx context.Context, request policy.TokenRequestOptions, 
 	return s, l.account, err
 }
 
-func (l *login) SignOut(context.Context) error { l.note("sign out"); return l.signOut }
+func (l *login) SignOut(context.Context) error {
+	l.note("sign out")
+	if l.signingOut != nil {
+		l.signingOut()
+	}
+	return l.signOut
+}
 
 type board struct {
 	mu   sync.Mutex
@@ -281,6 +291,139 @@ func TestSignIn(t *testing.T) {
 	tk, _ := fakeazure.Credential{}.GetToken(t.Context(), policy.TokenRequestOptions{})
 	if strings.Contains(f.saved(t), tk.Token) {
 		t.Error("a token was saved")
+	}
+}
+
+// A made-up app could get at what the user allows it, so the window cannot
+// choose one by itself.
+func TestSetApp(t *testing.T) {
+	const id = "abcdef01-2345-6789-abcd-ef0123456789"
+	ours := auth.App{ID: id, Tenant: other}
+	f := start(t, `{"signIn":"browser","account":{"username":"grace@contoso.com"},"tenantId":"`+string(home)+`"}`)
+	f.login.resume = errors.New("no network")
+	f.Start(t.Context())
+
+	f.answer = func(Question) bool { return false }
+	if ok, err := f.SetApp(t.Context(), id, string(other)); ok || err != nil || f.Settings().AppID != "" {
+		t.Errorf("got %v, %v in spite of a no", ok, err)
+	}
+	if q := f.questions; len(q) != 1 || !strings.Contains(q[0].Text, id) || !strings.Contains(q[0].Text, string(other)) {
+		t.Errorf("asked %+v", q)
+	}
+	for _, wrong := range []string{"", "strongroom", id + " "} {
+		if ok, err := f.SetApp(t.Context(), wrong, string(other)); ok || err == nil || len(f.questions) != 1 {
+			t.Errorf("%q: got %v, %v", wrong, ok, err)
+		}
+	}
+
+	f.answer, f.login.calls = nil, nil
+	if ok, err := f.SetApp(t.Context(), id, string(other)); !ok || err != nil {
+		t.Errorf("got %v, %v", ok, err)
+	}
+	if v := f.Settings(); v.AppID != id || v.AppTenant != string(other) {
+		t.Errorf("got %+v", v)
+	}
+	// Saving the same once more asks nothing and forgets nobody.
+	if ok, err := f.SetApp(t.Context(), id, string(other)); !ok || err != nil || len(f.questions) != 2 {
+		t.Errorf("the same again: got %v, %v after %d questions", ok, err, len(f.questions))
+	}
+	// What is stored belongs to the old app.
+	if got := strings.Join(f.login.calls, "; "); got != "sign out" || strings.Contains(f.saved(t), "grace") {
+		t.Errorf("did %q and kept %s", got, f.saved(t))
+	}
+	if _, err := f.SignIn(t.Context(), ""); err != nil || f.login.app != ours {
+		t.Errorf("signed in as %+v, %v", f.login.app, err)
+	}
+	if ok, err := f.SetApp(t.Context(), "", ""); ok || err == nil {
+		t.Errorf("got %v, %v while somebody is signed in", ok, err)
+	}
+
+	again := start(t, f.saved(t))
+	if s := again.Start(t.Context()); !s.SignedIn || again.login.app != ours {
+		t.Errorf("got %+v as %+v", s, again.login.app)
+	}
+	again.SignOut(t.Context())
+	// Going back to the usual one harms nobody.
+	if ok, err := again.SetApp(t.Context(), "", ""); !ok || err != nil || len(again.questions) > 0 || again.Settings().AppID != "" {
+		t.Errorf("got %v, %v after asking %v", ok, err, again.questions)
+	}
+}
+
+// Somebody who signs in with az is not signed out by choosing an app for later.
+func TestSetAppKeepsTheAzureCLI(t *testing.T) {
+	f := start(t, `{"signIn":"cli"}`)
+	f.login.cli = auth.ErrNoCLI
+	f.Start(t.Context())
+	if ok, err := f.SetApp(t.Context(), "abcdef01-2345-6789-abcd-ef0123456789", string(other)); !ok || err != nil || !strings.Contains(f.saved(t), `"signIn": "cli"`) {
+		t.Errorf("got %v, %v, saved %s", ok, err, f.saved(t))
+	}
+}
+
+// Signing in can finish while the question is open.
+func TestSetAppDuringASignIn(t *testing.T) {
+	f := start(t, `{"signIn":"none"}`)
+	const id = "abcdef01-2345-6789-abcd-ef0123456789"
+	f.answer = func(Question) bool { _, _ = f.SignIn(t.Context(), ""); return true }
+	if ok, _ := f.SetApp(t.Context(), id, string(other)); ok || f.Settings().AppID != "" || !f.state(nil).SignedIn {
+		t.Errorf("changed the app of somebody who is signed in")
+	}
+
+	// The browser is open for the old one, and somebody signs in there after all.
+	f.SignOut(t.Context())
+	f.answer = nil
+	f.login.during = func() {
+		if ok, err := f.SetApp(t.Context(), id, string(other)); !ok || err != nil {
+			t.Errorf("got %v, %v", ok, err)
+		}
+	}
+	if s, err := f.SignIn(t.Context(), ""); s.SignedIn || err != nil || !strings.Contains(f.saved(t), `"signIn": "none"`) {
+		t.Errorf("got %+v, %v, saved %s", s, err, f.saved(t))
+	}
+}
+
+// Deleting the old tokens can take a while. The window shows the old app if it
+// has given up by then, so that has to be true.
+func TestSetAppThatWasGivenUp(t *testing.T) {
+	f := start(t, `{"signIn":"none"}`)
+	ctx, cancel := context.WithCancel(t.Context())
+	f.login.signingOut = cancel
+	if ok, err := f.SetApp(ctx, "abcdef01-2345-6789-abcd-ef0123456789", string(other)); ok || err == nil || f.Settings().AppID != "" {
+		t.Errorf("got %v, %v, set %q", ok, err, f.Settings().AppID)
+	}
+}
+
+// Nobody can sign in as one app to solve a problem of another.
+func TestSetAppForgetsTheOldProblem(t *testing.T) {
+	f := start(t, `{"signIn":"browser","account":{"username":"grace@contoso.com"},"tenantId":"`+string(home)+`"}`)
+	f.login.resume = &auth.SignInRequiredError{Request: policy.TokenRequestOptions{TenantID: string(home)}, Err: errors.New("expired")}
+	old := f.Start(t.Context())
+	if ok, err := f.SetApp(t.Context(), "abcdef01-2345-6789-abcd-ef0123456789", string(other)); !ok || err != nil {
+		t.Fatal(ok, err)
+	}
+	if _, err := f.SignIn(t.Context(), old.Problem.SignIn); err == nil || len(f.login.asked) > 0 {
+		t.Errorf("got %v after asking for %+v", err, f.login.asked)
+	}
+	if now := f.Stay(); now.Connection <= old.Connection { // or the window would keep the problem
+		t.Errorf("connection %d is not newer than %d", now.Connection, old.Connection)
+	}
+}
+
+func TestSetAppNeedsTheOldTokensGone(t *testing.T) {
+	f := start(t, `{"signIn":"browser","account":{"username":"grace@contoso.com"}}`)
+	f.login.resume, f.login.signOut = errors.New("no network"), errors.New("the keychain is locked")
+	f.Start(t.Context())
+	if ok, err := f.SetApp(t.Context(), "abcdef01-2345-6789-abcd-ef0123456789", string(other)); ok || err == nil || f.Settings().AppID != "" || !strings.Contains(f.saved(t), "grace") {
+		t.Errorf("got %v, %v, saved %s", ok, err, f.saved(t))
+	}
+}
+
+// The app counts as a whole, or not at all.
+func TestAnAppInTheSettingsIsChecked(t *testing.T) {
+	for _, wrong := range []string{`"appId":"abcdef01-2345-6789-abcd-ef0123456789"`, `"appId":"x","appTenant":"` + string(other) + `"`} {
+		f := start(t, `{"signIn":"none",`+wrong+`}`)
+		if _, err := f.SignIn(t.Context(), ""); err != nil || f.login.app != (auth.App{}) || f.Settings().AppID != "" {
+			t.Errorf("%s: got %v as %+v, shows %q", wrong, err, f.login.app, f.Settings().AppID)
+		}
 	}
 }
 
