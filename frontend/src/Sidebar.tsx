@@ -74,7 +74,7 @@ export function Sidebar({ vaults, active, open, search, ask }: Props) {
             </h3>
             {vaults.map((name) => (
               <div key={name} className="vault" data-active={name.toLowerCase() === active}>
-                <button onClick={() => go(name)} title={name}>
+                <button aria-current={name.toLowerCase() === active} onClick={() => go(name)} title={name}>
                   <Icon.Vault />
                   <span>{name}</span>
                 </button>

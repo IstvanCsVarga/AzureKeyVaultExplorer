@@ -19,6 +19,16 @@ test("vaults are listed by subscription, pinned ones first", async () => {
   ]);
 });
 
+// Not by colour alone: screen readers and high contrast need to know as well.
+test("the open vault is marked in the list", async () => {
+  const user = await open("payments-prod");
+  const nav = within(screen.getByRole("navigation", { name: "Vaults" }));
+  const marked = () => nav.getAllByRole("button", { current: true }).map((b) => b.textContent);
+  expect(marked()).toEqual(["payments-prod"]);
+  await user.click(nav.getByRole("button", { name: "web-prod" }));
+  expect(marked()).toEqual(["web-prod"]);
+});
+
 // Azure allows any name, and the same one twice.
 test("a subscription's name never replaces another group", async () => {
   go.Settings.mockResolvedValue({ ...settings, pins: ["build-agents"] });
