@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/wailsapp/wails/v3/pkg/w32"
+	"golang.org/x/sys/windows"
 )
 
 const (
@@ -35,6 +36,7 @@ var (
 		}
 		return 1
 	})
+	mouse = windows.NewLazySystemDLL("user32.dll").NewProc("mouse_event")
 	tools bool
 	find  = syscall.NewCallback(func(h w32.HWND, _ uintptr) uintptr {
 		tools = tools || strings.HasPrefix(w32.GetWindowText(h), "DevTools")
@@ -46,13 +48,14 @@ func key(name string) error {
 	const up = 2 // KEYEVENTF_KEYUP
 	if !inFront() {
 		// On GitHub's machines, another window can be in front from the start.
-		// Windows only lets a program change that which has just had a key.
+		// Windows lets no program change that, but a click on the title bar does.
 		if os.Getenv("CI") != "" {
 			own = 0
 			w32.EnumWindows(first, 0)
-			w32.KeybdEvent(w32.VK_MENU, 0, 0, 0)
-			w32.KeybdEvent(w32.VK_MENU, 0, up, 0)
-			w32.SetForegroundWindow(own)
+			bar := w32.GetWindowRect(own)
+			w32.SetCursorPos(int(bar.Left+bar.Right)/2, int(bar.Top)+12)
+			_, _, _ = mouse.Call(w32.MOUSEEVENTF_LEFTDOWN, 0, 0, 0, 0)
+			_, _, _ = mouse.Call(w32.MOUSEEVENTF_LEFTUP, 0, 0, 0, 0)
 			time.Sleep(500 * time.Millisecond)
 		}
 		if !inFront() {
