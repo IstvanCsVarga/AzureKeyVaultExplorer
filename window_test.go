@@ -231,11 +231,20 @@ func watch(t *testing.T, page, target string, each func(name string)) (said map[
 	}
 	started := time.Now()
 	timeout := time.AfterFunc(5*time.Minute, func() { _ = app.Process.Kill() })
-	t.Cleanup(func() { timeout.Stop() })
+	silence := time.AfterFunc(time.Minute, func() {
+		if runtime.GOOS == "darwin" { // which can tell what the app does instead
+			out, err := exec.Command("sample", strconv.Itoa(app.Process.Pid), "1", "-file", "/dev/stdout").Output()
+			_, calls, _ := strings.Cut(string(out), "Call graph:")
+			lines := strings.SplitAfterN(calls, "\n", 150)
+			t.Logf("silent for a minute, %v:\n%s", err, strings.Join(lines[:len(lines)-1], ""))
+		}
+	})
+	t.Cleanup(func() { timeout.Stop(); silence.Stop() })
 
 	said = map[string]string{}
 	lines := bufio.NewScanner(out)
 	for lines.Scan() {
+		silence.Reset(time.Minute)
 		name, text, _ := strings.Cut(lines.Text(), ": ")
 		t.Logf("%5.1f s  %s", time.Since(started).Seconds(), lines.Text())
 		said[name] = text
@@ -244,6 +253,7 @@ func watch(t *testing.T, page, target string, each func(name string)) (said map[
 			break
 		}
 	}
+	silence.Stop()
 	if _, ok := said["done"]; !ok {
 		t.Error("the page did not survive, so it left the app or crashed, or another window was in front of it: a page that nobody sees stands still")
 	}
