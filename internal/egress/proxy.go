@@ -61,10 +61,13 @@ func (p *proxies) pick(r *http.Request) (*url.URL, error) {
 	return proxy, nil
 }
 
-// forget is for when the network may be another one. A script that could not be
-// had is still not asked for again for a while.
-func (p *proxies) forget() {
+// forget is for when the network may be another one. Only a failure is a reason
+// to ask for a script again that could not be had, because that can take long.
+func (p *proxies) forget(failed bool) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	clear(p.known)
+	if failed {
+		p.direct = time.Time{}
+	}
 }

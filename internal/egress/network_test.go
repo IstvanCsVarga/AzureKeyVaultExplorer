@@ -162,36 +162,114 @@ func TestConnectionsFromBeforeTheSleep(t *testing.T) {
 	}
 }
 
+// askedFor has requests take the proxy that ask names, and counts how often it
+// was asked.
+func (n *network) askedFor(t *testing.T, ask func() (*url.URL, error)) (asked *int) {
+	asked = new(int)
+	before := system.ask
+	system.ask = func(*url.URL) (*url.URL, error) { *asked++; return ask() }
+	t.Cleanup(func() { system.ask, system.known, system.direct = before, nil, time.Time{} })
+	t.Setenv("HTTPS_PROXY", "")
+	n.Proxy = Transport().Proxy
+	return asked
+}
+
+func noProxy() (*url.URL, error) { return nil, nil }
+
 // "Connect to your VPN, then try again" only helps if that takes the new way.
 func TestTryingAgainTakesANewWay(t *testing.T) {
 	for _, protocol := range []string{"HTTP/2.0", "HTTP/1.1"} {
 		t.Run(protocol, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
-				says := http.StatusOK
+				says := 0
 				n := newNetwork(t, protocol, func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(says) })
+				asked := n.askedFor(t, noProxy)
 				client := New(n)
-				asked := 0
-				before := system.ask
-				system.ask = func(*url.URL) (*url.URL, error) { asked++; return nil, nil }
-				defer func() { system.ask, system.known = before, nil }()
-				t.Setenv("HTTPS_PROXY", "")
-				n.Proxy = Transport().Proxy
-				for i, tt := range []struct{ says, lines, asked int }{
-					{http.StatusOK, 1, 1},
-					{http.StatusUnauthorized, 1, 1}, // what a vault says first, to tell who it trusts
-					{http.StatusForbidden, 1, 1},
-					{http.StatusForbidden, 2, 2},
-					{http.StatusOK, 3, 3},
-					{http.StatusOK, 3, 3},
-				} {
-					says = tt.says
-					if status, err := get(t, client); status != tt.says || len(n.lines) != tt.lines || asked != tt.asked {
-						t.Errorf("request %d: got %d, %v over %d connections, and the system was asked %d times for a proxy, want %+v", i+1, status, err, len(n.lines), asked, tt)
+				for _, want := range []int{1, 2} {
+					// A vault first says 401, to tell who it trusts. 403 is for a
+					// missing role as well.
+					for _, says = range []int{http.StatusUnauthorized, http.StatusForbidden, http.StatusOK} {
+						if status, err := get(t, client); status != says || len(n.lines) != want || *asked != want {
+							t.Errorf("got %d, %v over %d connections, and the system was asked %d times for a proxy, want %d and %[5]d", status, err, len(n.lines), *asked, want)
+						}
 					}
+					client.CloseIdleConnections()
 				}
 			})
 		})
 	}
+}
+
+// Whoever connects to a VPN, or leaves it, can need another proxy at once.
+func TestTryingAgainAsksForTheProxy(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		n := newNetwork(t, "HTTP/2.0", answerOK)
+		company, inside := &url.URL{Scheme: "http", Host: "proxy.example:8080"}, false
+		asked := n.askedFor(t, func() (*url.URL, error) {
+			if !inside {
+				return nil, errors.New("the script for proxies is only there inside")
+			}
+			return company, nil
+		})
+		n.proxy = func(_ int, c net.Conn) bool { return !inside || connect(c, established) }
+		dial := n.DialContext
+		n.DialContext = func(ctx context.Context, network, address string) (net.Conn, error) {
+			if inside != (address == company.Host) {
+				return nil, &net.OpError{Op: "dial", Net: network, Err: errors.New("network is unreachable")}
+			}
+			return dial(ctx, network, address)
+		}
+		client := New(n)
+		for range 2 {
+			if status, err := get(t, client); status != http.StatusOK || *asked != 1 {
+				t.Errorf("got %d, %v, after asking %d times for the script", status, err, *asked)
+			}
+			time.Sleep(40 * time.Second) // no reason to wait for it again
+		}
+		for range 4 {
+			start := time.Now()
+			if status, err := get(t, client); status != http.StatusOK || time.Since(start) > 20*time.Second {
+				t.Errorf("inside: %v, after %v: %d, %v", inside, time.Since(start), status, err)
+			}
+			inside = !inside
+			n.lines[len(n.lines)-1].dead.Store(true)
+		}
+	})
+}
+
+// Going from one item to the next gives up one request after the other, which
+// says nothing about the network. Whoever has waited for long may have no
+// connection any more.
+func TestGivingUp(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		n := newNetwork(t, "HTTP/2.0", func(w http.ResponseWriter, r *http.Request) {
+			time.Sleep(time.Second)
+			answerOK(w, r)
+		})
+		asked := n.askedFor(t, noProxy)
+		client := New(n)
+		giveUpAfter := func(d time.Duration) {
+			ctx, cancel := context.WithCancel(t.Context())
+			time.AfterFunc(d, cancel)
+			r, _ := http.NewRequestWithContext(ctx, http.MethodGet, "https://a.vault.azure.net/secrets", nil)
+			if _, err := client.Do(r); !errors.Is(err, context.Canceled) {
+				t.Errorf("got %v", err)
+			}
+			synctest.Wait()
+		}
+		for range 3 {
+			giveUpAfter(100 * time.Millisecond)
+		}
+		if status, err := get(t, client); status != http.StatusOK || len(n.lines) != 1 || *asked != 1 {
+			t.Errorf("got %d, %v over %d connections, and the system was asked %d times for a proxy", status, err, len(n.lines), *asked)
+		}
+		n.lines[0].dead.Store(true)
+		giveUpAfter(3 * time.Second)
+		start := time.Now()
+		if status, err := get(t, client); status != http.StatusOK || time.Since(start) > 2*time.Second {
+			t.Errorf("after %v: %d, %v", time.Since(start), status, err)
+		}
+	})
 }
 
 // unhurried lets others go first while it closes connections.
@@ -208,14 +286,15 @@ func (u unhurried) CloseIdleConnections() {
 // them took the old connection, the others would end up there as well.
 func TestTryingAgainWithSeveralRequests(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		n := newNetwork(t, "HTTP/2.0", func(w http.ResponseWriter, _ *http.Request) {
+		n := newNetwork(t, "HTTP/2.0", func(w http.ResponseWriter, r *http.Request) {
 			time.Sleep(time.Second)
-			w.WriteHeader(http.StatusForbidden)
+			answerOK(w, r)
 		})
 		client := New(unhurried{n})
-		if status, err := get(t, client); status != http.StatusForbidden {
+		if status, err := get(t, client); status != http.StatusOK {
 			t.Fatalf("got %d, %v", status, err)
 		}
+		client.CloseIdleConnections()
 		var all sync.WaitGroup
 		for range 3 {
 			all.Go(func() { _, _ = get(t, client) })

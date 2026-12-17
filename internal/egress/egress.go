@@ -91,30 +91,35 @@ func (g *guard) RoundTrip(r *http.Request) (*http.Response, error) {
 		}
 		return nil, refusedError(r.URL.Host)
 	}
-	g.renew(false)
+	g.renew()
+	start := time.Now()
 	resp, err := g.send(r)
-	if err != nil || resp.StatusCode == http.StatusForbidden {
-		g.renew(true)
+	// Whoever gives up sooner than this only wants to see something else by now.
+	if err != nil && (!errors.Is(r.Context().Err(), context.Canceled) || time.Since(start) > 2*time.Second) {
+		g.CloseIdleConnections()
 	}
 	return resp, err
 }
 
-// renew has the next request take a new connection if the network may be
-// another one by then, which the open ones would not notice: after a while, and
-// after a failure, such as when the user was told to connect to a VPN.
-func (g *guard) renew(failed bool) {
+// renew closes the connections that the network may have left behind, which they
+// would not notice: after a failure, and after a while without a request.
+func (g *guard) renew() {
 	g.mu.Lock()
 	defer g.mu.Unlock()
-	if failed {
-		g.old = 0
-		return
-	}
 	now := time.Now().Unix()
 	if now > g.old {
 		(&http.Client{Transport: g.base}).CloseIdleConnections()
-		system.forget()
+		system.forget(g.old == 0)
 	}
 	g.old = now + int64(idle/time.Second)
+}
+
+// CloseIdleConnections has the next request take a new connection. Not before,
+// because the ones in use may be idle by then.
+func (g *guard) CloseIdleConnections() {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	g.old = 0
 }
 
 func (g *guard) send(r *http.Request) (*http.Response, error) {

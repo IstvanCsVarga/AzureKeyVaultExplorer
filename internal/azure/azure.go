@@ -17,6 +17,7 @@ import (
 	"github.com/Azure/azure-sdk-for-go/sdk/azcore"
 	"github.com/Azure/azure-sdk-for-go/sdk/azcore/cloud"
 	"github.com/Azure/azure-sdk-for-go/sdk/azcore/policy"
+	"github.com/Azure/azure-sdk-for-go/sdk/azcore/runtime"
 	"github.com/Azure/azure-sdk-for-go/sdk/resourcemanager/resourcegraph/armresourcegraph"
 	"github.com/Azure/azure-sdk-for-go/sdk/security/keyvault/azcertificates"
 	"github.com/Azure/azure-sdk-for-go/sdk/security/keyvault/azkeys"
@@ -28,6 +29,7 @@ import (
 // Client works with the vaults one user can reach in one tenant.
 type Client struct {
 	cred    azcore.TokenCredential
+	client  *http.Client
 	options policy.ClientOptions
 
 	mu     sync.Mutex
@@ -44,7 +46,8 @@ type vaultClient struct {
 
 func New(cred azcore.TokenCredential, client *http.Client) *Client {
 	return &Client{
-		cred: cred,
+		cred:   cred,
+		client: client,
 		options: policy.ClientOptions{
 			Cloud:     cloud.AzurePublic,
 			Transport: client,
@@ -179,7 +182,7 @@ func (c *Client) open(vault string) (*vaultClient, error) {
 		return v, nil
 	}
 	options := c.options
-	options.PerCallPolicies = []policy.Policy{stay{strings.TrimPrefix(url, "https://")}}
+	options.PerCallPolicies = []policy.Policy{stay{strings.TrimPrefix(url, "https://")}, detour{c.client}}
 	secrets, err1 := azsecrets.NewClient(url, c.cred, &azsecrets.ClientOptions{ClientOptions: options})
 	keys, err2 := azkeys.NewClient(url, c.cred, &azkeys.ClientOptions{ClientOptions: options})
 	certificates, err3 := azcertificates.NewClient(url, c.cred, &azcertificates.ClientOptions{ClientOptions: options})
@@ -208,4 +211,19 @@ func (s stay) Do(r *policy.Request) (*http.Response, error) {
 	// challenges does not expect one.
 	u.Host = s.host
 	return r.Next()
+}
+
+// detour has the next request take a new connection if a vault has refused this
+// one for where it came from. The user is told to connect to another network,
+// and the open connections would go around it.
+type detour struct{ client *http.Client }
+
+func (d detour) Do(r *policy.Request) (*http.Response, error) {
+	resp, err := r.Next()
+	if err == nil && resp.StatusCode == http.StatusForbidden {
+		if p := Explain(runtime.NewResponseError(resp)); p.Reason == Firewall || p.Reason == PrivateOnly {
+			d.client.CloseIdleConnections()
+		}
+	}
+	return resp, err
 }

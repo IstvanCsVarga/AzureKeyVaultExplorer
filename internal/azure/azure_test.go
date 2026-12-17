@@ -693,6 +693,35 @@ func TestProblems(t *testing.T) {
 }
 
 // Resource Graph puts what is wrong into the details.
+// way counts how often a client has to take new connections.
+type way struct {
+	http.RoundTripper
+	renewed int
+}
+
+func (w *way) CloseIdleConnections() { w.renewed++ }
+
+// The window tells the user to connect to another network. The open connections
+// would still lead around it.
+func TestRefusalsForTheNetwork(t *testing.T) {
+	for refusal, want := range map[string]int{fakeazure.Firewall: 1, fakeazure.PrivateOnly: 1, fakeazure.NoRole: 0, fakeazure.NoPolicy: 0, "SecretDisabled": 0} {
+		v := vault("myvault")
+		az := &way{RoundTripper: fakeazure.New(v)}
+		client := New(&fakeCredential{}, egress.New(az))
+		ask := func() *Problem {
+			_, err := client.Versions(t.Context(), "myvault", Secret, "a")
+			return Explain(err)
+		}
+		ask()
+		v.Refuse = refusal
+		before := az.renewed
+		first, second := ask(), ask()
+		if got := az.renewed - before; got != want || first == nil || second == nil || first.Reason != second.Reason {
+			t.Errorf("%s: took new connections %d times, want %d; got %v, then %v", refusal, got, want, first, second)
+		}
+	}
+}
+
 func TestExplainResourceGraph(t *testing.T) {
 	az := fakeazure.New()
 	az.Intercept = func(w http.ResponseWriter, r *http.Request) bool {
