@@ -1,7 +1,7 @@
 // Package update finds newer versions of Strongroom, and on macOS and Windows
-// puts them in the place of the one that runs. It trusts a release only if the owner has signed its list of checksums, with a key that neither GitHub
-// nor the build has. So whoever takes over one of those cannot send anything to
-// the users.
+// puts them in the place of the one that runs. It trusts a release only if the
+// owner has signed its list of checksums, with a key that neither GitHub nor the
+// build has.
 package update
 
 import (
@@ -162,12 +162,16 @@ var fileName = regexp.MustCompile(`^(?:Strongroom-([\d.]+)(?:\.dmg|-setup\.exe)|
 // parseList reads what sha256sum has written. The names of the files say which
 // version it is. They are part of what is signed, so nobody can pass one version
 // off as another. Files that only later versions know are left out.
+//
+// It is strict, because somebody may have changed the list before the owner has
+// signed it, in a way that the owner's tools do not notice.
 func parseList(list []byte) (*Release, error) {
 	r := &Release{files: map[string][sha256.Size]byte{}}
 	for line := range strings.Lines(string(list)) {
-		sum, name, _ := strings.Cut(strings.TrimSuffix(line, "\n"), "  ")
+		line, whole := strings.CutSuffix(line, "\n")
+		sum, name, _ := strings.Cut(line, "  ")
 		b, err := hex.DecodeString(sum)
-		if err != nil || len(b) != sha256.Size || name == "" {
+		if _, twice := r.files[name]; err != nil || len(b) != sha256.Size || name == "" || twice || !whole {
 			return nil, errors.New("the list of files makes no sense")
 		}
 		parts := fileName.FindStringSubmatch(name)

@@ -92,6 +92,7 @@ func (g *github) RoundTrip(r *http.Request) (*http.Response, error) {
 	to := func(address string) (*http.Response, error) {
 		resp, err := answer(302, "")
 		resp.Header.Set("Location", address)
+		resp.Header.Set("Content-Type", "text/html; charset=utf-8") // as GitHub does
 		return resp, err
 	}
 	if err := cmp.Or(g.err, r.Context().Err()); err != nil {
@@ -224,6 +225,10 @@ func TestListsOfFiles(t *testing.T) {
 		sums("2.1.0") + "\n",
 		sums("2.1"), sums("2.1.0-rc1"), sums("02.1.0"), sums("2.1.99999999999999999999"),
 		sums("2.1.0")[1:],
+		sums("2.1.0")[2:],
+		strings.TrimSuffix(sums("2.1.0"), "\n"),
+		// Of two, nobody can tell which one the owner had in mind.
+		sums("2.1.0") + strings.Repeat("0", 64) + "  Strongroom-2.1.0.dmg\n",
 		strings.ReplaceAll(sums("2.1.0"), "trongroom", "omething"),
 	} {
 		if r, err := parseList([]byte(bad)); err == nil {
@@ -310,6 +315,8 @@ func TestSigners(t *testing.T) {
 		"strongroom ssh-ed25519 AAAA",
 		strings.TrimPrefix(line, "strongroom "),
 		"strongroom ssh-rsa AAAAB3NzaC1yc2EAAAADAQABAAAAgQ==",
+		// The app does not know what these mean, so it must not act as if.
+		strings.Replace(line, " ", ` valid-before="20200101" `, 1),
 	} {
 		if keys, err := parseSigners([]byte(bad)); err == nil {
 			t.Errorf("%q: got %d keys and no error", bad, len(keys))

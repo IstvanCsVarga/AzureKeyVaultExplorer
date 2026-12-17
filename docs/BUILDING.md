@@ -70,7 +70,7 @@ This makes a `.dmg` on macOS, and a `.deb` and an `.rpm` on Linux, all in `bin`.
 ## Release
 
 1. Push a tag with the version, such as `v2.0.0`. GitHub builds and tests everything, then makes a draft that only maintainers see.
-2. Sign it with the owner's key: `build/sign.sh v2.0.0 ~/.ssh/strongroom-release`. This also downloads the files and checks where they were built.
+2. Sign it with the owner's key: `build/sign.sh v2.0.0 ~/.ssh/strongroom-release`. Do that in the clone that you have tagged: it downloads the files, and only signs if GitHub has built all of them from your commit.
 3. Try these files.
 4. Write in the notes what is new for people, and publish the draft. From then on, Strongroom tells everybody about it, and installs it for those who want that.
 
