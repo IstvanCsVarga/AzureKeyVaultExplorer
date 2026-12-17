@@ -610,6 +610,16 @@ button.quiet:hover {
   border-bottom: 1px solid var(--line);
   background: var(--caution);
 }
+.news {
+  align-items: center;
+}
+.notice.news {
+  justify-content: flex-start;
+  background: var(--soft);
+}
+.notice.news > :last-child {
+  margin-left: auto;
+}
 .empty {
   display: flex;
   flex-direction: column;
@@ -1225,6 +1235,12 @@ form > .buttons p {
 }
 .settings dd > div {
   text-align: right;
+}
+.settings dd.news {
+  grid-column: 1 / -1;
+  justify-self: stretch;
+  margin-top: -8px;
+  color: var(--muted);
 }
 .settings dd small {
   display: block;

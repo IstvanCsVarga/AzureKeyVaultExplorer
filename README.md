@@ -30,7 +30,7 @@ Get the file for your computer from the [releases page](https://github.com/Istva
 | Ubuntu 24.04, Debian 13, or newer | `strongroom_*_amd64.deb`, on ARM `strongroom_*_arm64.deb` |
 | Fedora | `strongroom_*_amd64.rpm`, on ARM `strongroom_*_arm64.rpm` |
 
-Strongroom only ever contacts Azure, so it does not tell you about new versions. To hear of them, choose **Watch**, then **Custom** and **Releases** at the top of this page.
+After 2.0.0, Strongroom tells you when there is a newer version. You can switch that off in the settings. Version 2.0.0 cannot do it yet: to hear of new ones, choose **Watch**, then **Custom** and **Releases** at the top of this page.
 
 ### macOS
 
@@ -59,6 +59,13 @@ GitHub signs where every file was built. The [GitHub CLI](https://cli.github.com
 
 ```sh
 gh attestation verify Strongroom-*.dmg --repo IstvanCsVarga/strongroom
+```
+
+After 2.0.0, the owner also signs the checksums of each release. With [the owner's key](internal/update/signers) and `SHA256SUMS` and `SHA256SUMS.sig` from the release:
+
+```sh
+ssh-keygen -Y verify -f signers -I strongroom -n strongroom-release -s SHA256SUMS.sig < SHA256SUMS
+shasum -a 256 --check --ignore-missing SHA256SUMS
 ```
 
 ## Sign in
@@ -95,7 +102,8 @@ Use Ctrl instead of ⌘ on Windows and Linux.
 
 ## Security
 
-- Strongroom talks to Azure and to Microsoft's sign-in, and to nobody else. It collects nothing about you.
+- Strongroom talks to Azure and to Microsoft's sign-in. To find newer versions, it also asks GitHub when it starts and once a day, unless you switch that off. It sends nothing about you or your vaults there, and collects nothing.
+- It only tells you about a version that its owner has signed with a key that is not on GitHub.
 - It never writes a secret to disk or to a log, except into a file that you ask for.
 - A copied secret goes from Azure to the clipboard without passing through the window. Clipboard histories are asked to skip it.
 - Your sign-in is kept in the Keychain on macOS, and in an encrypted file on Windows and Linux. On Linux, the key to it is gone after a restart.

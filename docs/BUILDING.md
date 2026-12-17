@@ -70,5 +70,20 @@ This makes a `.dmg` on macOS, and a `.deb` and an `.rpm` on Linux, all in `bin`.
 ## Release
 
 1. Push a tag with the version, such as `v2.0.0`. GitHub builds and tests everything, then makes a draft that only maintainers see.
-2. Try the files of the draft.
-3. Write in its notes what is new for people, and publish it.
+2. Sign it with the owner's key: `build/sign.sh v2.0.0 ~/.ssh/strongroom-release`. This also downloads the files and checks where they were built.
+3. Try these files.
+4. Write in the notes what is new for people, and publish the draft. From then on, Strongroom tells everybody about it.
+
+Without the signature, nobody hears of a release.
+
+### The owner's key
+
+Strongroom trusts the keys in `internal/update/signers` and nobody else, not even GitHub. Each one is an ordinary SSH key that is used for nothing else:
+
+```sh
+ssh-keygen -t ed25519 -f ~/.ssh/strongroom-release -C strongroom-release
+```
+
+Give it a passphrase. Keep it off GitHub, and out of any service that builds. The public half goes into `signers`, as a line with `strongroom`, `ssh-ed25519` and the long text from the `.pub` file.
+
+Make a second key the same way, add it too, and keep it somewhere else, such as on a USB stick in a drawer. If the first one is lost or stolen, only a release that is signed with the second one can take its place: people's copies know no others.

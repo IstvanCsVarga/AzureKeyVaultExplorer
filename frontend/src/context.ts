@@ -1,5 +1,5 @@
 import { createContext } from "react";
-import type { Settings, State, Tenant } from "./api";
+import type { Settings, State, Tenant, Update } from "./api";
 import type { Loaded } from "./hooks";
 
 /** Secret is what to copy. */
@@ -20,6 +20,7 @@ export type App = {
   /** session.connection grows with every sign-in. Go starts all lists over then. */
   session: State;
   tenants: Loaded<Tenant[] | null>;
+  update: Loaded<Update>;
   /** signIn opens the browser. Pass a problem's signIn to solve that problem. */
   signIn: (problem?: string) => void;
   /** takeCLI changes to whoever is signed in to the Azure CLI, which takes a while. */

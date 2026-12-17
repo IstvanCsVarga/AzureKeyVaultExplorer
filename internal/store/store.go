@@ -27,6 +27,7 @@ type Settings struct {
 	Opened []string `json:"opened"`
 	// Account identifies the browser sign-in to resume. It contains no tokens.
 	Account json.RawMessage `json:"account,omitempty"`
+	Updates string          `json:"updates"` // one of Updates
 }
 
 const SignedOut = "none"
@@ -36,6 +37,12 @@ const SignedOut = "none"
 const MaxClipboardSeconds = 3600
 
 var Themes = []string{"system", "light", "dark"}
+
+// NoUpdates is to never look for a newer version.
+const NoUpdates = "off"
+
+// Updates says what to do about newer versions.
+var Updates = []string{"tell", NoUpdates}
 
 type Store struct {
 	path string
@@ -85,6 +92,9 @@ func repair(s Settings) Settings {
 	if !slices.Contains([]string{"cli", "browser", SignedOut}, s.SignIn) {
 		s.SignIn = d.SignIn
 	}
+	if !slices.Contains(Updates, s.Updates) {
+		s.Updates = d.Updates
+	}
 	if s.Pins == nil {
 		s.Pins = d.Pins
 	}
@@ -95,7 +105,7 @@ func repair(s Settings) Settings {
 }
 
 func defaults() Settings {
-	return Settings{Theme: "system", ClipboardSeconds: 30, Pins: []string{}, Opened: []string{}}
+	return Settings{Theme: "system", ClipboardSeconds: 30, Updates: "tell", Pins: []string{}, Opened: []string{}}
 }
 
 func (st *Store) Get() Settings {
