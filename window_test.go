@@ -245,7 +245,7 @@ func watch(t *testing.T, page, target string, each func(name string)) (said map[
 		}
 	}
 	if _, ok := said["done"]; !ok {
-		t.Error("the page did not survive, so it left the app or crashed")
+		t.Error("the page did not survive, so it left the app or crashed, or another window was in front of it: a page that nobody sees stands still")
 	}
 	return said, func() string {
 		fmt.Fprintln(in, "quit")
