@@ -246,7 +246,7 @@ export function CompareDialog({ vault, vaults, changed, close }: Props) {
               {missing.length > 0 && (
                 <div className="buttons">
                   {missing.map((m) => (
-                    <button key={m.into} type="button" onClick={() => copy(m)}>{`Copy ${m.names.length} to ${m.into}…`}</button>
+                    <button key={m.into} type="button" aria-disabled={!!reading} onClick={() => reading || copy(m)}>{`Copy ${m.names.length} to ${m.into}…`}</button>
                   ))}
                 </div>
               )}

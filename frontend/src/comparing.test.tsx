@@ -293,6 +293,33 @@ test("what was said about the values goes when the vaults are read again", async
   nothing(0);
 });
 
+// A copy changes what a vault has, and the lists are read again after it. That
+// cannot be while something is read: the rows of before would come back.
+test("nothing is copied while the vaults are read", async () => {
+  const user = await compared();
+  const copy = () => box().getByRole("button", { name: "Copy 1 to sandbox…" });
+  const copying = () => screen.queryByRole("dialog", { name: /^Copy 1 secret/ });
+  expect(copy().getAttribute("aria-disabled")).toBe("false");
+
+  let done!: (c: Comparison | null) => void;
+  go.CompareValues.mockImplementationOnce(() => new Promise((resolve) => (done = resolve)) as never);
+  await user.click(values());
+  expect(copy().getAttribute("aria-disabled")).toBe("true");
+  await user.click(copy());
+  expect(copying()).toBeNull();
+  await act(async () => done(await answer({})));
+  expect(copy().getAttribute("aria-disabled")).toBe("false");
+
+  go.Compare.mockImplementationOnce(() => new Promise((resolve) => (done = resolve)) as never);
+  await user.click(compare());
+  expect(copy().getAttribute("aria-disabled")).toBe("true");
+  await user.click(copy());
+  expect(copying()).toBeNull();
+  await act(async () => done((await go.Compare.getMockImplementation()!("payments-prod", "sandbox"))!));
+  await user.click(copy());
+  expect(copying()).toBeTruthy();
+});
+
 test("a vault that does not show its list is named, and nothing is compared", async () => {
   const user = await choosing();
   await user.selectOptions(other(), "sandbox");
