@@ -66,8 +66,10 @@ func New(client *http.Client) (*Updater, error) {
 	keys, err := parseSigners(signers)
 	u := &Updater{client: client, signers: keys}
 	if program, err := os.Executable(); err == nil {
-		u.place = placeOf(program)
-		u.folder = folderFor(u.place)
+		// Without a place there is nothing to get ready, and so nothing to tidy.
+		if u.place = placeOf(program); u.place != "" {
+			u.folder = folderFor(u.place)
+		}
 	}
 	return u, err
 }
