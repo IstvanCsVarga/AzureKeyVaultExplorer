@@ -3,7 +3,7 @@ import type { Target } from "./address";
 import { Expiry, problem, service, until, type Problem } from "./api";
 import { AppContext } from "./context";
 import { Dialog } from "./Dialog";
-import { moment } from "./format";
+import { moment, validity } from "./format";
 import { useLoad } from "./hooks";
 import * as Icon from "./icons";
 import { kinds, plural } from "./items";
@@ -22,16 +22,35 @@ type Props = {
 
 const count = (vaults: number) => `${vaults.toLocaleString("en")} ${vaults === 1 ? "vault" : "vaults"}`;
 
+/** choices are what the list can be narrowed down to. Go knows which thing belongs to which. */
+const choices = [
+  [Expiry.$zero, "All"],
+  [Expiry.Expired, "Expired"],
+  [Expiry.ExpiresSoon, "Expires soon"],
+  [Expiry.NoExpiry, "No expiry"],
+] as const;
+
+/** nothing says that a choice has left nothing, or nothing of what is typed. */
+function nothing(expiry: Expiry, typed: boolean) {
+  const what = typed ? "no name that matches" : "nothing";
+  if (expiry === Expiry.Expired) return `${what} has expired`;
+  if (expiry === Expiry.ExpiresSoon) return `${what} expires soon`;
+  if (expiry === Expiry.NoExpiry) return `${what} is without an expiry date`;
+  return typed ? "no name matches" : "nothing was found";
+}
+
 /**
- * InsideDialog finds secrets, keys and certificates by name in all vaults. Go
- * asks the vaults what they hold, but only when the user says so here, and
- * answers every search from what they have said.
+ * InsideDialog finds secrets, keys and certificates by name in all vaults, and
+ * lists what has expired, expires soon or never does. Go asks the vaults what
+ * they hold, but only when the user says so here, and answers every search from
+ * what they have said.
  */
 export function InsideDialog({ query: typedBefore, vaults, open, close }: Props) {
   const app = useContext(AppContext);
   const [query, setQuery] = useState(typedBefore);
   const [regex, setRegex] = useState(false);
   const [caseSensitive, setCaseSensitive] = useState(false);
+  const [expiry, setExpiry] = useState<Expiry>(Expiry.$zero);
   const [asking, setAsking] = useState(false);
   const [trouble, setTrouble] = useState<Problem | null>(null);
   const [changed, setChanged] = useState<{ from: number; to: number } | null>(null); // how many vaults Azure lists
@@ -48,7 +67,8 @@ export function InsideDialog({ query: typedBefore, vaults, open, close }: Props)
     return () => clearInterval(timer);
   }, [running]);
   const never = !!look && !looked.busy && !running && !look.at;
-  const found = useLoad(look?.running || look?.at ? "found" : "", () => service.FindInside(query, { regex, caseSensitive }, Expiry.$zero), {
+  // What one choice has found is never shown as another's, so it loads by the choice.
+  const found = useLoad(look?.running || look?.at ? `found ${expiry}` : "", () => service.FindInside(query, { regex, caseSensitive }, expiry), {
     again: JSON.stringify([query, regex, caseSensitive, look?.asked, look?.at]),
     wait: 50,
   });
@@ -93,20 +113,31 @@ export function InsideDialog({ query: typedBefore, vaults, open, close }: Props)
   }
   const refused = new Set(look?.refused?.map((r) => r.vault)).size;
   const answered = (look?.asked ?? 0) - refused;
+  // "Nothing" is only true of the vaults that were asked and have answered.
+  const partly = !!look && (look.asked < look.vaults || refused > 0);
   const ended = look?.at && `${look.asked < look.vaults ? `Stopped after ${look.asked} of ${count(look.vaults)}: ${answered}` : `${answered} of ${count(look.vaults)}`} answered in full, ${moment(look.at)}.`;
 
   return (
     <Dialog title="Look inside all vaults" close={close}>
-      <label className="search">
-        <Icon.Search />
-        <input type="search" {...typed} maxLength={256} aria-label="Find in all vaults" placeholder="Find by name" value={query} onChange={(e) => setQuery(e.target.value)} />
-        <button aria-pressed={caseSensitive} aria-label="Match case" title="Match case" onClick={() => setCaseSensitive((was) => !was)}>
-          Aa
-        </button>
-        <button aria-pressed={regex} aria-label="Regular expression" title="Regular expression" onClick={() => setRegex((was) => !was)}>
-          .*
-        </button>
-      </label>
+      <div className="wanted">
+        <label className="search">
+          <Icon.Search />
+          <input type="search" {...typed} maxLength={256} aria-label="Find in all vaults" placeholder="Find by name" value={query} onChange={(e) => setQuery(e.target.value)} />
+          <button aria-pressed={caseSensitive} aria-label="Match case" title="Match case" onClick={() => setCaseSensitive((was) => !was)}>
+            Aa
+          </button>
+          <button aria-pressed={regex} aria-label="Regular expression" title="Regular expression" onClick={() => setRegex((was) => !was)}>
+            .*
+          </button>
+        </label>
+        <div className="segments" role="group" aria-label="Expiry">
+          {choices.map(([choice, label]) => (
+            <button key={choice} aria-pressed={expiry === choice} onClick={() => setExpiry(choice)}>
+              {label}
+            </button>
+          ))}
+        </div>
+      </div>
       {never && (
         <p>
           This asks every vault that Azure lists for you ({count(told)}) for its lists of secrets, keys and certificates. They have the names, dates and tags, never a value. The log of every vault
@@ -134,14 +165,19 @@ export function InsideDialog({ query: typedBefore, vaults, open, close }: Props)
       {found.problem && <p className="hint">{capital(found.problem.message)}</p>}
       {items.length > 0 && (
         <ul className="found" aria-label="Found">
-          {items.map(({ vault, kind, name }) => (
-            <li key={`${vault}/${kind}/${name}`}>
-              <button title={name} onClick={() => open(vault, { kind, name, version: "" })}>
-                <Icon.KindIcon kind={kind} />
-                <b>{name}</b> <small>{`${kind} in ${vault}`}</small>
-              </button>
-            </li>
-          ))}
+          {items.map(({ vault, kind, name, expires, enabled }) => {
+            const limit = validity({ expires, notBefore: null });
+            return (
+              <li key={`${vault}/${kind}/${name}`}>
+                <button title={name} onClick={() => open(vault, { kind, name, version: "" })}>
+                  <Icon.KindIcon kind={kind} />
+                  <b>{name}</b>
+                  {!enabled && <> <span className="badge">Disabled</span></>} <small>{`${kind} in ${vault}`}</small>
+                  {limit && <> <small data-level={limit.level}>{limit.text}</small></>}
+                </button>
+              </li>
+            );
+          })}
         </ul>
       )}
       {total > items.length && (
@@ -149,7 +185,7 @@ export function InsideDialog({ query: typedBefore, vaults, open, close }: Props)
           These are the first {items.length.toLocaleString("en")} of {total.toLocaleString("en")}. Type more of the name to see fewer.
         </p>
       )}
-      {found.value && !total && !running && <p className="hint">No name matches.</p>}
+      {found.value && !found.busy && !total && !running && <p className="hint">{capital(`${partly ? "in the vaults that answered, " : ""}${nothing(expiry, !!query.trim())}.`)}</p>}
       {refused > 0 && (
         <div className="outcome">
           <p>{refused === 1 ? "1 vault did not show everything that it holds:" : `${refused} vaults did not show everything that they hold:`}</p>

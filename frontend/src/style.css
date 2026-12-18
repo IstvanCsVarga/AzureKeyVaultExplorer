@@ -866,11 +866,13 @@ button.quiet:hover {
   color: var(--accent);
 }
 [data-level="warn"],
-.row [data-level="warn"] {
+.row [data-level="warn"],
+.found [data-level="warn"] {
   color: var(--warning);
 }
 [data-level="bad"],
-.row [data-level="bad"] {
+.row [data-level="bad"],
+.found [data-level="bad"] {
   color: var(--danger);
 }
 .head {
@@ -1082,8 +1084,17 @@ dialog > .buttons {
 dialog > .buttons small {
   margin-right: auto;
 }
-dialog > .search {
+dialog:has(> .looking) {
+  width: min(600px, calc(100vw - 48px)); /* room for a date beside each name */
+}
+dialog > .wanted {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
   margin-top: 12px;
+}
+.wanted .search {
+  flex: 1 1 240px;
 }
 dialog > .looking {
   margin-top: 8px;
@@ -1321,6 +1332,9 @@ form > .outcome:empty {
 .found small {
   flex: none;
   margin-left: auto;
+}
+.found small + small {
+  margin-left: 0;
 }
 .settings {
   margin-top: 16px;
