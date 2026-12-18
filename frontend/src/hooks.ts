@@ -1,6 +1,6 @@
 import type { CancellablePromise } from "@wailsio/runtime";
 import { useCallback, useEffect, useRef, useState } from "react";
-import { problem, service, until, type Problem } from "./api";
+import { problem, service, until, type Problem, type Progress } from "./api";
 
 /** visible is how long a secret is shown, in milliseconds. */
 export const visible = 30_000;
@@ -38,15 +38,26 @@ export function useLoad<T>(key: string, load: () => CancellablePromise<T>, { aga
   return { ...now, reload };
 }
 
-/** useFar asks Go twice a second how far the copy or the import has come that runs. */
+/**
+ * useFar asks Go twice a second how far the copy or the import has come that
+ * runs. What Go has said of one is not about the next, so it is forgotten at the
+ * end.
+ */
 export function useFar(busy: boolean) {
-  const [asked, setAsked] = useState(0); // how often Go was asked
+  const [far, setFar] = useState<Progress>();
   useEffect(() => {
     if (!busy) return;
-    const timer = setInterval(() => setAsked((n) => n + 1), 500);
-    return () => clearInterval(timer);
+    const stop = new AbortController();
+    const ask = () => void until(stop.signal, service.Creating()).then(setFar, () => {}); // nobody waits for it any more
+    ask();
+    const timer = setInterval(ask, 500);
+    return () => {
+      clearInterval(timer);
+      stop.abort();
+      setFar(undefined);
+    };
   }, [busy]);
-  return useLoad(busy ? "far" : "", service.Creating, { again: `${asked}` }).value;
+  return busy ? far : undefined;
 }
 
 /**

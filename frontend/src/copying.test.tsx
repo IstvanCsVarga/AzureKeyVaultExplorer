@@ -2,7 +2,7 @@ import { act, fireEvent, screen, waitFor, within } from "@testing-library/react"
 import { expect, test } from "vitest";
 import { Kind, Reason, type Copied } from "./api";
 import { cancelled, contents, go, item, trouble } from "./test/go";
-import { open } from "./test/setup";
+import { later, open } from "./test/setup";
 
 const rows = () => screen.queryAllByRole("row").slice(1).map((r) => within(r).getAllByRole("gridcell")[0].textContent!.trim());
 const all = () => screen.findByRole("button", { name: "Copy secrets to another vault" });
@@ -255,6 +255,29 @@ test("a copy that runs stays in sight, and ends when people stop it", async () =
   dialog.close();
   fireEvent(dialog, new Event("close"));
   expect(screen.queryByRole("dialog")).toBeNull();
+});
+
+// What Go has said of one copy is not about the next, which may still be reading the lists.
+test("a copy starts without the progress of the one before", async () => {
+  const user = await many();
+  await user.selectOptions(to(), "sandbox");
+  let answer!: (copied: Copied) => void;
+  go.CopySecrets.mockImplementationOnce(() => new Promise((resolve) => (answer = resolve)) as never);
+  go.Creating.mockResolvedValue({ done: 2, of: 3 });
+  await user.click(copy());
+  expect(await box().findByText("2 of 3 so far.")).toBeTruthy();
+  await act(async () => answer({ ...nothing, created: ["a", "b"], rest: ["c"] }));
+  expect(box().queryByText(/so far/)).toBeNull();
+  go.CopySecrets.mockImplementationOnce(() => new Promise(() => {}));
+  go.Creating.mockImplementationOnce(() => new Promise(() => {})); // Go has not said anything of this one yet
+  go.Creating.mockResolvedValue({ done: 0, of: 0 });
+  await user.click(copy());
+  expect(box().getByRole("status").textContent).toBe("Copying…");
+  expect(box().queryByText(/so far/)).toBeNull();
+  // Nor is there a number before the first secret is on its way.
+  await later(600);
+  expect(go.Creating.mock.calls.length).toBeGreaterThan(2);
+  expect(box().queryByText(/so far/)).toBeNull();
 });
 
 // A vault that Azure does not list opens when Go says yes to it, and that can be while a copy runs in another tab.

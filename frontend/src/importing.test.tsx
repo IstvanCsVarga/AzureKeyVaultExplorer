@@ -133,6 +133,28 @@ test("the page does not give up on an import, whatever takes its dialog away", a
   expect(cancelled).not.toContain("ImportSecrets");
 });
 
+// What Go has said of one import is not about the next, which may still be at the file.
+test("an import starts without the progress of the one before", async () => {
+  const user = await start();
+  let answer!: (imported: Imported) => void;
+  go.ImportSecrets.mockImplementationOnce(() => new Promise((resolve) => (answer = resolve)) as never);
+  go.Creating.mockResolvedValue({ done: 3, of: 4 });
+  await user.click(choose());
+  expect(await box().findByText("3 of 4 so far.")).toBeTruthy();
+  await act(async () => answer({ ...nothing, created: ["a", "b", "c"], rest: ["d"] }));
+  expect(box().queryByText(/so far/)).toBeNull();
+  go.ImportSecrets.mockImplementationOnce(() => new Promise(() => {}));
+  go.Creating.mockImplementationOnce(() => new Promise(() => {})); // Go has not said anything of this one yet
+  go.Creating.mockResolvedValue({ done: 0, of: 0 });
+  await user.click(choose());
+  expect(box().getByRole("status").textContent).toBe("Importing…");
+  expect(box().queryByText(/so far/)).toBeNull();
+  // Nor is there a number before the first secret is on its way.
+  await later(600);
+  expect(go.Creating.mock.calls.length).toBeGreaterThan(2);
+  expect(box().queryByText(/so far/)).toBeNull();
+});
+
 // A vault that Azure does not list opens when Go says yes to it, and that can be while an import runs in another tab.
 test("an import that runs stays in sight when another vault opens meanwhile", async () => {
   go.Settings.mockResolvedValue({ ...(await go.Settings()), pins: ["build-agents"] });
