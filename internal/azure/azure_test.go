@@ -22,6 +22,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"testing/iotest"
 	"time"
 
 	"github.com/Azure/azure-sdk-for-go/sdk/azcore"
@@ -395,6 +396,66 @@ func TestErrorsDoNotQuoteTheSecret(t *testing.T) {
 	client, _ := connect(az)
 	if got, err := client.SecretValue(t.Context(), "myvault", "a", ""); err == nil || strings.Contains(err.Error(), "hunter2") || got.Reveal() != "" {
 		t.Errorf("got %q, %v", got.Reveal(), err)
+	}
+}
+
+// reading is an Azure where something else answers when a secret's value is
+// asked for.
+type reading struct {
+	*fakeazure.Azure
+	instead func() *http.Response
+}
+
+func (a *reading) RoundTrip(r *http.Request) (*http.Response, error) {
+	resp, err := a.Azure.RoundTrip(r)
+	if err == nil && r.Header.Get("Authorization") != "" && r.Method == http.MethodGet && strings.HasSuffix(r.URL.Path, "/") {
+		_ = resp.Body.Close()
+		return a.instead(), nil
+	}
+	return resp, err
+}
+
+// A yes to the reading of a secret holds its value, or what somebody has put in
+// its place. However broken it is, no error says any of it. The SDK would name
+// the character at which it gave up. An answer that the connection has not
+// brought as a whole stays the network's trouble.
+func TestErrorsSayNothingOfAYes(t *testing.T) {
+	yes := func(body string) func() *http.Response { return answer(http.StatusOK, "application/json", body) }
+	for name, tt := range map[string]struct {
+		instead func() *http.Response
+		network bool // whether it is the network that has failed, whose errors quote nothing
+	}{
+		"a wrong escape":      {instead: yes(`{"value":"hunter2\q"}`)},
+		"something after":     {instead: yes(`{"value":"hunter2" secret}`)},
+		"a number":            {instead: yes(`{"value":12345678901234567890123}`)},
+		"half of it":          {instead: yes(`{"value":"hunter2`)},
+		"no JSON":             {instead: yes(`hunter2`)},
+		"another yes":         {instead: answer(http.StatusNonAuthoritativeInfo, "application/json", `{"value":"hunter2"}`)},
+		"a yes that is empty": {instead: answer(http.StatusNoContent, "application/json", ``)},
+		"a no in a yes":       {instead: answer(http.StatusAccepted, "application/json", `{"error":{"code":"Forbidden","message":"hunter2","innererror":{"code":"ForbiddenByRbac"}}}`)},
+		"a connection that ends": {network: true, instead: func() *http.Response {
+			return &http.Response{StatusCode: http.StatusOK, Header: http.Header{"Content-Type": {"application/json"}}, Body: io.NopCloser(iotest.ErrReader(io.ErrUnexpectedEOF))}
+		}},
+	} {
+		from := vault("myvault")
+		from.Secrets = []*fakeazure.Object{secret("a")}
+		az := &reading{fakeazure.New(from, vault("other")), tt.instead}
+		client := New(&fakeCredential{}, egress.New(az))
+		ctx := policy.WithRetryOptions(t.Context(), policy.RetryOptions{MaxRetries: -1}) // or the test waits for each try
+		got, shown := client.SecretValue(ctx, "myvault", "a", "")
+		_, copied := client.CopySecret(ctx, "myvault", "a", "other", "a")
+		const fixed = "what came back for a is not a secret as Azure sends it"
+		for what, err := range map[string]error{"SecretValue": shown, "CopySecret": copied} {
+			switch p := Explain(err); {
+			case err == nil || strings.Contains(err.Error(), "hunter2"):
+				t.Errorf("%s, %s: got %v", name, what, err)
+			case tt.network && p.Reason != Unreachable, !tt.network && (p.Reason != Intercepted || err.Error() != fixed || p.Message != fixed):
+				t.Errorf("%s, %s: got %v, sorted as %+v", name, what, err, p)
+			}
+		}
+		if asked := az.Requests(); got.Reveal() != "" || slices.ContainsFunc(asked, func(r string) bool { return strings.Contains(r, " other ") }) {
+			t.Errorf("%s: got %q, and asked %q", name, got.Reveal(), asked)
+		}
 	}
 }
 

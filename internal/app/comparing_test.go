@@ -369,7 +369,7 @@ func TestCompareValuesThatStop(t *testing.T) {
 	}{
 		"refused by the first vault":  {"payments-prod", http.StatusForbidden, azure.NoRole},
 		"refused by the other vault":  {"payments-dev", http.StatusForbidden, azure.NoRole},
-		"an answer that is no secret": {"payments-dev", http.StatusCreated, azure.Other},
+		"an answer that is no secret": {"payments-dev", http.StatusCreated, azure.Intercepted},
 	} {
 		f := signedIn(t)
 		apart(f)

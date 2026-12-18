@@ -11,12 +11,10 @@ import (
 	"errors"
 	"fmt"
 	"math/big"
-	"net/http"
 	"slices"
 	"strings"
 	"time"
 
-	"github.com/Azure/azure-sdk-for-go/sdk/azcore"
 	"github.com/Azure/azure-sdk-for-go/sdk/azcore/runtime"
 	"github.com/Azure/azure-sdk-for-go/sdk/security/keyvault/azcertificates"
 	"github.com/Azure/azure-sdk-for-go/sdk/security/keyvault/azkeys"
@@ -242,21 +240,29 @@ func (c *Client) TypedSecret(ctx context.Context, vault, name, version string) (
 	if err := CheckItem(name, version); err != nil {
 		return Value{}, "", err
 	}
-	got, err := v.secrets.GetSecret(ctx, name, version, nil)
+	got, err := v.read(ctx, name, version)
 	if err != nil {
-		return Value{}, "", hideAnswer(err)
+		return Value{}, "", err
 	}
 	return newValue(value(got.Value)), value(got.ContentType), nil
 }
 
-// hideAnswer keeps a secret out of an error. The SDK expects 200 and quotes any
-// other answer as a whole, also one that holds the secret.
-func hideAnswer(err error) error {
-	var odd *azcore.ResponseError
-	if errors.As(err, &odd) && odd.StatusCode < 300 {
-		return fmt.Errorf("Azure answered %d %s", odd.StatusCode, http.StatusText(odd.StatusCode))
+// yesKey is where the reading of a secret keeps whether a yes has come back
+// for it as a whole.
+type yesKey struct{}
+
+// read gets a version of a secret with its value, and the current one if
+// version is empty. A yes to that holds the value, or what somebody has put in
+// its place. The SDK quotes a yes that it does not expect as a whole, and of
+// one that it cannot read it names the character at which it gave up. So after
+// a yes, an error says none of it.
+func (v *vaultClient) read(ctx context.Context, name, version string) (azsecrets.GetSecretResponse, error) {
+	yes := new(bool)
+	got, err := v.secrets.GetSecret(context.WithValue(ctx, yesKey{}, yes), name, version, nil)
+	if err != nil && *yes {
+		return azsecrets.GetSecretResponse{}, &finding{Intercepted, "what came back for " + name + " is not a secret as Azure sends it"}
 	}
-	return err
+	return got, err
 }
 
 type KeyInfo struct {
