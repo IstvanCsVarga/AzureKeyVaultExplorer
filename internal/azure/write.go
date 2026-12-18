@@ -193,17 +193,21 @@ func once(ctx context.Context) context.Context {
 type leaving struct{}
 
 func (leaving) Do(r *policy.Request) (*http.Response, error) {
-	if left, ok := r.Raw().Context().Value(leftKey{}).(*bool); ok && r.Raw().Header.Get("Authorization") != "" {
+	resp, err := r.Next()
+	// A connection that somebody else than Azure took never got to Azure. The
+	// SDK may try again, so this is about each try: one that has left stays so.
+	var elsewhere *egress.InterceptedError
+	away := errors.As(err, &elsewhere) && !errors.Is(err, egress.ErrWebPage)
+	if left, ok := r.Raw().Context().Value(leftKey{}).(*bool); ok && r.Raw().Header.Get("Authorization") != "" && !away {
 		*left = true
 	}
-	return r.Next()
+	return resp, err
 }
 
 // unsure is for the error of a request that was to change something, and the
 // context that once or watched made for it. Azure takes no change without a
-// token, so whatever went wrong before the request left with one stays what it
-// is. After that, only two things are as clear: Azure's no, which comes in the
-// form of its errors, and a connection that somebody else than Azure took.
+// token, so whatever went wrong before a try left with one stays what it is.
+// After that only Azure's no is as clear, which comes in the form of its errors.
 // Everything else may hide a change that was made. A proxy can pass a change on
 // and keep what Azure says about it, and HTTP/2 can give up an answer that has
 // begun. What comes back can hold a secret, so the error quotes Azure's errors
@@ -215,12 +219,9 @@ func unsure(ctx context.Context, err error) error {
 	p := Explain(err)
 	message, network := "the change was sent, but no answer to it could be read", false
 	var answer *azcore.ResponseError
-	var elsewhere *egress.InterceptedError
 	switch {
 	case errors.Is(err, egress.ErrWebPage):
 		message, network = p.Message, true
-	case errors.As(err, &elsewhere):
-		return err // it never got to Azure
 	case errors.As(err, &answer) && errorCode(err) == "":
 		message, network = fmt.Sprintf("the answer was %d %s", answer.StatusCode, http.StatusText(answer.StatusCode)), answer.StatusCode/100 == 4
 	case answer != nil && answer.StatusCode/100 == 4:

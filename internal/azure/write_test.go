@@ -515,6 +515,29 @@ func wire(t *testing.T, az *losing) http.RoundTripper {
 	return transport
 }
 
+// The SDK sends a role again if Azure is busy, because twice is as good as once
+// there. A later try that never gets to Azure does not undo that an earlier one
+// did.
+func TestALaterTryThatWasNotSent(t *testing.T) {
+	v := vault("myvault")
+	v.RBAC = new(true)
+	az := &losing{Azure: fakeazure.New(v), lost: func(*http.Request) bool { return false }}
+	az.instead = func() *http.Response {
+		az.kept = true // from the second try on
+		return answer(http.StatusServiceUnavailable, "application/json", `{"error":{"code":"ServiceUnavailable","message":"not now"}}`)()
+	}
+	client := New(&fakeCredential{}, egress.New(az))
+	client.options.Retry.RetryDelay = time.Millisecond
+	vaults, err := client.Vaults(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	err = client.GrantReading(t.Context(), vaults[0], user)
+	if p := Explain(err); p == nil || p.Reason != Unsure || len(az.wrote) < 2 {
+		t.Errorf("got %+v after %v, want that nobody knows, after more than one try", p, az.wrote)
+	}
+}
+
 // Azure takes no change without a token. Whatever goes wrong before a change
 // leaves with one has changed nothing, so it is told as what it is and not as a
 // change that may have been made: whoever has to sign in hears that and nothing
