@@ -74,6 +74,7 @@ type Service struct {
 	copies  atomic.Int64 // how often something was to be copied
 	copying sync.Mutex   // held while writing to the clipboard
 	asking  sync.Mutex   // held while a dialog is open
+	inside  sync.Mutex   // held while a look into all vaults runs
 
 	looking sync.Mutex // held while looking for a newer version
 	known   Update     // what that has found
