@@ -48,7 +48,10 @@ type Options struct {
 	// Confirm waits for the user's answer. Without it, the answer is always no.
 	Confirm func(Question) bool
 	Updates Updates // where newer versions come from, or nil if there are none
-	Quit    func()
+	// FromStore says that this copy is from the Microsoft Store, which brings
+	// the newer versions itself.
+	FromStore bool
+	Quit      func()
 	// SavePath lets the user choose where to save a file with the given name.
 	// It is empty if they don't want to.
 	SavePath func(title, name string) (string, error)
@@ -405,6 +408,7 @@ type Settings struct {
 	AppTenant        string   `json:"appTenant"`
 	Updates          string   `json:"updates"`
 	CanInstall       bool     `json:"canInstall"` // newer versions
+	FromStore        bool     `json:"fromStore"`  // the Microsoft Store brings them
 	Version          string   `json:"version"`
 	Demo             bool     `json:"demo"`
 	Notice           string   `json:"notice"`
@@ -413,7 +417,7 @@ type Settings struct {
 func (s *Service) Settings() Settings {
 	v := s.o.Store.Get()
 	app := app(v)
-	return Settings{v.Theme, v.ClipboardSeconds, v.Pins, v.Columns, app.ID, string(app.Tenant), v.Updates, s.canInstall(), s.o.Version, s.o.Demo, s.o.Notice}
+	return Settings{v.Theme, v.ClipboardSeconds, v.Pins, v.Columns, app.ID, string(app.Tenant), v.Updates, s.canInstall(), s.o.FromStore, s.o.Version, s.o.Demo, s.o.Notice}
 }
 
 func (s *Service) SetTheme(theme string) error {
