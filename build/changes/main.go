@@ -48,7 +48,10 @@ func (p *plan) add(file string) {
 		return under("build/"+system) || strings.HasSuffix(name, "_"+system+".go") || strings.HasSuffix(name, "_"+system+"_test.go")
 	}
 	three := func() { p.checks, p.linux, p.macOS, p.windows = true, true, true, true }
+	stem := strings.TrimSuffix(strings.TrimSuffix(name, ".go"), "_test")
 	switch {
+	case stem != name && (strings.HasSuffix(stem, "_amd64") || strings.HasSuffix(stem, "_arm64")): // Go for one processor
+		*p = everything()
 	case only("darwin"):
 		p.checks, p.macOS, p.macOSIntel = true, true, true
 	case only("windows"):
@@ -57,7 +60,10 @@ func (p *plan) add(file string) {
 		p.checks, p.linux, p.linuxARM, p.goCode = true, true, true, true
 	case under("build"): // how all of them are built and packaged, and this program
 		*p = everything()
-	case strings.HasSuffix(name, ".go"), under("testdata"):
+	case under("testdata"): // the tests of the window read it, and there is a page in it
+		three()
+		p.goCode, p.page = true, true
+	case strings.HasSuffix(name, ".go"):
 		three()
 		p.goCode = true
 	case under("frontend"): // every system shows the page with a web view of its own

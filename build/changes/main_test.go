@@ -46,7 +46,7 @@ func TestWhatAChangeRuns(t *testing.T) {
 		{"what the page is built from", []string{"frontend/package-lock.json"}, three + ` codeql=["javascript-typescript"]`},
 		{"Go for every system", []string{"internal/app/changes.go"}, three + ` codeql=["go"]`},
 		{"Go for two systems", []string{"internal/auth/cli_unix.go"}, three + ` codeql=["go"]`},
-		{"what the tests of the window read", []string{"testdata/hostile.js"}, three + ` codeql=["go"]`},
+		{"what the tests of the window read", []string{"testdata/hostile.js"}, three + ` codeql=["go","javascript-typescript"]`},
 		{"the page and Go", []string{"frontend/src/api.ts", "backend.go"}, three + ` codeql=["go","javascript-typescript"]`},
 
 		{"Go for macOS", []string{"native_darwin.go"}, "checks macos macos_intel"},
@@ -65,6 +65,8 @@ func TestWhatAChangeRuns(t *testing.T) {
 		{"Go where documents are", []string{"docs/example.go"}, three + ` codeql=["go"]`},
 		{"a document in the code", []string{"internal/app/README.md"}, all},
 
+		{"Go for one processor", []string{"internal/egress/proxy_linux_arm64.go"}, all},
+		{"a test for one processor", []string{"sum_amd64_test.go"}, all},
 		{"what Go is built from", []string{"go.mod"}, all},
 		{"the sums of that", []string{"go.sum"}, all},
 		{"how it is built", []string{"Taskfile.yml"}, all},
