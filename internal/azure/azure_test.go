@@ -50,7 +50,7 @@ func (f *fakeCredential) GetToken(ctx context.Context, o policy.TokenRequestOpti
 	}
 	token, err := fakeazure.Credential{}.GetToken(ctx, o)
 	if f.short {
-		token.ExpiresOn = time.Now()
+		token.ExpiresOn = time.Now().Add(-time.Second) // in the past, because a clock can stand still for a moment
 	}
 	return token, err
 }
