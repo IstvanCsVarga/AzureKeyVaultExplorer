@@ -1,6 +1,7 @@
-import { useEffect, useRef, useState } from "react";
-import { problem, service, until, type Imported, type Problem } from "./api";
+import { useState } from "react";
+import { problem, service, type Imported, type Problem } from "./api";
 import { Dialog } from "./Dialog";
+import { useFar } from "./hooks";
 import { Trouble } from "./Trouble";
 
 type Props = {
@@ -13,45 +14,53 @@ type Props = {
 /** some lists the first names. */
 export const some = (names: string[]) => (names.length > 12 ? `${names.slice(0, 12).join(", ")} and ${names.length - 12} more` : names.join(", "));
 
-/** ImportDialog creates the secrets in a file. Go has the user choose it, and reads it: the page never gets to see any of it. */
+/**
+ * ImportDialog creates the secrets in a file. Go has the user choose it, and
+ * reads it: the page never gets to see any of it. While Go is at it, the dialog
+ * stays: whoever left would never hear what was created, and giving up on Go
+ * would cut off a change that is on its way. People can ask Go to stop instead.
+ */
 export function ImportDialog({ vault, changed, close }: Props) {
   const [busy, setBusy] = useState(false);
+  const [stopping, setStopping] = useState(false); // from the user's wish for an end until the next import
   const [trouble, setTrouble] = useState<Problem | null>(null);
   const [done, setDone] = useState<Imported | null>(null);
-  const asking = useRef<AbortController>(null);
-  useEffect(() => () => asking.current?.abort(), []);
+  const far = useFar(busy);
 
   const choose = () => {
     if (busy) return;
     setBusy(true);
+    setStopping(false);
     setTrouble(null);
     setDone(null);
-    const stop = (asking.current = new AbortController());
-    until(stop.signal, service.ImportSecrets(vault)).then(
+    service.ImportSecrets(vault).then(
       (result) => {
         setBusy(false);
-        if (!result) return;
+        if (!result) return; // no file, a no, or stop before Go could ask
         setDone(result);
         changed();
       },
       (e) => {
-        if (stop.signal.aborted) return;
         setBusy(false);
         setTrouble(problem(e));
       },
     );
   };
-  const cancel = () => {
-    if (busy) changed(); // some may be there by now
-    close();
+  const stop = () => {
+    if (stopping) return;
+    setStopping(true);
+    service.StopCreating();
   };
   const created = done?.created ?? [];
   const skipped = done?.skipped ?? [];
   const deleted = done?.deleted ?? [];
-  // If it has stopped, the one where it did may have been created as well.
-  const stopped = !!done?.problem;
+  const rest = done?.rest ?? [];
+  const at = done?.failed ? `at ${done.failed}` : "";
+  const end = done?.problem ? ` before it stopped${at && ` ${at}`}` : rest.length ? " before you stopped it" : "";
+  // Go has answered with nothing: it has ended before it could ask the user.
+  const early = stopping && !busy && !done && !trouble;
   return (
-    <Dialog title={`Import secrets into ${vault}`} close={cancel}>
+    <Dialog title={`Import secrets into ${vault}`} close={close} stay={busy}>
       {!done && (
         <p>
           Choose a CSV file. Its first line names the columns: <code>name</code>, <code>value</code> and, if you like, <code>content type</code>. Secrets that the vault already has stay as they are.
@@ -59,15 +68,17 @@ export function ImportDialog({ vault, changed, close }: Props) {
       )}
       {trouble && <Trouble problem={trouble} vault={vault} change="import" />}
       <div role="status" className="outcome">
-        {busy && <p>Importing…</p>}
+        {busy && <p>{!stopping ? "Importing…" : far?.of ? "Stopping after the secret that is on its way…" : "Stopping…"}</p>}
+        {early && <p>No secrets were created before you stopped it.</p>}
         {done && (
           <>
-            {stopped && !created.length ? (
-              <p>It stopped at {done.failed}.</p>
+            {at && !created.length ? (
+              // The one where it has stopped may have been created as well.
+              <p>It stopped {at}.</p>
             ) : (
               <p>
                 {created.length === 1 ? "1 secret was created" : `${created.length || "No"} secrets were created`}
-                {stopped && ` before it stopped at ${done.failed}`}.
+                {end}.
               </p>
             )}
             {skipped.length > 0 && (
@@ -80,14 +91,33 @@ export function ImportDialog({ vault, changed, close }: Props) {
                 {deleted.length} {deleted.length === 1 ? "was left out, because a deleted secret has its name" : "were left out, because deleted secrets have their names"}: {some(deleted)}.
               </p>
             )}
+            {rest.length > 0 && (
+              <p>
+                {rest.length} {rest.length === 1 ? "was" : "were"} not tried: {some(rest)}.
+              </p>
+            )}
             <p>The file still has all the values. Delete it if you do not need it any more.</p>
           </>
         )}
       </div>
+      {/* Not where screen readers listen: they would say every number. */}
+      {!!far?.of && (
+        <div className="outcome">
+          <p className="hint">
+            {far.done} of {far.of} so far.
+          </p>
+        </div>
+      )}
       {done?.problem && <Trouble problem={done.problem} vault={vault} change="import" />}
       <div className="buttons">
-        {!done && <button onClick={cancel}>Cancel</button>}
-        {(!done || stopped) && (
+        {busy ? (
+          <button aria-disabled={stopping} onClick={stop}>
+            Stop
+          </button>
+        ) : (
+          !done && <button onClick={close}>Cancel</button>
+        )}
+        {(!done || !!end) && (
           <button className={done ? undefined : "primary"} aria-disabled={busy} onClick={choose}>
             Choose a file…
           </button>

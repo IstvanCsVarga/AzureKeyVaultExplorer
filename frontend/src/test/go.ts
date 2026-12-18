@@ -123,7 +123,7 @@ const company: Service = {
   ImportSecrets: async (vault) => {
     const created = ["smtp-login", "smtp-password"];
     contents[vault] = [...contents[vault], ...created.map((name) => item(Kind.Secret, name))];
-    return { created, skipped: [], deleted: [], failed: "", problem: null };
+    return { created, skipped: [], deleted: [], rest: [], failed: "", problem: null };
   },
   ExportSecrets: async (vault, names) => ({ file: `${vault}.csv`, saved: names!.length, left: null, formulas: 0, refused: "" }),
   // The other vault takes what it does not have.
@@ -132,8 +132,8 @@ const company: Service = {
     contents[to] = [...contents[to], ...created.map((name) => item(Kind.Secret, name))];
     return { created, skipped, deleted: null, left: null, missing: null, rest: null, failed: "", vault: "", problem: null };
   },
-  CopyProgress: async () => ({ done: 0, of: 0 }),
-  StopCopy: async () => {},
+  Creating: async () => ({ done: 0, of: 0 }),
+  StopCreating: async () => {},
   ExportKey: async (_, name) => ({ file: `${name}.pem`, seconds: 0 }),
   ExportCertificate: async (_, name, _version, withKey) => ({ file: name + (withKey ? ".pfx" : ".crt"), seconds: withKey ? 30 : 0 }),
   CopyPassword: async () => 30,

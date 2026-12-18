@@ -2,7 +2,7 @@ import { act, fireEvent, screen, waitFor, within } from "@testing-library/react"
 import { expect, test } from "vitest";
 import { Kind, Reason, type Copied } from "./api";
 import { cancelled, contents, go, item, trouble } from "./test/go";
-import { open } from "./test/setup";
+import { later, open } from "./test/setup";
 
 const rows = () => screen.queryAllByRole("row").slice(1).map((r) => within(r).getAllByRole("gridcell")[0].textContent!.trim());
 const all = () => screen.findByRole("button", { name: "Copy secrets to another vault" });
@@ -226,7 +226,7 @@ test("a copy that runs stays in sight, and ends when people stop it", async () =
   await user.selectOptions(to(), "payments-prod");
   let answer!: (copied: Copied) => void;
   go.CopySecrets.mockImplementationOnce(() => new Promise((resolve) => (answer = resolve)) as never);
-  go.CopyProgress.mockResolvedValue({ done: 12, of: 300 });
+  go.Creating.mockResolvedValue({ done: 12, of: 300 });
   await user.type(box().getByRole("textbox", { name: "Name" }), "-2{Enter}");
   // The fields let go of the keyboard, so somebody else has to have it.
   expect(document.activeElement).toBe(copy());
@@ -242,7 +242,7 @@ test("a copy that runs stays in sight, and ends when people stop it", async () =
   contents["payments-prod"] = [...contents["payments-prod"], item(Kind.Secret, "half-way")];
   await user.click(box().getByRole("button", { name: "Stop" }));
   await user.click(box().getByRole("button", { name: "Stop" })); // once is enough
-  expect(go.StopCopy).toHaveBeenCalledTimes(1);
+  expect(go.StopCreating).toHaveBeenCalledTimes(1);
   expect(box().getByRole("status").textContent).toBe("Stopping after the secret that is on its way…");
   expect(cancelled).not.toContain("CopySecrets");
   await act(async () => answer({ ...nothing, created: ["a"], rest: ["b", "c"] }));
@@ -257,14 +257,88 @@ test("a copy that runs stays in sight, and ends when people stop it", async () =
   expect(screen.queryByRole("dialog")).toBeNull();
 });
 
+// What Go has said of one copy is not about the next, which may still be reading the lists.
+test("a copy starts without the progress of the one before", async () => {
+  const user = await many();
+  await user.selectOptions(to(), "sandbox");
+  let answer!: (copied: Copied) => void;
+  go.CopySecrets.mockImplementationOnce(() => new Promise((resolve) => (answer = resolve)) as never);
+  go.Creating.mockResolvedValue({ done: 2, of: 3 });
+  await user.click(copy());
+  expect(await box().findByText("2 of 3 so far.")).toBeTruthy();
+  await act(async () => answer({ ...nothing, created: ["a", "b"], rest: ["c"] }));
+  expect(box().queryByText(/so far/)).toBeNull();
+  go.CopySecrets.mockImplementationOnce(() => new Promise(() => {}));
+  go.Creating.mockImplementationOnce(() => new Promise(() => {})); // Go has not said anything of this one yet
+  go.Creating.mockResolvedValue({ done: 0, of: 0 });
+  await user.click(copy());
+  expect(box().getByRole("status").textContent).toBe("Copying…");
+  expect(box().queryByText(/so far/)).toBeNull();
+  // Nor is there a number before the first secret is on its way.
+  await later(600);
+  expect(go.Creating.mock.calls.length).toBeGreaterThan(2);
+  expect(box().queryByText(/so far/)).toBeNull();
+});
+
+// A vault that Azure does not list opens when Go says yes to it, and that can be while a copy runs in another tab.
+test("a copy that runs stays in sight when another vault opens meanwhile", async () => {
+  go.Settings.mockResolvedValue({ ...(await go.Settings()), pins: ["build-agents"] });
+  let allow!: (yes: boolean) => void;
+  go.AllowVault.mockImplementationOnce(() => new Promise((resolve) => (allow = resolve)) as never);
+  const user = await open("payments-prod");
+  await ready();
+  await user.click(screen.getByRole("button", { name: "build-agents" }));
+  await user.click(await all());
+  await user.selectOptions(to(), "sandbox");
+  let answer!: (copied: Copied) => void;
+  go.CopySecrets.mockImplementationOnce(() => new Promise((resolve) => (answer = resolve)) as never);
+  await user.click(copy());
+  await act(async () => allow(true));
+  expect(screen.getByRole("tab", { name: "build-agents" })).toBeTruthy();
+  expect(box().getByRole("status").textContent).toBe("Copying…");
+  expect(box().getByRole("button", { name: "Stop" })).toBeTruthy();
+  expect(cancelled).not.toContain("CopySecrets");
+  await act(async () => answer({ ...nothing, created: ["a", "b"] }));
+  expect(box().getByRole("status").textContent).toBe("2 secrets were copied to sandbox.");
+  await user.click(box().getByRole("button", { name: "Done" }));
+  expect(screen.queryByRole("dialog")).toBeNull();
+});
+
+// Go answers with nothing if people stop it before it could ask them. Nothing is on its way then, and the window does not say that something is.
+test("a copy that people stop before the question says that nothing was copied", async () => {
+  const user = await many();
+  await user.selectOptions(to(), "sandbox");
+  let answer!: (copied: null) => void;
+  go.CopySecrets.mockImplementationOnce(() => new Promise((resolve) => (answer = resolve)) as never);
+  await user.click(copy());
+  await user.click(box().getByRole("button", { name: "Stop" }));
+  expect(box().getByRole("status").textContent).toBe("Stopping…");
+  await act(async () => answer(null));
+  expect(box().getByRole("status").textContent).toBe("No secrets were copied to sandbox before you stopped it.");
+  expect(box().getByRole("button", { name: "Cancel" })).toBeTruthy();
+  // What was said is about the choice that it was said for.
+  await user.selectOptions(to(), "web-prod");
+  expect(box().getByRole("status").textContent).toBe("");
+  // The next one starts without a wish to stop, and whatever else ends it is said in its own words.
+  await user.selectOptions(to(), "sandbox");
+  let fail!: (e: Error) => void;
+  go.CopySecrets.mockImplementationOnce(() => new Promise((_, reject) => (fail = reject)) as never);
+  await user.click(copy());
+  expect(box().getByRole("status").textContent).toBe("Copying…");
+  await user.click(box().getByRole("button", { name: "Stop" }));
+  await act(async () => fail(trouble(Reason.NoRole)));
+  expect(box().getByRole("alert").textContent).toMatch(/You may not copy this/);
+  expect(box().getByRole("status").textContent).toBe("");
+});
+
 test("before a copy runs, the dialog closes as any other", async () => {
   const user = await many();
   const dialog = screen.getByRole<HTMLDialogElement>("dialog");
   expect(fireEvent(dialog, new Event("cancel", { cancelable: true }))).toBe(true);
   await user.click(box().getByRole("button", { name: "Cancel" }));
   expect(screen.queryByRole("dialog")).toBeNull();
-  expect(go.StopCopy).not.toHaveBeenCalled();
-  expect(go.CopyProgress).not.toHaveBeenCalled();
+  expect(go.StopCreating).not.toHaveBeenCalled();
+  expect(go.Creating).not.toHaveBeenCalled();
 });
 
 // A copy of only some of the secrets would look like one of all of them.

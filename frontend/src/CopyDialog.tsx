@@ -1,7 +1,7 @@
-import { useEffect, useRef, useState, type FormEvent } from "react";
+import { useRef, useState, type FormEvent } from "react";
 import { problem, service, type Copied, type Problem, type Vault } from "./api";
 import { Dialog } from "./Dialog";
-import { useLoad } from "./hooks";
+import { useFar } from "./hooks";
 import * as Icon from "./icons";
 import { some } from "./ImportDialog";
 import { Field } from "./SecretDialog";
@@ -30,17 +30,11 @@ export function CopyDialog({ vault, names, one, vaults, changed, close }: Props)
   const [to, setTo] = useState("");
   const [name, setName] = useState(one ? names[0] : "");
   const [busy, setBusy] = useState(false);
-  const [stopping, setStopping] = useState(false);
+  const [stopping, setStopping] = useState(false); // from the user's wish for an end until the next copy
   const [trouble, setTrouble] = useState<Problem | null>(null);
   const [done, setDone] = useState<Copied | null>(null);
-  const [asked, setAsked] = useState(0); // how often Go was asked how far it is
   const submit = useRef<HTMLButtonElement>(null);
-  const far = useLoad(busy ? "far" : "", service.CopyProgress, { again: `${asked}` }).value;
-  useEffect(() => {
-    if (!busy) return;
-    const timer = setInterval(() => setAsked((n) => n + 1), 500);
-    return () => clearInterval(timer);
-  }, [busy]);
+  const far = useFar(busy);
 
   const here = (v: string) => v.toLowerCase() === vault.toLowerCase();
   // Only one secret can stay where it is, under another name.
@@ -50,6 +44,7 @@ export function CopyDialog({ vault, names, one, vaults, changed, close }: Props)
   const same = one && here(to) && name.toLowerCase() === names[0].toLowerCase();
   // What was said is about the choice that it was said for.
   const forget = () => {
+    setStopping(false);
     setTrouble(null);
     setDone(null);
   };
@@ -79,7 +74,7 @@ export function CopyDialog({ vault, names, one, vaults, changed, close }: Props)
   const stop = () => {
     if (stopping) return;
     setStopping(true);
-    service.StopCopy();
+    service.StopCreating();
   };
   const created = done?.created ?? [];
   const skipped = done?.skipped ?? [];
@@ -90,6 +85,8 @@ export function CopyDialog({ vault, names, one, vaults, changed, close }: Props)
   // Go says which of the two vaults the trouble is with, and what the secret is called there.
   const at = done?.failed ? `at ${done.failed} in ${done.vault}` : "";
   const end = done?.problem ? ` before it stopped${at && ` ${at}`}` : rest.length ? " before you stopped it" : "";
+  // Go has answered with nothing: it has ended before it could ask the user.
+  const early = stopping && !busy && !done && !trouble;
   return (
     <Dialog title={one ? `Copy ${names[0]}` : `Copy ${names.length === 1 ? "1 secret" : `${names.length} secrets`} from ${vault}`} close={close} stay={busy}>
       <p>
@@ -143,7 +140,8 @@ export function CopyDialog({ vault, names, one, vaults, changed, close }: Props)
         </fieldset>
         {trouble && <Trouble problem={trouble} change="copy" />}
         <div role="status" className="outcome">
-          {busy && <p>{stopping ? "Stopping after the secret that is on its way…" : "Copying…"}</p>}
+          {busy && <p>{!stopping ? "Copying…" : far?.of ? "Stopping after the secret that is on its way…" : "Stopping…"}</p>}
+          {early && <p>No secrets were copied to {to} before you stopped it.</p>}
           {done && (
             <>
               {done.problem && done.vault && !at ? (

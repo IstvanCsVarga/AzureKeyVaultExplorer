@@ -27,22 +27,34 @@ var errMeanwhile = errors.New("you have signed in to something else meanwhile")
 // entry is a secret in a file.
 type entry struct{ name, value, contentType string }
 
-// Imported is what has come of a file with secrets.
+// Imported is what has come of a file with secrets. Each of them is in one of
+// the lists, or it is the one in Failed.
 type Imported struct {
 	Created []string `json:"created"`
 	Skipped []string `json:"skipped"` // the vault has had these already
 	Deleted []string `json:"deleted"` // Azure keeps these names for deleted secrets
-	Failed  string   `json:"failed"`  // where it stopped, if it did
+	Rest    []string `json:"rest"`    // not tried, because it has ended before
+	// Problem is why it has ended early, if it is not that the user wanted it
+	// to, and Failed the secret that it is about. Whoever has signed in to
+	// something else meanwhile has no trouble with a secret.
+	Failed  string   `json:"failed"`
 	Problem *Problem `json:"problem"`
 }
 
 // ImportSecrets creates the secrets in a CSV file that the user chooses, if they
 // say yes. It returns nil if they don't. What is in the vault stays as it is.
+//
+// Giving up on this call would cut off a change that is on its way, and lose
+// what was done. So the window asks for an end with StopCreating instead.
 func (s *Service) ImportSecrets(ctx context.Context, vault string) (*Imported, error) {
 	c, err := s.with(ctx, vault)
 	if err != nil || s.o.OpenPath == nil {
 		return nil, err
 	}
+	if err := c.begin(); err != nil {
+		return nil, s.fail(c, err)
+	}
+	defer c.end()
 	var path string
 	err = s.alone(func() error { path, err = s.o.OpenPath("Import secrets into "+vault, ".csv"); return err })
 	if now, _ := s.current(); err != nil || path == "" || ctx.Err() != nil || now != c {
@@ -73,6 +85,7 @@ func (s *Service) ImportSecrets(ctx context.Context, vault string) (*Imported, e
 		deleted[strings.ToLower(d.Name)] = true
 	}
 	var fresh, there, kept []string
+	var todo []entry // what the file has for the names in fresh
 	odd := 0
 	for _, e := range entries {
 		if taken[strings.ToLower(e.name)] {
@@ -83,13 +96,16 @@ func (s *Service) ImportSecrets(ctx context.Context, vault string) (*Imported, e
 			kept = append(kept, e.name)
 			continue
 		}
-		fresh = append(fresh, e.name)
+		fresh, todo = append(fresh, e.name), append(todo, e)
 		if strings.TrimSpace(e.value) != e.value {
 			odd++
 		}
 	}
 	if len(fresh) == 0 {
 		return &Imported{Skipped: there, Deleted: kept}, nil
+	}
+	if c.ends(0, 0) {
+		return nil, nil
 	}
 
 	q := Question{fmt.Sprintf("Create %d secrets?", len(fresh)), "In " + vault + ": " + some(fresh) + ".", "Create"}
@@ -110,23 +126,17 @@ func (s *Service) ImportSecrets(ctx context.Context, vault string) (*Imported, e
 	if yes, err := s.confirmed(ctx, c, q); !yes || err != nil {
 		return nil, s.fail(c, err)
 	}
-	done := &Imported{}
-	for _, e := range entries {
-		if taken[strings.ToLower(e.name)] {
-			done.Skipped = append(done.Skipped, e.name)
-			continue
+	done := &Imported{Skipped: there, Deleted: kept}
+	for n, e := range todo {
+		if c.ends(n, len(todo)) {
+			done.Rest = fresh[n:]
+			break
 		}
-		if deleted[strings.ToLower(e.name)] {
-			done.Deleted = append(done.Deleted, e.name)
-			continue
+		if now, _ := s.current(); now != c {
+			done.Rest, done.Problem = fresh[n:], s.explain(c, errMeanwhile, "")
+			break
 		}
-		now, err := s.current()
-		if err == nil && now != c {
-			err = errMeanwhile
-		}
-		if err == nil {
-			_, err = c.azure.CreateSecret(ctx, vault, e.name, e.value, azure.Properties{Enabled: true, ContentType: e.contentType})
-		}
+		_, err := c.azure.CreateSecret(ctx, vault, e.name, e.value, azure.Properties{Enabled: true, ContentType: e.contentType})
 		p := s.explain(c, err, "")
 		switch {
 		case p == nil:
@@ -136,7 +146,7 @@ func (s *Service) ImportSecrets(ctx context.Context, vault string) (*Imported, e
 		case p.Reason == azure.Deleted: // together with a certificate, or just now
 			done.Deleted = append(done.Deleted, e.name)
 		default:
-			done.Failed, done.Problem = e.name, p
+			done.Failed, done.Problem, done.Rest = e.name, p, fresh[n+1:]
 			return done, nil
 		}
 	}

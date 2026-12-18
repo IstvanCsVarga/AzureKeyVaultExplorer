@@ -470,9 +470,10 @@ func TestCopyThatStops(t *testing.T) {
 		t.Errorf("under another name: got %+v, %v", got, err)
 	}
 
-	// Nothing goes on for somebody who has turned to something else, and that is
-	// not the trouble of any vault. If the window gives up while Azure is at
-	// work, nobody knows what has come of that.
+	// No further secret is started for somebody who has turned to something
+	// else, and that is not the trouble of any vault. The one that was started
+	// before is still sent. If the window gives up while Azure is at work, nobody
+	// knows what has come of that.
 	for name, tt := range map[string]struct {
 		leave func(*fixture)
 		want  Copied
@@ -511,22 +512,22 @@ func TestCopyThatTheUserStops(t *testing.T) {
 	f := signedIn(t)
 	ctx := t.Context()
 	names := []string{"api-key-00", "api-key-01", "api-key-02", "api-key-03"}
-	if got := f.CopyProgress(); got != (Progress{}) {
+	if got := f.Creating(); got != (Progress{}) {
 		t.Errorf("before: got %+v", got)
 	}
 	var during []Progress
 	f.azure.Intercept = func(_ http.ResponseWriter, r *http.Request) bool {
 		if r.Method == http.MethodPut && r.Header.Get("Authorization") != "" {
-			during = append(during, f.CopyProgress())
+			during = append(during, f.Creating())
 		}
 		if len(during) == 3 { // the second one is on its way
-			f.StopCopy()
+			f.StopCreating()
 		}
 		return false
 	}
 	// Until the yes, nothing is on its way.
 	f.answer = func(Question) bool {
-		during = append(during, f.CopyProgress())
+		during = append(during, f.Creating())
 		return true
 	}
 	got, err := f.CopySecrets(ctx, "payments-prod", names, "payments-dev", "")
@@ -539,17 +540,25 @@ func TestCopyThatTheUserStops(t *testing.T) {
 	if read, sent := f.values(), f.changes(); len(read) != 2 || !slices.Equal(sent, []string{"PUT payments-dev /secrets/api-key-00", "PUT payments-dev /secrets/api-key-01"}) {
 		t.Errorf("read %q, sent %q", read, sent)
 	}
+	// Nothing runs any more, so there is nothing to tell: the window would take
+	// it for the progress of the next one.
+	if got := f.Creating(); got != (Progress{}) {
+		t.Errorf("after a stop: it says %+v", got)
+	}
 	// That was about the copy that ran, and not about the next one.
 	f.azure.Intercept, f.answer = nil, nil
 	if got, err := f.CopySecrets(ctx, "payments-prod", names, "payments-dev", ""); err != nil || !reflect.DeepEqual(got, &Copied{Created: names[2:], Skipped: names[:2]}) {
 		t.Errorf("the next one: got %+v, %v", got, err)
+	}
+	if got := f.Creating(); got != (Progress{}) {
+		t.Errorf("after the end: it says %+v", got)
 	}
 
 	// Whoever stops it before the question is not asked.
 	f = signedIn(t)
 	f.azure.Intercept = func(_ http.ResponseWriter, r *http.Request) bool {
 		if r.URL.Path == "/deletedsecrets" {
-			f.StopCopy()
+			f.StopCreating()
 		}
 		return false
 	}
@@ -571,9 +580,58 @@ func TestCopyThatTheUserStops(t *testing.T) {
 	}
 	// Nobody is signed in: nothing to stop, and nothing to tell.
 	f.SignOut(ctx)
-	f.StopCopy()
-	if got := f.CopyProgress(); got != (Progress{}) {
+	f.StopCreating()
+	if got := f.Creating(); got != (Progress{}) {
 		t.Errorf("signed out: got %+v", got)
+	}
+}
+
+// While a secret is on its way, the session begins no other copy and no other
+// import: "stop" and "how far" are about the one that runs. Asking while its
+// question is open would not show that, because only one question is open at a
+// time anyway.
+func TestNoSecondCopyOrImportDuringAWrite(t *testing.T) {
+	const already = "already copying or importing"
+	// One that is let in gives up at once with this, before it asks the made-up
+	// Azure for anything. That one answers a single request at a time, and is
+	// busy with the write.
+	ended, cancel := context.WithCancel(t.Context())
+	cancel()
+	for name, run := range map[string]func(*fixture) (created []string, err error){
+		"an import": func(f *fixture) ([]string, error) {
+			got, err := f.ImportSecrets(t.Context(), "payments-prod")
+			if err != nil {
+				return nil, err
+			}
+			return got.Created, nil
+		},
+		"a copy": func(f *fixture) ([]string, error) {
+			got, err := f.CopySecrets(t.Context(), "payments-prod", []string{"api-key-00", "api-key-01"}, "payments-dev", "")
+			if err != nil {
+				return nil, err
+			}
+			return got.Created, nil
+		},
+	} {
+		f := signedIn(t)
+		f.opens(t, "name,value\na,hunter2\nb,hunter2\n")
+		writes := 0
+		f.azure.Intercept = func(_ http.ResponseWriter, r *http.Request) bool {
+			if r.Method != http.MethodPut || r.Header.Get("Authorization") == "" {
+				return false
+			}
+			writes++
+			if got, err := f.ImportSecrets(ended, "payments-prod"); got != nil || err == nil || !strings.Contains(err.Error(), already) {
+				t.Errorf("during %s, an import: got %+v, %v", name, got, err)
+			}
+			if got, err := f.CopySecrets(ended, "payments-prod", []string{"api-key-05"}, "payments-dev", ""); got != nil || err == nil || !strings.Contains(err.Error(), already) {
+				t.Errorf("during %s, a copy: got %+v, %v", name, got, err)
+			}
+			return false
+		}
+		if created, err := run(f); err != nil || len(created) != 2 || writes != 2 || len(f.questions) != 1 {
+			t.Errorf("%s: created %q, %v with %d writes, asked %+v", name, created, err, writes, f.questions)
+		}
 	}
 }
 

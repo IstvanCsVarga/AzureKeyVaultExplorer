@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -206,7 +207,9 @@ func TestImportSaysWhatItDoes(t *testing.T) {
 	}
 }
 
-// It stops at the first trouble, and says how far it has come.
+// It stops at the first trouble, and says how far it has come and which ones
+// were not tried. If Azure gave no clear answer, the one where it has stopped
+// may have been created.
 func TestImportThatStops(t *testing.T) {
 	const file = "name,value\na,hunter2\nb,hunter2\nc,hunter2\n"
 	for name, tt := range map[string]struct {
@@ -224,31 +227,135 @@ func TestImportThatStops(t *testing.T) {
 			return true
 		}
 		got, err := f.ImportSecrets(t.Context(), "payments-prod")
-		if err != nil || !slices.Equal(got.Created, []string{"a"}) || got.Failed != "b" || got.Problem == nil || got.Problem.Reason != tt.want || strings.Contains(got.Problem.Message, "hunter2") {
+		if err != nil || got.Problem == nil || got.Problem.Reason != tt.want || strings.Contains(got.Problem.Message, "hunter2") || !reflect.DeepEqual(got, &Imported{Created: []string{"a"}, Failed: "b", Rest: []string{"c"}, Problem: got.Problem}) {
 			t.Errorf("%s: got %+v, %+v, %v", name, got, got.Problem, err)
 		}
 		if sent := f.changes(); len(sent) != 2 {
 			t.Errorf("%s: sent %v", name, sent)
 		}
 	}
-	// Nothing goes on for somebody who has turned to something else.
-	for name, leave := range map[string]func(*fixture){
-		"signed out":        func(f *fixture) { f.SignOut(t.Context()) },
-		"in another tenant": func(f *fixture) { _, _ = f.SwitchTenant(t.Context(), string(other)) },
+	// No further secret is started for somebody who has turned to something
+	// else, and no secret is the trouble then. The one that was started before is
+	// still sent. If the window gives up while Azure is at work, nobody knows
+	// what has come of that.
+	for name, tt := range map[string]struct {
+		leave func(*fixture)
+		want  Imported
+		says  string
+	}{
+		"signed out":        {func(f *fixture) { f.SignOut(t.Context()) }, Imported{Created: []string{"a"}, Rest: []string{"b", "c"}}, errMeanwhile.Error()},
+		"in another tenant": {func(f *fixture) { _, _ = f.SwitchTenant(t.Context(), string(other)) }, Imported{Created: []string{"a"}, Rest: []string{"b", "c"}}, errMeanwhile.Error()},
+		"given up":          {func(f *fixture) { f.giveUp() }, Imported{Failed: "a", Rest: []string{"b", "c"}}, "no answer to it could be read"},
 	} {
 		f := signedIn(t)
 		f.opens(t, file)
+		ctx, cancel := context.WithCancel(t.Context())
+		f.giveUp = cancel
 		f.azure.Intercept = func(_ http.ResponseWriter, r *http.Request) bool {
 			if r.Method == http.MethodPut {
-				leave(f)
+				tt.leave(f)
 			}
 			return false
 		}
-		if got, err := f.ImportSecrets(t.Context(), "payments-prod"); err != nil || got.Problem == nil {
-			t.Errorf("%s: got %+v, %v", name, got, err)
+		got, err := f.ImportSecrets(ctx, "payments-prod")
+		if err != nil || got.Problem == nil || !strings.Contains(got.Problem.Message, tt.says) {
+			t.Fatalf("%s: got %+v, %+v, %v", name, got, got.Problem, err)
+		}
+		if tt.want.Problem = got.Problem; !reflect.DeepEqual(got, &tt.want) {
+			t.Errorf("%s: got %+v, want %+v", name, got, tt.want)
 		}
 		if sent := f.changes(); len(sent) != 1 {
 			t.Errorf("%s: sent %v", name, sent)
 		}
+	}
+}
+
+// People can end a long import between two secrets. The one that is under way
+// is finished and not cut off, and the window hears which ones were not tried.
+// Meanwhile it can ask how far the import has come.
+func TestImportThatTheUserStops(t *testing.T) {
+	f := signedIn(t)
+	ctx := t.Context()
+	const file = "name,value\na,hunter2\nAPI-key-29,hunter2\nb,hunter2\nc,hunter2\nd,hunter2\n"
+	f.opens(t, file)
+	var during []Progress
+	f.azure.Intercept = func(_ http.ResponseWriter, r *http.Request) bool {
+		if r.Method == http.MethodPut && r.Header.Get("Authorization") != "" {
+			during = append(during, f.Creating())
+		}
+		if len(during) == 3 { // the second one is on its way
+			f.StopCreating()
+		}
+		return false
+	}
+	// Until the yes, nothing is on its way.
+	f.answer = func(Question) bool {
+		during = append(during, f.Creating())
+		return true
+	}
+	got, err := f.ImportSecrets(ctx, "payments-prod")
+	if err != nil || !reflect.DeepEqual(got, &Imported{Created: []string{"a", "b"}, Skipped: []string{"API-key-29"}, Rest: []string{"c", "d"}}) {
+		t.Fatalf("got %+v, %v", got, err)
+	}
+	if !slices.Equal(during, []Progress{{}, {Done: 0, Of: 4}, {Done: 1, Of: 4}}) {
+		t.Errorf("it said %+v", during)
+	}
+	if sent := f.changes(); !slices.Equal(sent, []string{"PUT payments-prod /secrets/a", "PUT payments-prod /secrets/b"}) {
+		t.Errorf("sent %q", sent)
+	}
+	// Nothing runs any more, so there is nothing to tell: the window would take
+	// it for the progress of the next one.
+	if got := f.Creating(); got != (Progress{}) {
+		t.Errorf("after a stop: it says %+v", got)
+	}
+	// That was about the import that ran, and not about the next one.
+	f.azure.Intercept, f.answer = nil, nil
+	if got, err := f.ImportSecrets(ctx, "payments-prod"); err != nil || !reflect.DeepEqual(got, &Imported{Created: []string{"c", "d"}, Skipped: []string{"a", "API-key-29", "b"}}) {
+		t.Errorf("the next one: got %+v, %v", got, err)
+	}
+	if got := f.Creating(); got != (Progress{}) {
+		t.Errorf("after the end: it says %+v", got)
+	}
+
+	// Whoever stops it before the question is not asked.
+	f = signedIn(t)
+	f.opens(t, file)
+	f.azure.Intercept = func(_ http.ResponseWriter, r *http.Request) bool {
+		if r.URL.Path == "/deletedsecrets" {
+			f.StopCreating()
+		}
+		return false
+	}
+	if got, err := f.ImportSecrets(ctx, "payments-prod"); got != nil || err != nil || len(f.questions) != 0 || len(f.changes()) != 0 {
+		t.Errorf("before the question: got %+v, %v, asked %+v, sent %q", got, err, f.questions, f.changes())
+	}
+
+	// One at a time, be it a copy or an import: "stop" and "how far" are about
+	// the one that runs.
+	const already = "already copying or importing"
+	f = signedIn(t)
+	f.opens(t, file)
+	f.answer = func(Question) bool {
+		f.answer = nil
+		if got, err := f.ImportSecrets(ctx, "payments-prod"); got != nil || err == nil || !strings.Contains(err.Error(), already) {
+			t.Errorf("a second import: got %+v, %v", got, err)
+		}
+		if got, err := f.CopySecrets(ctx, "payments-prod", []string{"api-key-00"}, "payments-dev", ""); got != nil || err == nil || !strings.Contains(err.Error(), already) {
+			t.Errorf("a copy during an import: got %+v, %v", got, err)
+		}
+		return true
+	}
+	if got, err := f.ImportSecrets(ctx, "payments-prod"); err != nil || len(got.Created) != 4 || len(f.questions) != 1 || len(f.changes()) != 4 {
+		t.Errorf("got %+v, %v, asked %+v, sent %q", got, err, f.questions, f.changes())
+	}
+	f.answer = func(Question) bool {
+		f.answer = nil
+		if got, err := f.ImportSecrets(ctx, "payments-prod"); got != nil || err == nil || !strings.Contains(err.Error(), already) {
+			t.Errorf("an import during a copy: got %+v, %v", got, err)
+		}
+		return true
+	}
+	if got, err := f.CopySecrets(ctx, "payments-prod", []string{"api-key-00"}, "payments-dev", ""); err != nil || len(got.Created) != 1 || len(f.questions) != 2 {
+		t.Errorf("the copy: got %+v, %v, asked %+v", got, err, f.questions)
 	}
 }
