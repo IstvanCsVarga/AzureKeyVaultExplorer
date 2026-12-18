@@ -271,6 +271,6 @@ func (a *Azure) assignRole(w http.ResponseWriter, r *http.Request, v *Vault) {
 		fail(w, http.StatusConflict, "RoleAssignmentExists", "The role assignment already exists.", "")
 	default:
 		v.Roles, v.changed = append(v.Roles, role), time.Now()
-		reply(w, http.StatusCreated, map[string]any{"name": r.PathValue("id"), "properties": body.Properties})
+		reply(w, http.StatusCreated, map[string]any{"id": r.URL.Path, "type": "Microsoft.Authorization/roleAssignments", "name": r.PathValue("id"), "properties": body.Properties})
 	}
 }

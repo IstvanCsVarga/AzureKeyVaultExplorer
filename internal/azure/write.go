@@ -84,7 +84,7 @@ func (c *Client) set(ctx context.Context, vault, name, value string, p Propertie
 	if err != nil {
 		return Item{}, unsure(err)
 	}
-	return changed(made.Secret), nil
+	return changed(made.Secret)
 }
 
 // UpdateSecret changes one version. Only what differs between from and to is
@@ -126,7 +126,10 @@ func (c *Client) UpdateSecret(ctx context.Context, vault, name, version string, 
 	if err != nil {
 		return Item{}, unsure(err)
 	}
-	i := changed(got.Secret)
+	i, err := changed(got.Secret)
+	if err != nil {
+		return Item{}, err
+	}
 	if azcore.IsNullValue(a.Expires) && i.Expires != nil || azcore.IsNullValue(a.NotBefore) && i.NotBefore != nil {
 		return Item{}, errors.New("Azure saved the change but kept a date that should go. A new version of the secret can do without it")
 	}
@@ -183,6 +186,17 @@ func unsure(err error) error {
 }
 
 // changed leaves out the value, which Azure sends back with a new version.
-func changed(s azsecrets.Secret) Item {
-	return secretItem(&azsecrets.SecretProperties{ID: s.ID, ContentType: s.ContentType, Attributes: s.Attributes, Tags: s.Tags, Managed: s.Managed})
+func changed(s azsecrets.Secret) (Item, error) {
+	i := secretItem(&azsecrets.SecretProperties{ID: s.ID, ContentType: s.ContentType, Attributes: s.Attributes, Tags: s.Tags, Managed: s.Managed})
+	return i, named(i.Name)
+}
+
+// named is for what Azure's yes to a change says that the change was about.
+// Azure always says it. If it is missing, the yes is not Azure's or not all of
+// it, and the change may have been made or not.
+func named(what string) error {
+	if what == "" {
+		return &finding{Unsure, "the answer was a yes that does not say to what"}
+	}
+	return nil
 }

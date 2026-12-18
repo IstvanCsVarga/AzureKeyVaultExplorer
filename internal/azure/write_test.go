@@ -432,8 +432,9 @@ func TestWritesCheckNames(t *testing.T) {
 // losing is an Azure whose answers can get lost on their way.
 type losing struct {
 	*fakeazure.Azure
-	lost  func(*http.Request) bool
-	wrote []string // the changes it was asked for
+	lost    func(*http.Request) bool
+	instead func() *http.Response // what comes back for a change, after Azure has made it
+	wrote   []string              // the changes it was asked for
 }
 
 func writes(r *http.Request) bool {
@@ -448,12 +449,26 @@ func (l *losing) RoundTrip(r *http.Request) (*http.Response, error) {
 	if err == nil && r.Header.Get("Authorization") != "" && l.lost(r) {
 		return nil, &net.OpError{Op: "read", Net: "tcp", Err: errors.New("connection reset by peer")}
 	}
+	if err == nil && writes(r) && l.instead != nil {
+		_ = resp.Body.Close()
+		return l.instead(), nil
+	}
 	return resp, err
+}
+
+// answer is what something on the way can put in the place of Azure's.
+func answer(status int, kind, body string) func() *http.Response {
+	return func() *http.Response {
+		return &http.Response{StatusCode: status, Header: http.Header{"Content-Type": {kind}}, Body: io.NopCloser(strings.NewReader(body))}
+	}
 }
 
 // A change can get through although its answer does not. Nobody should believe
 // then that nothing has changed. And the SDK would send it again: that could save
 // a secret twice, or undo what others have changed while it waited.
+//
+// Azure says with every yes what is there now. A yes that says nothing is not
+// Azure's, or not all of it.
 func TestChangesWithoutAnAnswer(t *testing.T) {
 	const version = "11111111111111111111111111111111"
 	on := Properties{Enabled: true}
@@ -481,9 +496,10 @@ func TestChangesWithoutAnAnswer(t *testing.T) {
 		"AllowAddress":  {func(c *Client, v Vault) error { return c.AllowAddress(t.Context(), v, fakeazure.Address) }, true, false},
 	} {
 		for how, tt := range map[string]struct {
-			status int
-			lost   func(*http.Request) bool
-			want   Reason
+			status  int
+			lost    func(*http.Request) bool
+			instead func() *http.Response
+			want    Reason
 		}{
 			"a no":                                {status: http.StatusBadRequest, want: Other},
 			"too many requests":                   {status: http.StatusTooManyRequests, want: Throttled},
@@ -492,6 +508,9 @@ func TestChangesWithoutAnAnswer(t *testing.T) {
 			"an answer nobody expects":            {status: http.StatusAccepted, want: Unsure},
 			"no answer":                           {lost: writes, want: Unsure},
 			"no answer to what it looks at first": {lost: func(r *http.Request) bool { return r.Method == http.MethodGet }, want: Unreachable},
+			"a yes without a word":                {instead: answer(http.StatusOK, "application/json", ""), want: Unsure},
+			"a yes that says nothing":             {instead: answer(http.StatusOK, "application/json", `{}`), want: Unsure},
+			"a yes that says null":                {instead: answer(http.StatusOK, "application/json", `null`), want: Unsure},
 		} {
 			if tt.want == Unreachable && !change.looks {
 				continue
@@ -511,6 +530,7 @@ func TestChangesWithoutAnAnswer(t *testing.T) {
 				if tt.lost != nil {
 					az.lost = tt.lost
 				}
+				az.instead = tt.instead
 				if tt.status != 0 {
 					az.Intercept = func(w http.ResponseWriter, r *http.Request) bool {
 						if !writes(r) {
