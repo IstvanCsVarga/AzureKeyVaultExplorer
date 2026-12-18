@@ -36,7 +36,7 @@ test("secrets from a file are in the list afterwards", async () => {
 
 test("people hear what was left as it is, and where an import has stopped", async () => {
   const user = await start();
-  go.ImportSecrets.mockResolvedValueOnce({ created: ["a"], skipped: ["db-password"], deleted: ["old", "older"], failed: "c", problem: trouble(Reason.Unsure).cause as never });
+  go.ImportSecrets.mockResolvedValueOnce({ created: ["a"], skipped: ["db-password"], deleted: ["old", "older"], rest: [], failed: "c", problem: trouble(Reason.Unsure).cause as never });
   await user.click(choose());
   const said = (await box().findByText("1 secret was created before it stopped at c.")).closest("[role=status]")!.textContent;
   expect(said).toMatch(/1 was there already and stays as it is: db-password\./);
@@ -50,7 +50,7 @@ test("people hear what was left as it is, and where an import has stopped", asyn
 
 test("nobody hears that nothing was created if that is not certain", async () => {
   const user = await start();
-  go.ImportSecrets.mockResolvedValueOnce({ created: [], skipped: [], deleted: [], failed: "a", problem: trouble(Reason.Unsure).cause as never });
+  go.ImportSecrets.mockResolvedValueOnce({ created: [], skipped: [], deleted: [], rest: [], failed: "a", problem: trouble(Reason.Unsure).cause as never });
   await user.click(choose());
   expect(await box().findByText("It stopped at a.")).toBeTruthy();
   expect(box().queryByText(/No secrets were created/)).toBeNull();
@@ -58,7 +58,7 @@ test("nobody hears that nothing was created if that is not certain", async () =>
 
 test("nothing new in the file", async () => {
   const user = await start();
-  go.ImportSecrets.mockResolvedValueOnce({ created: [], skipped: ["a", "b"], deleted: [], failed: "", problem: null });
+  go.ImportSecrets.mockResolvedValueOnce({ created: [], skipped: ["a", "b"], deleted: [], rest: [], failed: "", problem: null });
   await user.click(choose());
   expect(await box().findByText(/No secrets were created/)).toBeTruthy();
   expect(box().getByText(/2 were there already and stay as they are: a, b/)).toBeTruthy();

@@ -23,7 +23,7 @@ type connection struct {
 	azure   *azure.Client
 
 	listing  sync.Mutex // held while Azure is asked for its list of vaults
-	creating sync.Mutex // held while secrets are copied to another vault
+	creating sync.Mutex // held while secrets are copied to another vault, or imported from a file
 
 	mu       sync.Mutex
 	vaults   []azure.Vault
@@ -34,8 +34,8 @@ type connection struct {
 	password azure.Value                    // of the certificate that was exported last
 	look     Look                           // into all vaults: the last one, or the one that runs
 	found    []Found                        // what that has found
-	far      Progress                       // of secrets to another vault: how far that has come
-	stop     bool                           // the user wants that copy to end
+	far      Progress                       // of a copy or an import of secrets: how far that has come
+	stop     bool                           // the user wants that to end
 }
 
 // openList is a list that the window is going through.

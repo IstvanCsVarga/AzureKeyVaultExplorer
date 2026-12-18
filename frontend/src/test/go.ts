@@ -123,7 +123,7 @@ const company: Service = {
   ImportSecrets: async (vault) => {
     const created = ["smtp-login", "smtp-password"];
     contents[vault] = [...contents[vault], ...created.map((name) => item(Kind.Secret, name))];
-    return { created, skipped: [], deleted: [], failed: "", problem: null };
+    return { created, skipped: [], deleted: [], rest: [], failed: "", problem: null };
   },
   ExportSecrets: async (vault, names) => ({ file: `${vault}.csv`, saved: names!.length, left: null, formulas: 0, refused: "" }),
   // The other vault takes what it does not have.

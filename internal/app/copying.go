@@ -31,7 +31,7 @@ type Copied struct {
 	Problem *Problem `json:"problem"`
 }
 
-// Progress is how far a copy of secrets has come.
+// Progress is how far a copy or an import of secrets has come.
 type Progress struct {
 	Done int `json:"done"`
 	Of   int `json:"of"` // 0 until the user has said yes
@@ -76,16 +76,13 @@ func (s *Service) CopySecrets(ctx context.Context, from string, names []string, 
 	if err == nil && strings.EqualFold(from, to) && (as == "" || strings.EqualFold(as, names[0])) {
 		err = errors.New("a copy in the same vault needs another name")
 	}
-	if err == nil && !c.creating.TryLock() {
-		err = errors.New("Strongroom is already copying secrets")
+	if err == nil {
+		err = c.begin()
 	}
 	if err != nil {
 		return nil, s.fail(c, err)
 	}
 	defer c.creating.Unlock()
-	c.mu.Lock()
-	c.far, c.stop = Progress{}, false
-	c.mu.Unlock()
 
 	// The window says where the values go, and whoever runs that vault gets
 	// them. So it has to be one that Azure lists for the user now, and the
@@ -197,7 +194,21 @@ func (s *Service) CopySecrets(ctx context.Context, from string, names []string, 
 	return done, nil
 }
 
-// ends notes how far the copy has come, and tells whether it is to end.
+// begin is for a copy and for an import of secrets. Only one of them runs at a
+// time, so that a stop and the progress are about that one. Without an error,
+// c.creating has to be unlocked at the end.
+func (c *connection) begin() error {
+	if !c.creating.TryLock() {
+		return errors.New("Strongroom is already copying or importing secrets")
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.far, c.stop = Progress{}, false
+	return nil
+}
+
+// ends notes how far the copy or the import has come, and tells whether it is
+// to end.
 func (c *connection) ends(done, of int) bool {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -205,8 +216,9 @@ func (c *connection) ends(done, of int) bool {
 	return c.stop
 }
 
-// StopCreating ends the copy that runs before its next secret. What is on its
-// way to Azure is finished, so that nobody has to wonder what has come of it.
+// StopCreating ends the copy or the import that runs before its next secret.
+// What is on its way to Azure is finished, so that nobody has to wonder what
+// has come of it.
 func (s *Service) StopCreating() {
 	if c, err := s.current(); err == nil {
 		c.mu.Lock()
@@ -215,7 +227,7 @@ func (s *Service) StopCreating() {
 	}
 }
 
-// Creating tells how far the copy has come that runs.
+// Creating tells how far the copy or the import has come that runs.
 func (s *Service) Creating() Progress {
 	c, err := s.current()
 	if err != nil {
