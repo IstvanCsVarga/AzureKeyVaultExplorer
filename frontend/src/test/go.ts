@@ -132,8 +132,8 @@ const company: Service = {
     contents[to] = [...contents[to], ...created.map((name) => item(Kind.Secret, name))];
     return { created, skipped, deleted: null, left: null, missing: null, rest: null, failed: "", vault: "", problem: null };
   },
-  CopyProgress: async () => ({ done: 0, of: 0 }),
-  StopCopy: async () => {},
+  Creating: async () => ({ done: 0, of: 0 }),
+  StopCreating: async () => {},
   ExportKey: async (_, name) => ({ file: `${name}.pem`, seconds: 0 }),
   ExportCertificate: async (_, name, _version, withKey) => ({ file: name + (withKey ? ".pfx" : ".crt"), seconds: withKey ? 30 : 0 }),
   CopyPassword: async () => 30,

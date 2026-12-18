@@ -226,7 +226,7 @@ test("a copy that runs stays in sight, and ends when people stop it", async () =
   await user.selectOptions(to(), "payments-prod");
   let answer!: (copied: Copied) => void;
   go.CopySecrets.mockImplementationOnce(() => new Promise((resolve) => (answer = resolve)) as never);
-  go.CopyProgress.mockResolvedValue({ done: 12, of: 300 });
+  go.Creating.mockResolvedValue({ done: 12, of: 300 });
   await user.type(box().getByRole("textbox", { name: "Name" }), "-2{Enter}");
   // The fields let go of the keyboard, so somebody else has to have it.
   expect(document.activeElement).toBe(copy());
@@ -242,7 +242,7 @@ test("a copy that runs stays in sight, and ends when people stop it", async () =
   contents["payments-prod"] = [...contents["payments-prod"], item(Kind.Secret, "half-way")];
   await user.click(box().getByRole("button", { name: "Stop" }));
   await user.click(box().getByRole("button", { name: "Stop" })); // once is enough
-  expect(go.StopCopy).toHaveBeenCalledTimes(1);
+  expect(go.StopCreating).toHaveBeenCalledTimes(1);
   expect(box().getByRole("status").textContent).toBe("Stopping after the secret that is on its way…");
   expect(cancelled).not.toContain("CopySecrets");
   await act(async () => answer({ ...nothing, created: ["a"], rest: ["b", "c"] }));
@@ -263,8 +263,8 @@ test("before a copy runs, the dialog closes as any other", async () => {
   expect(fireEvent(dialog, new Event("cancel", { cancelable: true }))).toBe(true);
   await user.click(box().getByRole("button", { name: "Cancel" }));
   expect(screen.queryByRole("dialog")).toBeNull();
-  expect(go.StopCopy).not.toHaveBeenCalled();
-  expect(go.CopyProgress).not.toHaveBeenCalled();
+  expect(go.StopCreating).not.toHaveBeenCalled();
+  expect(go.Creating).not.toHaveBeenCalled();
 });
 
 // A copy of only some of the secrets would look like one of all of them.

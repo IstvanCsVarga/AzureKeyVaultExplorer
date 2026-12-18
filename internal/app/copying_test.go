@@ -511,22 +511,22 @@ func TestCopyThatTheUserStops(t *testing.T) {
 	f := signedIn(t)
 	ctx := t.Context()
 	names := []string{"api-key-00", "api-key-01", "api-key-02", "api-key-03"}
-	if got := f.CopyProgress(); got != (Progress{}) {
+	if got := f.Creating(); got != (Progress{}) {
 		t.Errorf("before: got %+v", got)
 	}
 	var during []Progress
 	f.azure.Intercept = func(_ http.ResponseWriter, r *http.Request) bool {
 		if r.Method == http.MethodPut && r.Header.Get("Authorization") != "" {
-			during = append(during, f.CopyProgress())
+			during = append(during, f.Creating())
 		}
 		if len(during) == 3 { // the second one is on its way
-			f.StopCopy()
+			f.StopCreating()
 		}
 		return false
 	}
 	// Until the yes, nothing is on its way.
 	f.answer = func(Question) bool {
-		during = append(during, f.CopyProgress())
+		during = append(during, f.Creating())
 		return true
 	}
 	got, err := f.CopySecrets(ctx, "payments-prod", names, "payments-dev", "")
@@ -549,7 +549,7 @@ func TestCopyThatTheUserStops(t *testing.T) {
 	f = signedIn(t)
 	f.azure.Intercept = func(_ http.ResponseWriter, r *http.Request) bool {
 		if r.URL.Path == "/deletedsecrets" {
-			f.StopCopy()
+			f.StopCreating()
 		}
 		return false
 	}
@@ -571,8 +571,8 @@ func TestCopyThatTheUserStops(t *testing.T) {
 	}
 	// Nobody is signed in: nothing to stop, and nothing to tell.
 	f.SignOut(ctx)
-	f.StopCopy()
-	if got := f.CopyProgress(); got != (Progress{}) {
+	f.StopCreating()
+	if got := f.Creating(); got != (Progress{}) {
 		t.Errorf("signed out: got %+v", got)
 	}
 }

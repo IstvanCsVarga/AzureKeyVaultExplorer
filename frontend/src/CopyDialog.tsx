@@ -1,7 +1,7 @@
-import { useEffect, useRef, useState, type FormEvent } from "react";
+import { useRef, useState, type FormEvent } from "react";
 import { problem, service, type Copied, type Problem, type Vault } from "./api";
 import { Dialog } from "./Dialog";
-import { useLoad } from "./hooks";
+import { useFar } from "./hooks";
 import * as Icon from "./icons";
 import { some } from "./ImportDialog";
 import { Field } from "./SecretDialog";
@@ -33,14 +33,8 @@ export function CopyDialog({ vault, names, one, vaults, changed, close }: Props)
   const [stopping, setStopping] = useState(false);
   const [trouble, setTrouble] = useState<Problem | null>(null);
   const [done, setDone] = useState<Copied | null>(null);
-  const [asked, setAsked] = useState(0); // how often Go was asked how far it is
   const submit = useRef<HTMLButtonElement>(null);
-  const far = useLoad(busy ? "far" : "", service.CopyProgress, { again: `${asked}` }).value;
-  useEffect(() => {
-    if (!busy) return;
-    const timer = setInterval(() => setAsked((n) => n + 1), 500);
-    return () => clearInterval(timer);
-  }, [busy]);
+  const far = useFar(busy);
 
   const here = (v: string) => v.toLowerCase() === vault.toLowerCase();
   // Only one secret can stay where it is, under another name.
@@ -79,7 +73,7 @@ export function CopyDialog({ vault, names, one, vaults, changed, close }: Props)
   const stop = () => {
     if (stopping) return;
     setStopping(true);
-    service.StopCopy();
+    service.StopCreating();
   };
   const created = done?.created ?? [];
   const skipped = done?.skipped ?? [];

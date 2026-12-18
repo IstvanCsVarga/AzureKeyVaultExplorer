@@ -1,6 +1,6 @@
 import type { CancellablePromise } from "@wailsio/runtime";
 import { useCallback, useEffect, useRef, useState } from "react";
-import { problem, until, type Problem } from "./api";
+import { problem, service, until, type Problem } from "./api";
 
 /** visible is how long a secret is shown, in milliseconds. */
 export const visible = 30_000;
@@ -36,6 +36,17 @@ export function useLoad<T>(key: string, load: () => CancellablePromise<T>, { aga
   }, [key, again, tries]);
   const reload = useCallback(() => setTries((n) => n + 1), []);
   return { ...now, reload };
+}
+
+/** useFar asks Go twice a second how far the copy has come that runs. */
+export function useFar(busy: boolean) {
+  const [asked, setAsked] = useState(0); // how often Go was asked
+  useEffect(() => {
+    if (!busy) return;
+    const timer = setInterval(() => setAsked((n) => n + 1), 500);
+    return () => clearInterval(timer);
+  }, [busy]);
+  return useLoad(busy ? "far" : "", service.Creating, { again: `${asked}` }).value;
 }
 
 /**
