@@ -1,0 +1,40 @@
+name: Pictures
+
+# Takes the pictures for the listing in the Microsoft Store, on Windows and
+# from the demo. Only this branch runs it, and it is not meant to be merged.
+on:
+  push:
+    branches: [store-pictures]
+
+permissions:
+  contents: read
+
+jobs:
+  pictures:
+    name: Pictures for the Microsoft Store
+    runs-on: windows-2025
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/setup
+      - name: Build the demo for a browser
+        run: |
+          wails3 task page
+          go build -tags "server demo" -o bin/demo.exe .
+        shell: bash
+      # Edge draws a page as the window of the app does, which is made of it.
+      - name: Take the pictures
+        run: |
+          mkdir -p bin/pictures
+          WAILS_SERVER_HOST=127.0.0.1 WAILS_SERVER_PORT=18111 bin/demo.exe &
+          for i in $(seq 60); do curl -s -o /dev/null http://127.0.0.1:18111/ && break; sleep 1; done
+          BROWSER='C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe' OUT="$(cygpath -w "$PWD/bin/pictures")" DEMO=http://127.0.0.1:18111/ \
+            node .github/pictures/drive.mjs .github/pictures/store.mjs
+        shell: bash
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: pictures-store
+          path: bin/pictures
+          if-no-files-found: error
