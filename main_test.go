@@ -63,3 +63,12 @@ func TestTheWindowStartsInItsOwnColour(t *testing.T) {
 		}
 	}
 }
+
+// Only our installer brings the web view. Whoever has the app from the
+// Microsoft Store would install it again in vain.
+func TestWithoutTheWebView(t *testing.T) {
+	ours, store := withoutWebView(false), withoutWebView(true)
+	if !strings.Contains(ours, "Install Strongroom again") || strings.Contains(store, "Install Strongroom again") || !strings.Contains(store, "microsoft.com") {
+		t.Errorf("got %q and for the Store %q", ours, store)
+	}
+}
