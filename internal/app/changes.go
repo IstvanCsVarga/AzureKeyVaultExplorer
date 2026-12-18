@@ -330,8 +330,15 @@ func describe(from, to azure.Properties) string {
 	} else if from.ContentType != to.ContentType {
 		say("It no longer has a content type.")
 	}
+	// Without tags before, as with a new secret, none of them changes.
 	if !maps.Equal(from.Tags, to.Tags) {
-		say("Its tags change.")
+		if len(from.Tags) > 0 {
+			say("Its tags change.")
+		} else if len(to.Tags) == 1 {
+			say("It gets 1 tag.")
+		} else {
+			say("It gets %d tags.", len(to.Tags))
+		}
 	}
 	return strings.Join(lines, "\n")
 }

@@ -705,6 +705,19 @@ func TestQuestionsAboutANewVersion(t *testing.T) {
 	}
 }
 
+// A new secret has no tags that could change, so the question says how many it
+// gets.
+func TestQuestionAboutANewSecretWithTags(t *testing.T) {
+	f := signedIn(t)
+	to := azure.Properties{Enabled: true, Tags: map[string]string{"team": "team00", "env": "prod"}}
+	if _, err := f.SaveSecret(t.Context(), "payments-prod", "brand-new", "x", nil, to); err != nil {
+		t.Fatal(err)
+	}
+	if got, want := f.questions[0].Text, "In payments-prod, with a value of 1 character.\nIt gets 2 tags."; got != want {
+		t.Errorf("asked %q, want %q", got, want)
+	}
+}
+
 // Somebody else can have changed the secret since the window was told about it.
 func TestSaveSecretKeepsWhatOthersChange(t *testing.T) {
 	f := signedIn(t)
@@ -743,7 +756,10 @@ func TestQuestionsSayWhatChanges(t *testing.T) {
 		{azure.Properties{NotBefore: &at}, azure.Properties{}, "It no longer has a start date."},
 		{azure.Properties{}, azure.Properties{ContentType: "text/plain"}, `Its content type is "text/plain".`},
 		{azure.Properties{ContentType: "text/plain"}, azure.Properties{}, "It no longer has a content type."},
-		{azure.Properties{}, azure.Properties{Tags: map[string]string{"a": "b"}}, "Its tags change."},
+		{azure.Properties{}, azure.Properties{Tags: map[string]string{"a": "b"}}, "It gets 1 tag."},
+		{azure.Properties{}, azure.Properties{Tags: map[string]string{"a": "b", "c": "d"}}, "It gets 2 tags."},
+		{azure.Properties{Tags: map[string]string{"a": "b"}}, azure.Properties{Tags: map[string]string{"a": "c"}}, "Its tags change."},
+		{azure.Properties{Tags: map[string]string{"a": "b"}}, azure.Properties{}, "Its tags change."},
 		{azure.Properties{Tags: map[string]string{}}, azure.Properties{}, ""},
 		{azure.Properties{Enabled: true, Expires: &at}, azure.Properties{}, "It is switched off, so nothing can read it.\nIt no longer expires."},
 	} {
