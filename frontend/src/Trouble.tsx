@@ -60,14 +60,17 @@ export function help(p: Problem, vault: string, app: App, change?: Change, role 
     case Reason.Unsure:
       return {
         title: "It is not clear whether that worked",
-        text: change
-          ? {
-              save: "The secret may have been saved. Cancel to see what the vault has now, or try again.",
-              import: "The secret may have been created. To make sure and to go on, import the file once more: what is there by then stays as it is.",
-              delete: "The secret may be gone. If it is still in the list in a minute, try again.",
-              recover: "The secret may be back. Close this to see what the vault has now, or try again.",
-            }[change]
-          : "Azure may have made the change, or a part of it. You can safely try again.",
+        // A proxy can pass a change on and keep what Azure says about it.
+        text:
+          (p.intercepted ? "Something on your network answered instead of Azure. " : "") +
+          (change
+            ? {
+                save: "The secret may have been saved. Cancel to see what the vault has now, or try again.",
+                import: "The secret may have been created. To make sure and to go on, import the file once more: what is there by then stays as it is.",
+                delete: "The secret may be gone. If it is still in the list in a minute, try again.",
+                recover: "The secret may be back. Close this to see what the vault has now, or try again.",
+              }[change]
+            : "Azure may have made the change, or a part of it. You can safely try again."),
       };
     case Reason.Unreachable:
       return {

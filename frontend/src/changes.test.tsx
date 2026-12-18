@@ -433,6 +433,19 @@ test("a save without an answer has the vault read again", async () => {
   expect(search.value).toBe("sign");
 });
 
+// A proxy may have passed the change on and kept Azure's answer. The network is
+// what they can do something about then.
+test("a save that something else has answered says who it was", async () => {
+  go.SaveSecret.mockRejectedValueOnce(trouble(Reason.Unsure, { intercepted: true }));
+  const user = await open("payments-prod");
+  await create(user);
+  await user.click(box().getByRole("button", { name: "Create" }));
+  expect((await box().findByRole("alert")).textContent).toMatch(/Something on your network answered instead of Azure\. The secret may have been saved\./);
+  go.SaveSecret.mockRejectedValueOnce(trouble(Reason.Unsure));
+  await user.click(box().getByRole("button", { name: "Create" }));
+  await waitFor(() => expect(box().getByRole("alert").textContent).toMatch(/^It is not clear whether that worked\s*The secret may have been saved\./));
+});
+
 test("having to sign in again does not lose what was typed", async () => {
   go.SaveSecret.mockRejectedValueOnce(trouble(Reason.SignIn, { signIn: "again" }));
   const user = await open("payments-prod");

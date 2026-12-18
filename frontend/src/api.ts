@@ -21,6 +21,7 @@ export function problem(e: unknown): Problem {
     public: false,
     tenant: "",
     signIn: "",
+    intercepted: false,
     ...(e as { cause?: Partial<Problem> } | undefined)?.cause,
   };
 }
