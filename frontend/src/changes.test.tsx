@@ -867,10 +867,13 @@ test.each([
   go.Items.mockRejectedValue(problem);
   go[call].mockRejectedValue(trouble(Reason.Unsure));
   const user = await open("payments-prod");
-  await user.click(await screen.findByRole("button", { name: label }));
+  const button = await screen.findByRole("button", { name: label });
+  const before = go.Items.mock.calls.length;
+  await user.click(button);
   expect((await screen.findByText(/may have made the change/)).closest("[role=alert]")).toBeTruthy();
+  expect(go.Items.mock.calls.length).toBeGreaterThan(before); // only the vault knows
   expect(screen.queryByText(/Waiting/)).toBeNull();
-  expect(screen.getByRole("button", { name: label })).toBeTruthy();
+  expect(await screen.findByRole("button", { name: label })).toBeTruthy();
 });
 
 test("access is asked for once at a time", async () => {
@@ -926,8 +929,11 @@ test("who may not give access is told so", async () => {
   go.Items.mockRejectedValue(trouble(Reason.NoRole));
   go.GrantAccess.mockRejectedValue(trouble(Reason.NotAllowed));
   const user = await open("payments-prod");
-  await user.click(await screen.findByRole("button", { name: "Give yourself access" }));
+  const button = await screen.findByRole("button", { name: "Give yourself access" });
+  const before = go.Items.mock.calls.length;
+  await user.click(button);
   expect(await screen.findByText("You may not change who can use this vault")).toBeTruthy();
+  expect(go.Items.mock.calls.length).toBe(before); // a no has changed nothing
   expect(screen.queryByText(/You have the roles now/)).toBeNull();
   expect(screen.getByRole("button", { name: "Give yourself access" })).toBeTruthy(); // later perhaps
 });
