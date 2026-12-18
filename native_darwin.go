@@ -200,3 +200,5 @@ func switchButton(window *application.WebviewWindow, label string, on bool) (fou
 func setTheme(_ *application.WebviewWindow, theme string, dark bool) {
 	C.setTheme(theme != "system", C.bool(dark))
 }
+
+// A line to try the checks with. Not for merging.
