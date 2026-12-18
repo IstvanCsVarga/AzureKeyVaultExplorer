@@ -454,6 +454,13 @@ button.quiet:hover {
   border-style: dashed;
   background: none;
 }
+.vaults .look {
+  position: sticky; /* in reach below however many vaults there are */
+  bottom: 0;
+  z-index: 2; /* above the names of the subscriptions, which stick too */
+  background: var(--side);
+  box-shadow: 0 -8px var(--side), 0 12px var(--side); /* no vault shows through beside it */
+}
 .by-name span {
   min-width: 0;
   text-align: left;

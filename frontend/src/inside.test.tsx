@@ -9,12 +9,12 @@ const before = { asked: 3, vaults: 3, at: "2026-06-01T11:30:00Z" };
 
 type Box = ReturnType<typeof within>;
 
-/** ask types into the search for vaults and takes the offer to look inside them. */
+/** ask types into the search for vaults, if there is something to type, and takes the offer to look inside them. */
 async function ask(query: string) {
   const user = start();
   await screen.findByRole("button", { name: "payments-prod" });
-  await user.type(screen.getByRole("searchbox", { name: "Find a vault" }), query);
-  await user.click(screen.getByRole("button", { name: `Look inside all vaults for ${query}` }));
+  if (query) await user.type(screen.getByRole("searchbox", { name: "Find a vault" }), query);
+  await user.click(screen.getByRole("button", { name: query ? `Look inside all vaults for ${query}` : "Look inside all vaults" }));
   return { user, box: within(await screen.findByRole("dialog", { name: "Look inside all vaults" })) };
 }
 
@@ -252,11 +252,32 @@ test("more than fits is counted, and a pattern that means nothing is explained",
   expect(await box.findByText("Missing closing )")).toBeTruthy();
 });
 
+// The choices are of use without a name to look for.
+test("the look is offered without anything typed as well, below the vaults, and opens with an empty search", async () => {
+  Object.assign(looked, before);
+  const { user, box } = await ask("");
+  expect(box.getByRole<HTMLInputElement>("searchbox", { name: "Find in all vaults" }).value).toBe("");
+  await waitFor(() => expect(found(box)).toHaveLength(6)); // all that the vaults hold
+  expect(go.FindInside).toHaveBeenLastCalledWith("", { regex: false, caseSensitive: false }, "");
+  expect(go.LookInside).not.toHaveBeenCalled();
+  await user.click(box.getByRole("button", { name: "Close" }));
+
+  // It is one row, whatever is typed.
+  const offers = () => screen.getAllByRole("button", { name: /^Look inside/ });
+  expect(offers().map((b) => b.textContent)).toEqual(["Look inside all vaults"]);
+  const vaults = within(screen.getByRole("navigation", { name: "Vaults" })).getAllByRole("button", { name: /^(payments-prod|web-prod|sandbox)$/ });
+  expect(vaults).toHaveLength(3);
+  for (const vault of vaults) expect(vault.compareDocumentPosition(offers()[0]) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  await user.type(screen.getByRole("searchbox", { name: "Find a vault" }), "token");
+  expect(offers().map((b) => b.textContent)).toEqual(["Look inside all vaults for token"]);
+});
+
 test("there is no look for an address, nor without vaults to look into", async () => {
   go.Vaults.mockResolvedValueOnce([]);
   const user = start();
   const search = await screen.findByRole("searchbox", { name: "Find a vault" });
   await screen.findByText(/No vaults are listed/);
+  expect(screen.queryByRole("button", { name: /^Look inside/ })).toBeNull();
   await user.type(search, "token");
   expect(screen.getByRole("button", { name: "Open token by name" })).toBeTruthy();
   expect(screen.queryByRole("button", { name: /^Look inside/ })).toBeNull();
