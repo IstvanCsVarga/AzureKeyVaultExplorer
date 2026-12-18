@@ -193,9 +193,56 @@ jobs:
           path: bin/*-setup.exe
           if-no-files-found: error
 
+  # The Microsoft Store signs these packages and installs them for its users.
+  store:
+    name: Package for the Microsoft Store
+    runs-on: windows-2025
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/setup
+      - name: Find the tools of Windows
+        run: |
+          $tool = Get-ChildItem "${env:ProgramFiles(x86)}\Windows Kits\10\bin\10.*\x64\makeappx.exe" | Sort-Object { [version]$_.Directory.Parent.Name } | Select-Object -Last 1
+          if (-not $tool) { exit 1 }
+          $tool.DirectoryName >> $env:GITHUB_PATH
+        shell: pwsh
+      - name: Package
+        run: wails3 task package:store VERSION="${VERSION#v}"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: store-windows
+          path: bin/*.msix
+          if-no-files-found: error
+      # Windows only installs a package that somebody it trusts has signed. For
+      # the tests, a key does that which is thrown away right after, and they
+      # trust it for as long as they run.
+      - name: Sign copies for the tests
+        run: |
+          [xml]$manifest = Get-Content build/windows/store/AppxManifest.xml
+          $key = New-SelfSignedCertificate -Type Custom -Subject $manifest.Package.Identity.Publisher -KeyUsage DigitalSignature `
+            -CertStoreLocation Cert:\CurrentUser\My -NotAfter (Get-Date).AddDays(2) -TextExtension @('2.5.29.37={text}1.3.6.1.5.5.7.3.3', '2.5.29.19={text}')
+          New-Item -ItemType Directory bin/test | Out-Null
+          Copy-Item bin/*.msix bin/test
+          Export-Certificate -Cert $key -FilePath bin/test/signer.cer | Out-Null
+          foreach ($package in Get-ChildItem bin/test/*.msix) {
+            signtool sign /fd SHA256 /sha1 $key.Thumbprint $package.FullName
+            if ($LASTEXITCODE) { exit 1 }
+          }
+          Remove-Item "Cert:\CurrentUser\My\$($key.Thumbprint)" -DeleteKey
+        shell: powershell
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: test-store-windows
+          path: bin/test
+          retention-days: 1
+          if-no-files-found: error
+
   windows:
     name: Build Windows${{ matrix.suffix }}
-    needs: installer
+    needs: [installer, store]
     if: ${{ !cancelled() }}
     strategy:
       fail-fast: false
@@ -207,7 +254,7 @@ jobs:
     timeout-minutes: 40
     steps:
       # Branch protection takes a job that was skipped for one that has passed.
-      - if: needs.installer.result != 'success'
+      - if: needs.installer.result != 'success' || needs.store.result != 'success'
         run: exit 1
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -222,6 +269,16 @@ jobs:
           STRONGROOM_SETUP=$(cygpath -w "$PWD"/bin/*-setup.exe) \
             STRONGROOM_PICTURE=$(cygpath -w "$PWD/bin/windows.png") \
             go test -count=1 -v ./build/windows
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: test-store-windows
+          path: bin/store
+      - name: Test the package for the Store
+        run: |
+          STRONGROOM_PACKAGE=$(cygpath -w "$PWD"/bin/store/*-${{ runner.arch == 'ARM64' && 'arm64' || 'x64' }}.msix) \
+            STRONGROOM_SIGNER=$(cygpath -w "$PWD/bin/store/signer.cer") \
+            STRONGROOM_PICTURE=$(cygpath -w "$PWD/bin/windows-store.png") \
+            go test -count=1 -v -run '^TestPackage$' ./build/windows
       - name: Check who has signed the installer of WebView2 that is in ours
         run: |
           wails3 generate webview2bootstrapper -dir bin

@@ -94,6 +94,13 @@ export function UpdateSettings({ save }: { save: (call: PromiseLike<void>) => vo
         app.update.reload();
       });
   };
+  if (app.settings.fromStore)
+    return (
+      <>
+        <dt>New versions</dt>
+        <dd>The Microsoft Store installs them.</dd>
+      </>
+    );
   return (
     <>
       <dt>

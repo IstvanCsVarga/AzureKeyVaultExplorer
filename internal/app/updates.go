@@ -70,7 +70,7 @@ func (s *Service) LookForUpdate(ctx context.Context) Update {
 
 // look needs s.looking.
 func (s *Service) look(ctx context.Context) Update {
-	if s.o.Updates == nil {
+	if s.o.Updates == nil || s.o.FromStore {
 		return Update{}
 	}
 	ctx, done := s.untilNotWanted(ctx)
@@ -129,7 +129,9 @@ func (s *Service) explainUpdate(err error) *Problem {
 	return s.explain(nil, err, "")
 }
 
-func (s *Service) canInstall() bool { return s.o.Updates != nil && s.o.Updates.CanInstall() }
+func (s *Service) canInstall() bool {
+	return s.o.Updates != nil && !s.o.FromStore && s.o.Updates.CanInstall()
+}
 
 // InstallUpdate gets the newest version ready. It takes the place of this one
 // when the app quits.

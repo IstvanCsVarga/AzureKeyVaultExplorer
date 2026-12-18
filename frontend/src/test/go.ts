@@ -42,7 +42,7 @@ export let contents: Record<string, Item[]>;
 export const value = (name: string) => `value of ${name}`;
 
 const company: Service = {
-  Settings: async () => ({ theme: "system", clipboardSeconds: 30, pins: [], columns: ["expires", "updated"], appId: "", appTenant: "", updates: "tell", canInstall: true, version: "2.0.0", demo: false, notice: "" }),
+  Settings: async () => ({ theme: "system", clipboardSeconds: 30, pins: [], columns: ["expires", "updated"], appId: "", appTenant: "", updates: "tell", canInstall: true, fromStore: false, version: "2.0.0", demo: false, notice: "" }),
   Start: async () => next(ada),
   SignIn: async () => next(ada),
   UseCLI: async () => next(ada),

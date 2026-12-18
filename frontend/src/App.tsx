@@ -79,7 +79,7 @@ export default function App() {
 
   const tenants = useLoad(session?.signedIn ? session.account : "", service.Tenants, { again: `${session?.connection}` });
 
-  const update = useUpdate(settings?.updates);
+  const update = useUpdate(settings?.fromStore ? "" : settings?.updates);
 
   if (!settings || !session) return trouble ? <Trouble problem={trouble.problem} /> : <Starting />;
 

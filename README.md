@@ -118,7 +118,7 @@ Use Ctrl instead of ⌘ on Windows and Linux.
 - Your sign-in is kept in the Keychain on macOS, and in an encrypted file on Windows and Linux. On Linux, the key to it is gone after a restart.
 - Nothing changes in Azure before you have said yes in a dialog of your system.
 
-The [threat model](docs/threat-model.md) says what Strongroom protects against, how that is tested, and what it cannot do. Nobody from outside has audited it yet. To report a problem, see [SECURITY.md](SECURITY.md).
+The [threat model](docs/threat-model.md) says what Strongroom protects against, how that is tested, and what it cannot do. Nobody from outside has audited it yet. To report a problem, see [SECURITY.md](SECURITY.md). [PRIVACY.md](PRIVACY.md) says what leaves your computer and what stays on it.
 
 ## If you know Key Vault Explorer
 

@@ -99,7 +99,7 @@ func run(o app.Options, page fs.FS, board clipboard.Board) error {
 		// Wails would only print that, where nobody sees it.
 		if runtime.GOOS == "windows" && wails.Env.Info().PlatformInfo["WebView2"] == "" {
 			wails.Dialog.Error().SetTitle("Strongroom cannot start").
-				SetMessage("It needs WebView2 from Microsoft, which is missing on this computer. Install Strongroom again to get it.").Show()
+				SetMessage(withoutWebView(o.FromStore)).Show()
 			wails.Quit()
 			return
 		}
@@ -110,6 +110,16 @@ func run(o app.Options, page fs.FS, board clipboard.Board) error {
 	})
 	wails.Event.OnApplicationEvent(events.Common.ThemeChanged, func(*application.ApplicationEvent) { showTheme() })
 	return wails.Run()
+}
+
+// withoutWebView says what to do if Windows has no WebView2. Our installer
+// brings it, the package of the Microsoft Store does not.
+func withoutWebView(fromStore bool) string {
+	missing := "It needs WebView2 from Microsoft, which is missing on this computer. "
+	if fromStore {
+		return missing + "Microsoft has it at developer.microsoft.com/microsoft-edge/webview2."
+	}
+	return missing + "Install Strongroom again to get it."
 }
 
 // webData is where the web view of Windows keeps its files. Its usual place

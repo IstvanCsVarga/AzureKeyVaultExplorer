@@ -4,7 +4,7 @@ import { Reason } from "./api";
 import { go, nobody, trouble } from "./test/go";
 import { later, start } from "./test/setup";
 
-const settings = { theme: "system", clipboardSeconds: 30, pins: [], columns: ["expires", "updated"], appId: "", appTenant: "", updates: "tell", canInstall: true, version: "2.0.0", demo: false, notice: "" };
+const settings = { theme: "system", clipboardSeconds: 30, pins: [], columns: ["expires", "updated"], appId: "", appTenant: "", updates: "tell", canInstall: true, fromStore: false, version: "2.0.0", demo: false, notice: "" };
 const hour = 60 * 60 * 1000;
 const problem = trouble(Reason.Other, { message: "the signature does not match" }).cause as NonNullable<Awaited<ReturnType<typeof go.Update>>["problem"]>;
 
@@ -98,6 +98,19 @@ test("where Strongroom cannot replace itself, it only tells", async () => {
   await user.click(screen.getByRole("button", { name: "Settings" }));
   const select = await screen.findByRole<HTMLSelectElement>("combobox", { name: "New versions" });
   expect([...select.options].map((o) => o.textContent)).toEqual(["Tell me", "Never look for them"]);
+});
+
+// The Store tries every version before it brings it, so GitHub is not asked.
+test("a copy from the Microsoft Store leaves new versions to the Store", async () => {
+  go.Settings.mockResolvedValue({ ...settings, fromStore: true, canInstall: false });
+  const user = start();
+  await user.click(await screen.findByRole("button", { name: "Settings" }));
+  const dialog = within(await screen.findByRole("dialog", { name: "Settings" }));
+  expect(dialog.getByText("New versions").nextElementSibling?.textContent).toBe("The Microsoft Store installs them.");
+  expect(dialog.queryByRole("combobox", { name: "New versions" })).toBeNull();
+  expect(dialog.queryByRole("button", { name: "Look now" })).toBeNull();
+  await later(10);
+  expect(go.Update).not.toHaveBeenCalled();
 });
 
 test("the settings say what is known about new versions", async () => {

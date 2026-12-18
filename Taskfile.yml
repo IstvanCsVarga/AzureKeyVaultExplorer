@@ -72,6 +72,35 @@ tasks:
       - wails3 generate webview2bootstrapper -dir bin
       - makensis -V2 -WX -DVERSION={{.VERSION}} build/windows/installer.nsi
 
+  # What goes to the Microsoft Store, which signs it: a package for each kind
+  # of PC. makepri and makeappx come with the Windows SDK.
+  package:store:
+    desc: Makes the packages for the Microsoft Store, on Windows
+    deps: [page, notices]
+    cmds:
+      - makepri createconfig /o /cf bin/priconfig.xml /dq en-US
+      - for: [arm64, amd64]
+        task: store
+        vars: {ARCH: '{{.ITEM}}'}
+
+  store:
+    internal: true
+    vars:
+      KIND: '{{if eq .ARCH "amd64"}}x64{{else}}{{.ARCH}}{{end}}'
+      STAGE: bin/store-{{.KIND}}
+    cmds:
+      - rm -rf {{.STAGE}}
+      - mkdir -p {{.STAGE}}/Assets
+      - task: compile
+        vars: {GOOS: windows, ARCH: '{{.ARCH}}', OUT: '{{.STAGE}}/strongroom.exe'}
+      - cp build/windows/store/*.png {{.STAGE}}/Assets
+      - cp LICENSE {{.STAGE}}/LICENSE.txt
+      - cp bin/THIRD-PARTY-NOTICES.txt {{.STAGE}}
+      - text=$(<build/windows/store/AppxManifest.xml); text=${text//0.0.0.0/{{.VERSION}}.0}; echo "${text//x64/{{.KIND}}}" > {{.STAGE}}/AppxManifest.xml
+      # The list of the icons, from which Windows takes the one that fits.
+      - makepri new /o /pr {{.STAGE}} /cf bin/priconfig.xml /mn {{.STAGE}}/AppxManifest.xml /of {{.STAGE}}/resources.pri
+      - makeappx pack /o /d {{.STAGE}} /p bin/Strongroom-{{.VERSION}}-{{.KIND}}.msix
+
   # The finished page is part of the program.
   compile:
     internal: true

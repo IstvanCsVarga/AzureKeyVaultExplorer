@@ -374,3 +374,22 @@ func TestShowUpdateWithoutOne(t *testing.T) {
 		t.Errorf("opened %v, %v", f.opened, err)
 	}
 }
+
+// The Microsoft Store brings its copies up to date, after it has tried them.
+func TestUpdatesFromTheStore(t *testing.T) {
+	p := &page{latest: "2.1.0"}
+	f := withUpdates(t, `{"updates":"install"}`, p)
+	f.o.FromStore = true
+	if u := f.Update(t.Context()); u != (Update{}) {
+		t.Errorf("got %+v", u)
+	}
+	if u := f.LookForUpdate(t.Context()); u != (Update{}) || p.asked > 0 || len(p.prepared) > 0 {
+		t.Errorf("got %+v after it has asked %d times", u, p.asked)
+	}
+	if v := f.Settings(); !v.FromStore || v.CanInstall {
+		t.Errorf("the settings say %+v", v)
+	}
+	if withUpdates(t, "", &page{}).Settings().FromStore {
+		t.Error("every copy says that it is from the Store")
+	}
+}
