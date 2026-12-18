@@ -101,6 +101,23 @@ func TestPrepareWithoutAPlace(t *testing.T) {
 	}
 }
 
+// Nor has it anything to tidy. On macOS it looked where it was started.
+func TestNothingToTidyWithoutAPlace(t *testing.T) {
+	left := filepath.Join(t.TempDir(), prefix+"1")
+	if err := os.Mkdir(left, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	t.Chdir(filepath.Dir(left))
+	u, err := New(nil)
+	if err != nil || u.CanInstall() {
+		t.Fatal(u.place, err)
+	}
+	u.Discard()
+	if _, err := os.Stat(left); err != nil || u.folder != "" {
+		t.Errorf("looked in %q: %v", u.folder, err)
+	}
+}
+
 // Quitting may come just before that has begun.
 func TestPrepareWhenItIsOver(t *testing.T) {
 	o := newOwner(t)
