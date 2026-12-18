@@ -159,6 +159,44 @@ func TestItems(t *testing.T) {
 	}
 }
 
+// People write the last second of the year 9999 for "never", and a certificate
+// without an end has it too. East of Greenwich that second is in the year 10000,
+// which Go does not write as JSON: the window would get no list at all.
+func TestADateAtTheEndOfTime(t *testing.T) {
+	never := time.Date(9999, 12, 31, 23, 59, 59, 0, time.UTC)
+	here := time.Local
+	time.Local = time.FixedZone("east", 3600)
+	t.Cleanup(func() { time.Local = here })
+	v := vault("myvault")
+	v.Secrets = []*fakeazure.Object{secret("forever", &fakeazure.Version{Created: t0, Updated: t0, Expires: never, NotBefore: never})}
+	v.Keys = []*fakeazure.Object{secret("forever", &fakeazure.Version{Created: t0, Updated: t0, Expires: never, NotBefore: never, Key: fakeazure.NewKey()})}
+	v.Certificates = []*fakeazure.Object{secret("forever", &fakeazure.Version{Created: t0, Updated: t0, Expires: never, NotBefore: never, CER: []byte("der")})}
+	client, _ := connect(fakeazure.New(v))
+
+	for _, kind := range []Kind{Secret, Key, Certificate} {
+		versions, err := client.Versions(t.Context(), "myvault", kind, "forever")
+		if err != nil {
+			t.Fatal(err)
+		}
+		for what, got := range map[string][]Item{"list": all(t, client, "myvault", kind), "versions": versions} {
+			if len(got) != 1 || got[0].Expires == nil || !got[0].Expires.Equal(never) || got[0].NotBefore == nil || !got[0].NotBefore.Equal(never) {
+				t.Fatalf("%s, %s: got %+v", kind, what, got)
+			}
+			if _, err := json.Marshal(got); err != nil {
+				t.Errorf("%s, %s: %v", kind, what, err)
+			}
+		}
+	}
+	// Go cannot read this certificate, so its dates are the ones that Azure tells.
+	info, err := client.CertificateDetails(t.Context(), "myvault", "forever", "")
+	if err != nil || !info.NotAfter.Equal(never) {
+		t.Fatalf("got %+v, %v", info, err)
+	}
+	if _, err := json.Marshal(info); err != nil {
+		t.Error(err)
+	}
+}
+
 // Key Vault returns at most 25 items at a time. The first ones should be usable
 // before the last ones arrive.
 func TestItemsArriveInPages(t *testing.T) {
