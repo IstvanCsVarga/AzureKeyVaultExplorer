@@ -2,7 +2,7 @@ import { act, cleanup, fireEvent, screen, waitFor, within } from "@testing-libra
 import { expect, test } from "vitest";
 import { Kind, Reason, type Imported } from "./api";
 import { cancelled, contents, go, item, trouble } from "./test/go";
-import { open } from "./test/setup";
+import { later, open, start as launch } from "./test/setup";
 
 const rows = () => screen.queryAllByRole("row").slice(1).map((r) => within(r).getAllByRole("gridcell")[0].textContent!.trim());
 const box = () => within(screen.getByRole("dialog", { name: "Import secrets into payments-prod" }));
@@ -131,6 +131,50 @@ test("the page does not give up on an import, whatever takes its dialog away", a
   await user.click(choose());
   cleanup();
   expect(cancelled).not.toContain("ImportSecrets");
+});
+
+// A vault that Azure does not list opens when Go says yes to it, and that can be while an import runs in another tab.
+test("an import that runs stays in sight when another vault opens meanwhile", async () => {
+  go.Settings.mockResolvedValue({ ...(await go.Settings()), pins: ["build-agents"] });
+  let allow!: (yes: boolean) => void;
+  go.AllowVault.mockImplementationOnce(() => new Promise((resolve) => (allow = resolve)) as never);
+  const user = await open("payments-prod");
+  await user.click(screen.getByRole("button", { name: "build-agents" }));
+  await user.click(await screen.findByRole("button", { name: "New secret" }));
+  await user.click(within(screen.getByRole("dialog")).getByRole("button", { name: "Import many from a file" }));
+  let answer!: (imported: Imported) => void;
+  go.ImportSecrets.mockImplementationOnce(() => new Promise((resolve) => (answer = resolve)) as never);
+  await user.click(choose());
+  await act(async () => allow(true));
+  expect(screen.getByRole("tab", { name: "build-agents" })).toBeTruthy();
+  expect(box().getByRole("status").textContent).toBe("Importing…");
+  expect(box().getByRole("button", { name: "Stop" })).toBeTruthy();
+  expect(cancelled).not.toContain("ImportSecrets");
+  await act(async () => answer({ ...nothing, created: ["a", "b"] }));
+  expect(box().getByRole("status").textContent).toMatch(/^2 secrets were created\./);
+  await user.click(box().getByRole("button", { name: "Done" }));
+  expect(screen.queryByRole("dialog")).toBeNull();
+});
+
+// So does the vault that a search has found, once Azure's list of vaults is there.
+test("an import that runs stays in sight when a search opens its vault late", async () => {
+  go.Settings.mockResolvedValue({ ...(await go.Settings()), pins: ["build-agents"] });
+  const listed = go.Vaults.getMockImplementation()!;
+  let list!: () => void;
+  go.Vaults.mockImplementation(() => new Promise((resolve) => (list = () => resolve(listed()))) as never);
+  const user = launch();
+  await user.click(await screen.findByRole("button", { name: "build-agents" }));
+  await user.type(screen.getByRole("searchbox", { name: "Find a vault" }), "payments{Enter}");
+  await later(100);
+  await user.click(await screen.findByRole("button", { name: "New secret" }));
+  await user.click(within(screen.getByRole("dialog")).getByRole("button", { name: "Import many from a file" }));
+  go.ImportSecrets.mockImplementationOnce(() => new Promise(() => {}));
+  const running = () => within(screen.getByRole("dialog", { name: "Import secrets into build-agents" }));
+  await user.click(running().getByRole("button", { name: "Choose a file…" }));
+  await act(async () => list());
+  expect((await screen.findByRole("tab", { name: "payments-prod" })).getAttribute("aria-selected")).toBe("true");
+  expect(running().getByRole("status").textContent).toBe("Importing…");
+  expect(running().getByRole("button", { name: "Stop" })).toBeTruthy();
 });
 
 test("before an import runs, the dialog closes as any other", async () => {

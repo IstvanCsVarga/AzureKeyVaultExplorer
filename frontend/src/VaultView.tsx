@@ -293,162 +293,165 @@ export function VaultView({ name, vault, vaults, stale, copied, active, visits, 
   };
 
   return (
-    <section className="open-vault" role="tabpanel" hidden={!active} aria-label={name}>
-      <header>
-        <div>
-          <h1>{name}</h1>
-          <p>
-            {vault && [vault.subscription, vault.resourceGroup, vault.location].filter(Boolean).map((text, i) => <bdi key={i}>{text}</bdi>)}
-            {vault === null && "Opened by name. Azure does not list it for you in this tenant."}
-          </p>
+    <>
+      <section className="open-vault" role="tabpanel" hidden={!active} aria-label={name}>
+        <header>
+          <div>
+            <h1>{name}</h1>
+            <p>
+              {vault && [vault.subscription, vault.resourceGroup, vault.location].filter(Boolean).map((text, i) => <bdi key={i}>{text}</bdi>)}
+              {vault === null && "Opened by name. Azure does not list it for you in this tenant."}
+            </p>
+          </div>
+          {!nothing && (
+            <button title={`New secret (${shortcut("mod", "N")})`} onClick={create}>
+              <Icon.Plus />
+              New secret
+            </button>
+          )}
+          {!nothing && (
+            <button className="quiet" aria-label="Save secrets to a file" title="Save the secrets in the list to a file" aria-disabled={!canExport} onClick={toFile}>
+              <Icon.Download />
+            </button>
+          )}
+          {!nothing && (
+            <button className="quiet" aria-label="Copy secrets to another vault" title="Copy the secrets in the list to another vault" aria-disabled={!whole} onClick={() => whole && copy({ names: own })}>
+              <Icon.Into />
+            </button>
+          )}
+          {!nothing && (
+            <button className="quiet" aria-label="Deleted secrets" title="Deleted secrets" onClick={() => look(true)}>
+              <Icon.Bin />
+            </button>
+          )}
+          <button ref={reload} className="quiet" aria-label="Refresh" title={`Refresh (${shortcut("mod", "R")})`} data-busy={busy} onClick={refresh}>
+            <Icon.Refresh />
+          </button>
+          {vault && (
+            <button className="quiet" aria-label="Open in the Azure portal" title="Open in the Azure portal" onClick={() => void service.OpenPortal(name, Kind.$zero, "").then(null, app.fail)}>
+              <Icon.Outside />
+            </button>
+          )}
+        </header>
+        <div className="bar" hidden={nothing}>
+          <div className="segments" role="group" aria-label="Kind">
+            {[Kind.$zero, ...kinds].map((k) => {
+              const count = everything.filter((i) => !k || i.kind === k).length;
+              const more = (k ? [k] : kinds).some((k) => lists[k].busy || late(k));
+              const failed = k && lists[k].problem && !late(k);
+              return (
+                <button key={k} aria-pressed={kind === k} onClick={() => setKind(k)}>
+                  {plural[k]} {!failed && <small>{`${count || !more ? count.toLocaleString("en") : ""}${more ? "…" : ""}`}</small>}
+                  {failed && <Icon.Warning />}
+                </button>
+              );
+            })}
+          </div>
+          <label className="search">
+            <Icon.Search />
+            <input ref={search} type="search" {...typed} maxLength={256} aria-label={`Find in ${name}`} placeholder="Find by name, tag or type" value={query} onChange={(e) => type(e.target.value)} onKeyDown={keys} />
+            <button aria-pressed={caseSensitive} aria-label="Match case" title="Match case" onClick={toggle(setCaseSensitive)}>
+              Aa
+            </button>
+            <button aria-pressed={regex} aria-label="Regular expression" title="Regular expression" onClick={toggle(setRegex)}>
+              .*
+            </button>
+          </label>
         </div>
-        {!nothing && (
-          <button title={`New secret (${shortcut("mod", "N")})`} onClick={create}>
-            <Icon.Plus />
-            New secret
-          </button>
-        )}
-        {!nothing && (
-          <button className="quiet" aria-label="Save secrets to a file" title="Save the secrets in the list to a file" aria-disabled={!canExport} onClick={toFile}>
-            <Icon.Download />
-          </button>
-        )}
-        {!nothing && (
-          <button className="quiet" aria-label="Copy secrets to another vault" title="Copy the secrets in the list to another vault" aria-disabled={!whole} onClick={() => whole && copy({ names: own })}>
-            <Icon.Into />
-          </button>
-        )}
-        {!nothing && (
-          <button className="quiet" aria-label="Deleted secrets" title="Deleted secrets" onClick={() => look(true)}>
-            <Icon.Bin />
-          </button>
-        )}
-        <button ref={reload} className="quiet" aria-label="Refresh" title={`Refresh (${shortcut("mod", "R")})`} data-busy={busy} onClick={refresh}>
-          <Icon.Refresh />
-        </button>
-        {vault && (
-          <button className="quiet" aria-label="Open in the Azure portal" title="Open in the Azure portal" onClick={() => void service.OpenPortal(name, Kind.$zero, "").then(null, app.fail)}>
-            <Icon.Outside />
-          </button>
-        )}
-      </header>
-      <div className="bar" hidden={nothing}>
-        <div className="segments" role="group" aria-label="Kind">
-          {[Kind.$zero, ...kinds].map((k) => {
-            const count = everything.filter((i) => !k || i.kind === k).length;
-            const more = (k ? [k] : kinds).some((k) => lists[k].busy || late(k));
-            const failed = k && lists[k].problem && !late(k);
-            return (
-              <button key={k} aria-pressed={kind === k} onClick={() => setKind(k)}>
-                {plural[k]} {!failed && <small>{`${count || !more ? count.toLocaleString("en") : ""}${more ? "…" : ""}`}</small>}
-                {failed && <Icon.Warning />}
-              </button>
-            );
-          })}
+        <div role="status" aria-atomic="false">
+          {shut && <p className="unseen">Waiting for Azure to let you in</p>}
+          {opened && <p className="unseen">{name} is open now</p>}
+          {saved && (
+            <p key={saved.updated} className="unseen">
+              {saved.name} was saved
+            </p>
+          )}
+          {news && (
+            <p className="partly done">
+              <span>{news.text}</span>
+              {news.bin && <button onClick={() => look(true)}>Deleted secrets</button>}
+            </p>
+          )}
+          {problem ? <p className="partly">{capital(problem.message)}</p> : found && settled && <p className="unseen">{shown.length || "Nothing"} found</p>}
+          {lost && (
+            <p className="partly">
+              <Icon.Warning />
+              <span>
+                There is no {sought.kind} called {sought.name} in this vault.
+              </span>
+            </p>
+          )}
+          {missing.length > 0 && !shut && (
+            <p className="partly">
+              <Icon.Warning />
+              <span>{listed(missing)} are still missing. They come by themselves, as soon as Azure lets you see them.</span>
+            </p>
+          )}
+          {!refused &&
+            [...reasons].map((reason) => {
+              const these = broken.filter((k) => lists[k].problem!.reason === reason);
+              const some = these.some((k) => lists[k].items.length);
+              return (
+                <p key={reason} className="partly">
+                  <Icon.Warning />
+                  <span>
+                    {listed(these)} are {some ? "incomplete" : "missing"}. {help(lists[these[0]].problem!, name, app).title}.
+                  </span>
+                  <button onClick={some ? refresh : () => setKind(these[0])}>{some ? "Try again" : "Details"}</button>
+                </p>
+              );
+            })}
         </div>
-        <label className="search">
-          <Icon.Search />
-          <input ref={search} type="search" {...typed} maxLength={256} aria-label={`Find in ${name}`} placeholder="Find by name, tag or type" value={query} onChange={(e) => type(e.target.value)} onKeyDown={keys} />
-          <button aria-pressed={caseSensitive} aria-label="Match case" title="Match case" onClick={toggle(setCaseSensitive)}>
-            Aa
-          </button>
-          <button aria-pressed={regex} aria-label="Regular expression" title="Regular expression" onClick={toggle(setRegex)}>
-            .*
-          </button>
-        </label>
-      </div>
-      <div role="status" aria-atomic="false">
-        {shut && <p className="unseen">Waiting for Azure to let you in</p>}
-        {opened && <p className="unseen">{name} is open now</p>}
-        {saved && (
-          <p key={saved.updated} className="unseen">
-            {saved.name} was saved
-          </p>
-        )}
-        {news && (
-          <p className="partly done">
-            <span>{news.text}</span>
-            {news.bin && <button onClick={() => look(true)}>Deleted secrets</button>}
-          </p>
-        )}
-        {problem ? <p className="partly">{capital(problem.message)}</p> : found && settled && <p className="unseen">{shown.length || "Nothing"} found</p>}
-        {lost && (
-          <p className="partly">
-            <Icon.Warning />
-            <span>
-              There is no {sought.kind} called {sought.name} in this vault.
-            </span>
-          </p>
-        )}
-        {missing.length > 0 && !shut && (
-          <p className="partly">
-            <Icon.Warning />
-            <span>{listed(missing)} are still missing. They come by themselves, as soon as Azure lets you see them.</span>
-          </p>
-        )}
-        {!refused &&
-          [...reasons].map((reason) => {
-            const these = broken.filter((k) => lists[k].problem!.reason === reason);
-            const some = these.some((k) => lists[k].items.length);
-            return (
-              <p key={reason} className="partly">
-                <Icon.Warning />
-                <span>
-                  {listed(these)} are {some ? "incomplete" : "missing"}. {help(lists[these[0]].problem!, name, app).title}.
-                </span>
-                <button onClick={some ? refresh : () => setKind(these[0])}>{some ? "Try again" : "Details"}</button>
-              </p>
-            );
-          })}
-      </div>
-      {shut ? (
-        <div className="refused">
-          <h2>Waiting for Azure to let you in</h2>
-          <p>
-            {allowed!.reason === Reason.Firewall
-              ? "The firewall has its new rule. It can take a few minutes until it works."
-              : "You have the roles now. It can take up to ten minutes until they work."}{" "}
-            The vault opens here by itself.
-          </p>
-        </div>
-      ) : refused ? (
-        <div className="refused">
-          <Trouble problem={refused} vault={name} role={roleFor(kind)} fix={fix} retry={refresh} />
-        </div>
-      ) : (
-        <div className="contents">
-          <Table vault={name} items={shown} busy={busy} asked={asked} columns={columns} choose={() => choose(true)} order={order} sort={setOrder} selected={selected} select={select} handle={table}>
-            {busy ? (
-              <div className="skeleton">
-                <span className="unseen">Loading {name}…</span>
-                {[38, 52, 30, 44, 60, 36, 48].map((width, i) => (
-                  <i key={i} style={{ width: `${width}%` }} />
-                ))}
-              </div>
-            ) : found ? (
-              <div className="empty">
-                <h2>No match</h2>
-                <p>{kind ? `None of the ${plural[kind].toLowerCase()} match what you typed.` : "Nothing in this vault matches what you typed."}</p>
-                <button onClick={clear}>Clear search</button>
-              </div>
-            ) : (
-              !broken.length &&
-              !missing.length && (
-                <div className="empty">
-                  <h2>{kind ? `No ${plural[kind].toLowerCase()} in this vault` : "This vault is empty"}</h2>
+        {shut ? (
+          <div className="refused">
+            <h2>Waiting for Azure to let you in</h2>
+            <p>
+              {allowed!.reason === Reason.Firewall
+                ? "The firewall has its new rule. It can take a few minutes until it works."
+                : "You have the roles now. It can take up to ten minutes until they work."}{" "}
+              The vault opens here by itself.
+            </p>
+          </div>
+        ) : refused ? (
+          <div className="refused">
+            <Trouble problem={refused} vault={name} role={roleFor(kind)} fix={fix} retry={refresh} />
+          </div>
+        ) : (
+          <div className="contents">
+            <Table vault={name} items={shown} busy={busy} asked={asked} columns={columns} choose={() => choose(true)} order={order} sort={setOrder} selected={selected} select={select} handle={table}>
+              {busy ? (
+                <div className="skeleton">
+                  <span className="unseen">Loading {name}…</span>
+                  {[38, 52, 30, 44, 60, 36, 48].map((width, i) => (
+                    <i key={i} style={{ width: `${width}%` }} />
+                  ))}
                 </div>
-              )
-            )}
-          </Table>
-          {active && item && <Details key={`${selected} ${sought?.visit ?? ""}`} version={sought?.version} vault={name} item={item} again={again} made={made} write={write} copy={() => copy({ names: [item.name], one: true })} remove={() => remove(item.name)} removal={removal?.name === item.name ? removal : undefined} restore={(v) => restore(item.name, v)} restoring={restoring?.name === item.name ? restoring : undefined} close={() => select("")} />}
-        </div>
-      )}
-      {/* Not a part of the details, which can go away while the user types. */}
-      {active && choosing && <ColumnsDialog close={() => choose(false)} />}
-      {active && looking && <DeletedDialog vault={name} back={back} close={() => look(false)} />}
-      {active && writing && <SecretDialog vault={name} {...writing} saved={save} many={many} close={() => write(null)} />}
-      {active && importing && <ImportDialog vault={name} changed={refresh} close={() => setImporting(false)} />}
-      {active && copying && <CopyDialog vault={name} {...copying} vaults={vaults} changed={copied} close={() => copy(null)} />}
-    </section>
+              ) : found ? (
+                <div className="empty">
+                  <h2>No match</h2>
+                  <p>{kind ? `None of the ${plural[kind].toLowerCase()} match what you typed.` : "Nothing in this vault matches what you typed."}</p>
+                  <button onClick={clear}>Clear search</button>
+                </div>
+              ) : (
+                !broken.length &&
+                !missing.length && (
+                  <div className="empty">
+                    <h2>{kind ? `No ${plural[kind].toLowerCase()} in this vault` : "This vault is empty"}</h2>
+                  </div>
+                )
+              )}
+            </Table>
+            {active && item && <Details key={`${selected} ${sought?.visit ?? ""}`} version={sought?.version} vault={name} item={item} again={again} made={made} write={write} copy={() => copy({ names: [item.name], one: true })} remove={() => remove(item.name)} removal={removal?.name === item.name ? removal : undefined} restore={(v) => restore(item.name, v)} restoring={restoring?.name === item.name ? restoring : undefined} close={() => select("")} />}
+          </div>
+        )}
+        {/* Not a part of the details, which can go away while the user types. */}
+        {active && choosing && <ColumnsDialog close={() => choose(false)} />}
+        {active && looking && <DeletedDialog vault={name} back={back} close={() => look(false)} />}
+        {active && writing && <SecretDialog vault={name} {...writing} saved={save} many={many} close={() => write(null)} />}
+      </section>
+      {/* Another tab can become the active one while Go creates secrets, when a vault opens late. These two are not in what is hidden then: they stay until Go has said what it has done. */}
+      {importing && <ImportDialog vault={name} changed={refresh} close={() => setImporting(false)} />}
+      {copying && <CopyDialog vault={name} {...copying} vaults={vaults} changed={copied} close={() => copy(null)} />}
+    </>
   );
 }

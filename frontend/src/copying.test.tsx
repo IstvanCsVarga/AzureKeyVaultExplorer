@@ -257,6 +257,30 @@ test("a copy that runs stays in sight, and ends when people stop it", async () =
   expect(screen.queryByRole("dialog")).toBeNull();
 });
 
+// A vault that Azure does not list opens when Go says yes to it, and that can be while a copy runs in another tab.
+test("a copy that runs stays in sight when another vault opens meanwhile", async () => {
+  go.Settings.mockResolvedValue({ ...(await go.Settings()), pins: ["build-agents"] });
+  let allow!: (yes: boolean) => void;
+  go.AllowVault.mockImplementationOnce(() => new Promise((resolve) => (allow = resolve)) as never);
+  const user = await open("payments-prod");
+  await ready();
+  await user.click(screen.getByRole("button", { name: "build-agents" }));
+  await user.click(await all());
+  await user.selectOptions(to(), "sandbox");
+  let answer!: (copied: Copied) => void;
+  go.CopySecrets.mockImplementationOnce(() => new Promise((resolve) => (answer = resolve)) as never);
+  await user.click(copy());
+  await act(async () => allow(true));
+  expect(screen.getByRole("tab", { name: "build-agents" })).toBeTruthy();
+  expect(box().getByRole("status").textContent).toBe("Copying…");
+  expect(box().getByRole("button", { name: "Stop" })).toBeTruthy();
+  expect(cancelled).not.toContain("CopySecrets");
+  await act(async () => answer({ ...nothing, created: ["a", "b"] }));
+  expect(box().getByRole("status").textContent).toBe("2 secrets were copied to sandbox.");
+  await user.click(box().getByRole("button", { name: "Done" }));
+  expect(screen.queryByRole("dialog")).toBeNull();
+});
+
 test("before a copy runs, the dialog closes as any other", async () => {
   const user = await many();
   const dialog = screen.getByRole<HTMLDialogElement>("dialog");
