@@ -1,6 +1,7 @@
 package azure
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -154,6 +155,38 @@ func (c *Client) MakeCurrent(ctx context.Context, vault, name string, seen Resto
 	}
 	p := Properties{Enabled: true, Expires: now.Old.Expires, NotBefore: now.Old.NotBefore, ContentType: now.Old.ContentType}
 	return c.set(ctx, vault, name, secret.Reveal(), p, tags(now.Old.Tags, nil, nil))
+}
+
+// NotRead is CopySecret's error if it is the vault from that has kept the copy
+// from being made. Nothing was asked of the other vault then.
+type NotRead struct{ Err error }
+
+func (e *NotRead) Error() string { return e.Err.Error() }
+func (e *NotRead) Unwrap() error { return e.Err }
+
+// CopySecret makes a new secret named as in the vault to, out of the current
+// version of a secret in from: its value, with the content type, the tags and
+// the dates that it has, as MakeCurrent takes them. It changes nothing if the
+// name is taken. It has an error for what belongs to a certificate, and Azure
+// gives out no value that is disabled: both are a NotRead.
+func (c *Client) CopySecret(ctx context.Context, from, name, to, as string) (Item, error) {
+	v, err := c.open(from)
+	if err != nil {
+		return Item{}, err
+	}
+	// No value is read for a place that cannot be.
+	if err := cmp.Or(CheckItem(name, ""), CheckVault(to), CheckItem(as, "")); err != nil {
+		return Item{}, err
+	}
+	got, err := v.secrets.GetSecret(ctx, name, "", nil)
+	if err != nil {
+		return Item{}, &NotRead{hideAnswer(err)}
+	}
+	now := secretItem(&azsecrets.SecretProperties{ID: got.ID, ContentType: got.ContentType, Attributes: got.Attributes, Tags: got.Tags, Managed: got.Managed})
+	if now.Managed {
+		return Item{}, &NotRead{fmt.Errorf("%s belongs to a certificate, and Strongroom does not copy those", name)}
+	}
+	return c.CreateSecret(ctx, to, as, value(got.Value), Properties{Enabled: true, Expires: now.Expires, NotBefore: now.NotBefore, ContentType: now.ContentType, Tags: now.Tags})
 }
 
 func gone(vault, name string) error {
