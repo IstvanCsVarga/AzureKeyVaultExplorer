@@ -231,46 +231,50 @@ func (c *Client) SecretValue(ctx context.Context, vault, name, version string) (
 	return secret, err
 }
 
-// TypedSecret also gets the content type that this version has.
-func (c *Client) TypedSecret(ctx context.Context, vault, name, version string) (secret Value, contentType string, err error) {
+// TypedSecret also gets what Azure says about this version as it gives out
+// its value, such as the content type and whether it belongs to a certificate.
+// A list can be older than that.
+func (c *Client) TypedSecret(ctx context.Context, vault, name, version string) (Value, Item, error) {
 	v, err := c.open(vault)
 	if err != nil {
-		return Value{}, "", err
+		return Value{}, Item{}, err
 	}
 	if err := CheckItem(name, version); err != nil {
-		return Value{}, "", err
+		return Value{}, Item{}, err
 	}
-	got, err := v.read(ctx, name, version)
+	secret, about, err := v.read(ctx, name, version)
 	if err != nil {
-		return Value{}, "", err
+		return Value{}, Item{}, err
 	}
-	return newValue(value(got.Value)), value(got.ContentType), nil
+	return newValue(secret), about, nil
 }
 
 // yesKey is where the reading of a secret keeps whether a yes has come back
 // for it as a whole.
 type yesKey struct{}
 
-// read gets a version of a secret with its value, and the current one if
-// version is empty. A yes to that holds the value, or what somebody has put in
-// its place. The SDK quotes a yes that it does not expect as a whole, and of
-// one that it cannot read it names the character at which it gave up. So after
-// a yes, an error says none of it.
+// read gets the value of a version of a secret, and what Azure says about the
+// version with it. An empty version means the current one.
+//
+// A yes to that holds the value, or what somebody has put in its place. The
+// SDK quotes a yes that it does not expect as a whole, and of one that it
+// cannot read it names the character at which it gave up. So after a yes, an
+// error says none of it.
 //
 // Azure's yes has the value, and says which version of which secret it is. The
 // SDK also takes a yes that has neither, or nothing at all. That is no answer:
 // it would be shown, copied and compared as a secret without a value.
-func (v *vaultClient) read(ctx context.Context, name, version string) (azsecrets.GetSecretResponse, error) {
+func (v *vaultClient) read(ctx context.Context, name, version string) (string, Item, error) {
 	yes := new(bool)
 	got, err := v.secrets.GetSecret(context.WithValue(ctx, yesKey{}, yes), name, version, nil)
 	if err != nil && !*yes {
-		return azsecrets.GetSecretResponse{}, err
+		return "", Item{}, err
 	}
-	about := newItem(Secret, (*string)(got.ID), nil)
+	about := secretItem(&azsecrets.SecretProperties{ID: got.ID, ContentType: got.ContentType, Attributes: got.Attributes, Tags: got.Tags, Managed: got.Managed})
 	if err != nil || got.Value == nil || !strings.EqualFold(about.Name, name) || version != "" && about.Version != version {
-		return azsecrets.GetSecretResponse{}, &finding{Intercepted, "what came back for " + name + " is not a secret as Azure sends it"}
+		return "", Item{}, &finding{Intercepted, "what came back for " + name + " is not a secret as Azure sends it"}
 	}
-	return got, nil
+	return *got.Value, about, nil
 }
 
 type KeyInfo struct {

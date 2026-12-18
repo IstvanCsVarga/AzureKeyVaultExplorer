@@ -31,7 +31,7 @@ type Verdict string
 const (
 	Same      Verdict = "same"
 	Different Verdict = "different"
-	// Nobody knows about the rest, because Strongroom has not read both values.
+	// Nobody knows about the rest, because Strongroom has not compared the two.
 	Off     Verdict = "disabled"    // in one of the vaults, and Azure gives out no value then
 	Private Verdict = "certificate" // it belongs to one, and holds its private key
 	Gone    Verdict = "gone"        // deleted from one of the vaults since its list was read
@@ -143,10 +143,11 @@ func (s *Service) CompareValues(ctx context.Context, one, other string) (*Compar
 			return done, nil
 		}
 		var ours, theirs azure.Value
+		var here, there azure.Item
 		var err1, err2 error
 		var wg sync.WaitGroup
-		wg.Go(func() { ours, err1 = c.azure.SecretValue(ctx, one, r.One.Name, "") })
-		wg.Go(func() { theirs, err2 = c.azure.SecretValue(ctx, other, r.Other.Name, "") })
+		wg.Go(func() { ours, here, err1 = c.azure.TypedSecret(ctx, one, r.One.Name, "") })
+		wg.Go(func() { theirs, there, err2 = c.azure.TypedSecret(ctx, other, r.Other.Name, "") })
 		wg.Wait()
 		if err := ctx.Err(); err != nil {
 			return nil, s.fail(c, err) // the window has given up, and hears nothing
@@ -170,6 +171,8 @@ func (s *Service) CompareValues(ctx context.Context, one, other string) (*Compar
 		}
 		switch {
 		case r.Values != "":
+		case here.Managed || there.Managed: // only the answer with the value says so
+			r.Values = Private
 		case same(ours.Reveal(), theirs.Reveal()):
 			r.Values = Same
 		default:

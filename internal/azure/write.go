@@ -178,15 +178,14 @@ func (c *Client) CopySecret(ctx context.Context, from, name, to, as string) (Ite
 	if err := cmp.Or(CheckItem(name, ""), CheckVault(to), CheckItem(as, "")); err != nil {
 		return Item{}, err
 	}
-	got, err := v.read(ctx, name, "")
+	secret, now, err := v.read(ctx, name, "")
 	if err != nil {
 		return Item{}, &NotRead{err}
 	}
-	now := secretItem(&azsecrets.SecretProperties{ID: got.ID, ContentType: got.ContentType, Attributes: got.Attributes, Tags: got.Tags, Managed: got.Managed})
 	if now.Managed {
 		return Item{}, &NotRead{fmt.Errorf("%s belongs to a certificate, and Strongroom does not copy those", name)}
 	}
-	return c.CreateSecret(ctx, to, as, value(got.Value), Properties{Enabled: true, Expires: now.Expires, NotBefore: now.NotBefore, ContentType: now.ContentType, Tags: now.Tags})
+	return c.CreateSecret(ctx, to, as, secret, Properties{Enabled: true, Expires: now.Expires, NotBefore: now.NotBefore, ContentType: now.ContentType, Tags: now.Tags})
 }
 
 func gone(vault, name string) error {

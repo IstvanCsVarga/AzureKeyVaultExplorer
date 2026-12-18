@@ -511,6 +511,32 @@ func TestCompareValuesOfSecretsThatChangeMeanwhile(t *testing.T) {
 	}
 }
 
+// What both lists call a plain secret can belong to a certificate by the time
+// it is read, and hold its private key then. Only the answer to the reading
+// says so. Go has read it by then, and does not compare it: the row says what
+// it is, as it would have if the list had known.
+func TestCompareValuesOfWhatIsACertificatesMeanwhile(t *testing.T) {
+	f := signedIn(t)
+	apart(f)
+	f.answer = func(Question) bool {
+		f.azure.Change(func() {
+			f.vaults[0].Secrets[0].Versions[1].Managed = true // api-key-00, whose values are the same
+			f.vaults[1].Secrets[4].Versions[0].Managed = true // api-key-04, whose values differ
+		})
+		return true
+	}
+	got, err := f.CompareValues(t.Context(), "payments-prod", "payments-dev")
+	if err != nil || got == nil || got.Problem != nil || got.Failed != "" {
+		t.Fatalf("got %+v, %v", got, err)
+	}
+	if said, want := verdicts(got), (map[string]Verdict{
+		"api-key-00": Private, "api-key-01": Different, "api-key-02": Off, "api-key-03": Same, "api-key-04": Private, "api-key-05": Off,
+		"api-key-06": "", "only-dev": "", "tls": Private,
+	}); !reflect.DeepEqual(said, want) {
+		t.Errorf("got %v", said)
+	}
+}
+
 // The window can ask how far it is. One comparison runs at a time, so that the
 // answer is about that one.
 func TestCompareValuesSayHowFarTheyAre(t *testing.T) {

@@ -94,14 +94,14 @@ func (s *Service) ExportSecrets(ctx context.Context, vault string, names []strin
 		if now != c {
 			return nil, s.fail(c, errMeanwhile)
 		}
-		value, contentType, err := c.azure.TypedSecret(ctx, vault, name, "")
+		value, about, err := c.azure.TypedSecret(ctx, vault, name, "")
 		if err != nil {
 			return nil, s.fail(c, fmt.Errorf("%s: %w", name, err))
 		}
-		if isFormula(value.Reveal()) || isFormula(contentType) {
+		if isFormula(value.Reveal()) || isFormula(about.ContentType) {
 			done.Formulas++
 		}
-		_ = w.Write([]string{name, value.Reveal(), contentType})
+		_ = w.Write([]string{name, value.Reveal(), about.ContentType})
 	}
 	w.Flush()
 	if _, err := parseSecrets(file.Bytes()); err != nil {
