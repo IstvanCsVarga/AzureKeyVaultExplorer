@@ -448,6 +448,60 @@ func TestFindInsideByExpiry(t *testing.T) {
 	}
 }
 
+// Azure keeps a secret and a key for each certificate, under its name and with
+// its dates. Whatever a vault lets the user list of the three, the certificate
+// is found once: as itself, or else as its secret, or else as its key.
+func TestACertificateIsFoundOnce(t *testing.T) {
+	const day = 24 * time.Hour
+	for _, tt := range []struct {
+		refused []string // the lists that the vault keeps to itself
+		want    string
+	}{
+		{nil, "web-prod certificate www"},
+		{[]string{"/secrets"}, "web-prod certificate www"},
+		{[]string{"/keys"}, "web-prod certificate www"},
+		{[]string{"/certificates"}, "web-prod secret www"},
+		{[]string{"/certificates", "/secrets"}, "web-prod key www"},
+	} {
+		f := signedIn(t)
+		web := listed("web-prod")
+		web.AddCertificate("www", "www.contoso.example", time.Now().Add(-300*day), time.Now().Add(10*day))
+		web.Keys = append(web.Keys, &fakeazure.Object{Name: "signing", Versions: []*fakeazure.Version{{ID: fakeazure.VersionID(), Key: fakeazure.NewKey()}}})
+		f.azure.Add(web)
+		f.azure.Change(func() {
+			f.azure.Intercept = func(w http.ResponseWriter, r *http.Request) bool {
+				if r.URL.Hostname() != "web-prod.vault.azure.net" || !slices.Contains(tt.refused, r.URL.Path) {
+					return false
+				}
+				w.Header().Set("Content-Type", "application/json")
+				w.WriteHeader(http.StatusForbidden)
+				_, _ = w.Write([]byte(`{"error":{"code":"Forbidden","message":"Caller is not authorized to perform action on resource.","innererror":{"code":"ForbiddenByRbac"}}}`))
+				return true
+			}
+		})
+		if look, err := f.looks(t.Context(), 3); err != nil || len(look.Refused) != len(tt.refused) {
+			t.Fatalf("without %v: %+v, %v", tt.refused, look, err)
+		}
+		for _, expiry := range []Expiry{"", ExpiresSoon} {
+			if found, err := f.FindInside("www", search.Options{}, expiry); err != nil || !slices.Equal(names(found), []string{tt.want}) {
+				t.Errorf("without %v, %q: got %v, %v; want %s", tt.refused, expiry, names(found), err, tt.want)
+			}
+		}
+		// It is never something without a date, and no key of the user's own goes
+		// missing for it.
+		if found, err := f.FindInside("www", search.Options{}, NoExpiry); err != nil || found.Total != 0 {
+			t.Errorf("without %v: no expiry has %v, %v", tt.refused, names(found), err)
+		}
+		own := []string{"payments-prod key signing"}
+		if !slices.Contains(tt.refused, "/keys") {
+			own = append(own, "web-prod key signing")
+		}
+		if found, err := f.FindInside("signing", search.Options{}, ""); err != nil || !slices.Equal(names(found), own) {
+			t.Errorf("without %v: got %v, %v; want %v", tt.refused, names(found), err, own)
+		}
+	}
+}
+
 // Some companies watch how often their vaults are read.
 func TestLookInsideAsksFewVaultsAtATime(t *testing.T) {
 	f, w := many(t)

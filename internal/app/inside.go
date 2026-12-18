@@ -162,17 +162,19 @@ func (s *Service) lookInto(ctx context.Context, c *connection, vault string) {
 			break
 		}
 	}
-	// Azure keeps a secret and a key for each certificate, which stands for them.
-	certificates := map[string]bool{}
+	// Azure keeps a secret and a key for each certificate. One of the three
+	// stands for them: the certificate, or its secret if the vault has not listed
+	// the certificates, or else its key. They come in the order of the kinds.
+	stands := map[string]azure.Kind{}
 	for _, i := range items {
-		if i.Kind == azure.Certificate {
-			certificates[i.Name] = true
+		if i.Kind == azure.Certificate || i.Managed && stands[i.Name] == "" {
+			stands[i.Name] = i.Kind
 		}
 	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	for _, i := range items {
-		if !i.Managed || !certificates[i.Name] {
+		if !i.Managed || stands[i.Name] == i.Kind {
 			c.found = append(c.found, Found{vault, i.Kind, i.Name, i.Expires, i.Enabled})
 		}
 	}
