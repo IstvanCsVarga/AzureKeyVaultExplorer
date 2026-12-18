@@ -153,10 +153,28 @@ func TestCIWaitsForEveryJob(t *testing.T) {
 	if got, want := strings.Split(needs[1], ", "), names[:len(names)-1]; !slices.Equal(got, want) {
 		t.Errorf("ci waits for %q\nand the jobs are %q", got, want)
 	}
-	for _, line := range []string{"    name: CI\n", "    if: ${{ always() }}\n", "      - if: contains(needs.*.result, 'failure') || contains(needs.*.result, 'cancelled')\n        run: exit 1\n"} {
+	for _, line := range []string{
+		"    name: CI\n",
+		"    if: ${{ always() }}\n",
+		"      actions: read ",
+		`          jq -e 'all(.[]; .result == "success" or .result == "skipped")' <<< "$NEEDS"` + "\n",
+		"          NEEDS: ${{ toJSON(needs) }}\n",
+		`/actions/runs/$GITHUB_RUN_ID/attempts/$GITHUB_RUN_ATTEMPT/jobs?per_page=100" \` + "\n",
+		`            --jq '.jobs[] | select(.status == "completed") | "\(.conclusion) \(.name)"' | tee jobs` + "\n",
+		"          if [ ! -s jobs ] || grep -v -E '^(success|skipped) ' jobs; then exit 1; fi\n",
+	} {
 		if !strings.Contains(last, line) {
 			t.Errorf("ci has no %q", line)
 		}
+	}
+}
+
+// A called workflow gets no more than its caller lets it have. If CI asks for
+// more than the release gives, GitHub starts none of the release's jobs.
+func TestTheReleaseLetsCIReadTheJobs(t *testing.T) {
+	want := "    permissions:\n      contents: read\n      actions: read # the job CI reads how the others have ended\n    uses: ./.github/workflows/build.yml\n"
+	if !strings.Contains(workflow(t, "release.yml"), want) {
+		t.Errorf("release.yml has no\n%s", want)
 	}
 }
 

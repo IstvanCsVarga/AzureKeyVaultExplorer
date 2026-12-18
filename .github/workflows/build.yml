@@ -362,6 +362,17 @@ jobs:
     if: ${{ always() }}
     runs-on: ubuntu-24.04
     timeout-minutes: 5
+    permissions:
+      actions: read # for the list of the jobs of this run
     steps:
-      - if: contains(needs.*.result, 'failure') || contains(needs.*.result, 'cancelled')
-        run: exit 1
+      - run: |
+          echo "$NEEDS"
+          jq -e 'all(.[]; .result == "success" or .result == "skipped")' <<< "$NEEDS"
+          # GitHub's own list as well. It once cancelled a job for which it had
+          # found no runner, and this job was told nothing of it.
+          gh api --paginate "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/attempts/$GITHUB_RUN_ATTEMPT/jobs?per_page=100" \
+            --jq '.jobs[] | select(.status == "completed") | "\(.conclusion) \(.name)"' | tee jobs
+          if [ ! -s jobs ] || grep -v -E '^(success|skipped) ' jobs; then exit 1; fi
+        env:
+          NEEDS: ${{ toJSON(needs) }}
+          GH_TOKEN: ${{ github.token }}

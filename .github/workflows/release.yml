@@ -23,6 +23,9 @@ jobs:
 
   build:
     needs: key
+    permissions:
+      contents: read
+      actions: read # the job CI reads how the others have ended
     uses: ./.github/workflows/build.yml
     with:
       version: ${{ github.ref_name }}
