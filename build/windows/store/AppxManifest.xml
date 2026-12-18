@@ -2,18 +2,18 @@
 <!--
   What Windows has to know about the package for the Microsoft Store. Name,
   Publisher and PublisherDisplayName must be the ones that Partner Center shows
-  for the app under "Product identity". Until Strongroom is in the Store, they
-  are made up.
+  for the app under "Product identity", and DisplayName a name that is reserved
+  for it there. "Strongroom" alone belongs to somebody else in the Store.
 -->
 <Package
   xmlns="http://schemas.microsoft.com/appx/manifest/foundation/windows10"
   xmlns:uap="http://schemas.microsoft.com/appx/manifest/uap/windows10"
   xmlns:rescap="http://schemas.microsoft.com/appx/manifest/foundation/windows10/restrictedcapabilities"
   IgnorableNamespaces="uap rescap">
-  <Identity Name="Strongroom" Publisher="CN=Strongroom" Version="0.0.0.0" ProcessorArchitecture="x64"/>
+  <Identity Name="IstvanVarga.StrongroomforAzureKeyVault" Publisher="CN=C0F96BE2-597A-41E4-BE02-F4B1CD01C6D1" Version="0.0.0.0" ProcessorArchitecture="x64"/>
   <Properties>
-    <DisplayName>Strongroom</DisplayName>
-    <PublisherDisplayName>Strongroom contributors</PublisherDisplayName>
+    <DisplayName>Strongroom for Azure Key Vault</DisplayName>
+    <PublisherDisplayName>Istvan Varga</PublisherDisplayName>
     <Logo>Assets\StoreLogo.png</Logo>
   </Properties>
   <Dependencies>
@@ -24,7 +24,7 @@
   </Resources>
   <Applications>
     <Application Id="Strongroom" Executable="strongroom.exe" EntryPoint="Windows.FullTrustApplication">
-      <uap:VisualElements DisplayName="Strongroom" Description="A desktop app for Azure Key Vault" BackgroundColor="transparent" Square150x150Logo="Assets\Square150x150Logo.png" Square44x44Logo="Assets\Square44x44Logo.png"/>
+      <uap:VisualElements DisplayName="Strongroom for Azure Key Vault" Description="A desktop app for Azure Key Vault" BackgroundColor="transparent" Square150x150Logo="Assets\Square150x150Logo.png" Square44x44Logo="Assets\Square44x44Logo.png"/>
     </Application>
   </Applications>
   <Capabilities>
