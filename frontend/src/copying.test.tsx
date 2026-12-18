@@ -304,6 +304,33 @@ test("a copy that runs stays in sight when another vault opens meanwhile", async
   expect(screen.queryByRole("dialog")).toBeNull();
 });
 
+// Go answers with nothing if people stop it before it could ask them. Nothing is on its way then, and the window does not say that something is.
+test("a copy that people stop before the question says that nothing was copied", async () => {
+  const user = await many();
+  await user.selectOptions(to(), "sandbox");
+  let answer!: (copied: null) => void;
+  go.CopySecrets.mockImplementationOnce(() => new Promise((resolve) => (answer = resolve)) as never);
+  await user.click(copy());
+  await user.click(box().getByRole("button", { name: "Stop" }));
+  expect(box().getByRole("status").textContent).toBe("Stopping…");
+  await act(async () => answer(null));
+  expect(box().getByRole("status").textContent).toBe("No secrets were copied to sandbox before you stopped it.");
+  expect(box().getByRole("button", { name: "Cancel" })).toBeTruthy();
+  // What was said is about the choice that it was said for.
+  await user.selectOptions(to(), "web-prod");
+  expect(box().getByRole("status").textContent).toBe("");
+  // The next one starts without a wish to stop, and whatever else ends it is said in its own words.
+  await user.selectOptions(to(), "sandbox");
+  let fail!: (e: Error) => void;
+  go.CopySecrets.mockImplementationOnce(() => new Promise((_, reject) => (fail = reject)) as never);
+  await user.click(copy());
+  expect(box().getByRole("status").textContent).toBe("Copying…");
+  await user.click(box().getByRole("button", { name: "Stop" }));
+  await act(async () => fail(trouble(Reason.NoRole)));
+  expect(box().getByRole("alert").textContent).toMatch(/You may not copy this/);
+  expect(box().getByRole("status").textContent).toBe("");
+});
+
 test("before a copy runs, the dialog closes as any other", async () => {
   const user = await many();
   const dialog = screen.getByRole<HTMLDialogElement>("dialog");

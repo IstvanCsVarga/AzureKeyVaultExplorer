@@ -22,7 +22,7 @@ export const some = (names: string[]) => (names.length > 12 ? `${names.slice(0, 
  */
 export function ImportDialog({ vault, changed, close }: Props) {
   const [busy, setBusy] = useState(false);
-  const [stopping, setStopping] = useState(false);
+  const [stopping, setStopping] = useState(false); // from the user's wish for an end until the next import
   const [trouble, setTrouble] = useState<Problem | null>(null);
   const [done, setDone] = useState<Imported | null>(null);
   const far = useFar(busy);
@@ -57,6 +57,8 @@ export function ImportDialog({ vault, changed, close }: Props) {
   const rest = done?.rest ?? [];
   const at = done?.failed ? `at ${done.failed}` : "";
   const end = done?.problem ? ` before it stopped${at && ` ${at}`}` : rest.length ? " before you stopped it" : "";
+  // Go has answered with nothing: it has ended before it could ask the user.
+  const early = stopping && !busy && !done && !trouble;
   return (
     <Dialog title={`Import secrets into ${vault}`} close={close} stay={busy}>
       {!done && (
@@ -66,7 +68,8 @@ export function ImportDialog({ vault, changed, close }: Props) {
       )}
       {trouble && <Trouble problem={trouble} vault={vault} change="import" />}
       <div role="status" className="outcome">
-        {busy && <p>{stopping ? "Stopping after the secret that is on its way…" : "Importing…"}</p>}
+        {busy && <p>{!stopping ? "Importing…" : far?.of ? "Stopping after the secret that is on its way…" : "Stopping…"}</p>}
+        {early && <p>No secrets were created before you stopped it.</p>}
         {done && (
           <>
             {at && !created.length ? (

@@ -209,19 +209,26 @@ test("before an import runs, the dialog closes as any other", async () => {
   expect(go.Creating).not.toHaveBeenCalled();
 });
 
-// Go answers with nothing if people stop it before it could ask them.
-test("an import that people stop before the question leaves the dialog as it was", async () => {
+// Go answers with nothing if people stop it before it could ask them. Nothing is on its way then, and the window does not say that something is.
+test("an import that people stop before the question says that nothing was created", async () => {
   const user = await start();
   let answer!: (imported: null) => void;
   go.ImportSecrets.mockImplementationOnce(() => new Promise((resolve) => (answer = resolve)) as never);
   await user.click(choose());
   await user.click(box().getByRole("button", { name: "Stop" }));
+  expect(box().getByRole("status").textContent).toBe("Stopping…");
   await act(async () => answer(null));
-  expect(box().getByRole("status").textContent).toBe("");
+  expect(box().getByRole("status").textContent).toBe("No secrets were created before you stopped it.");
   expect(box().getByRole("button", { name: "Cancel" })).toBeTruthy();
-  // The next one starts without a wish to stop.
-  go.ImportSecrets.mockImplementationOnce(() => new Promise(() => {}));
+  // The next one starts without a wish to stop, and that was not about it.
+  let fail!: (e: Error) => void;
+  go.ImportSecrets.mockImplementationOnce(() => new Promise((_, reject) => (fail = reject)) as never);
   await user.click(choose());
   expect(box().getByRole("status").textContent).toBe("Importing…");
   expect(box().getByRole("button", { name: "Stop" }).getAttribute("aria-disabled")).toBe("false");
+  // Whatever else has ended it is said in its own words.
+  await user.click(box().getByRole("button", { name: "Stop" }));
+  await act(async () => fail(trouble(Reason.Other, { message: "line 3: there is no value" })));
+  expect(box().getByRole("alert").textContent).toContain("Line 3: there is no value");
+  expect(box().getByRole("status").textContent).toBe("");
 });
