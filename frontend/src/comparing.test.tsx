@@ -238,6 +238,61 @@ test("if the reading stops, the rows that were not compared say so", async () =>
   expect(box().getByRole("alert").textContent).toContain("You have signed in to something else meanwhile");
 });
 
+// What Go has said about the values is about the moment when it read them. Once
+// they are read again, nothing of that stays next to what the new reading says.
+test("what was said about the values goes when the vaults are read again", async () => {
+  const user = await compared();
+  await user.click(box().getByRole("checkbox", { name: "Only differences" }));
+  const lists = "5 secrets are in both vaults, 1 only in payments-prod and 1 only in sandbox.";
+  // The lists say the same about db-password, so it only differs if its values are known to.
+  const told = async () => {
+    go.CompareValues.mockImplementationOnce(
+      () => answer({ "db-password": Verdict.Different, "smtp-login": Verdict.$zero }, { failed: "smtp-login", vault: "sandbox", problem: trouble(Reason.NoRole).cause as never }) as never,
+    );
+    await user.click(values());
+    await waitFor(() => expect(said()).toBe(lists + "Values: 1 the same, 1 different, 3 not compared. It stopped at smtp-login in sandbox."));
+    expect(box().getAllByRole("columnheader")).toHaveLength(4);
+    expect(names()).toContain("db-password");
+    expect(box().getByRole("alert").textContent).toContain("You don't have access to this");
+  };
+  const nothing = (alerts: number) => {
+    expect(box().getAllByRole("columnheader")).toHaveLength(3);
+    expect(said()).not.toContain("Values:");
+    expect(names()).toEqual(["api-token", "old-token", "only-prod", "only-sandbox", "smtp-login"]);
+    expect(box().queryAllByRole("alert")).toHaveLength(alerts);
+  };
+
+  // While they are read,
+  await told();
+  go.CompareValues.mockImplementationOnce(() => new Promise(() => {}) as never);
+  await user.click(values());
+  expect(said()).toBe("Comparing the values…");
+  nothing(0);
+  // after somebody has stopped that,
+  await user.click(box().getByRole("button", { name: "Stop" }));
+  expect(said()).toBe(lists + "You have stopped it, so there is nothing to say about the values.");
+  nothing(0);
+  // after it has failed,
+  await told();
+  go.CompareValues.mockImplementationOnce(() => Promise.reject(trouble(Reason.Throttled)) as never);
+  await user.click(values());
+  await waitFor(() => expect(box().getByRole("alert").textContent).toContain("Azure asks you to slow down"));
+  expect(said()).toBe(lists);
+  nothing(1);
+  // after a no to Go's question,
+  await told();
+  go.CompareValues.mockResolvedValueOnce(null);
+  await user.click(values());
+  await waitFor(() => expect(said()).toBe(lists));
+  nothing(0);
+  // and while the lists are read once more.
+  await told();
+  go.Compare.mockImplementationOnce(() => new Promise(() => {}) as never);
+  await user.click(compare());
+  expect(said()).toBe("Reading the lists of both vaults…");
+  nothing(0);
+});
+
 test("a vault that does not show its list is named, and nothing is compared", async () => {
   const user = await choosing();
   await user.selectOptions(other(), "sandbox");

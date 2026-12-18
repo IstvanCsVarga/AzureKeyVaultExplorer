@@ -53,6 +53,10 @@ export function CompareDialog({ vault, vaults, changed, close }: Props) {
     setReading(values ? "values" : "lists");
     setTrouble(null);
     setStopped(false);
+    // What was said about the values is from before this reading. It may end
+    // without a word about them, and nothing of before stays next to that.
+    setValued(false);
+    setFound((was) => (was?.rows ? { rows: was.rows.map((r) => ({ ...r, values: Verdict.$zero })), failed: "", vault: "", problem: null } : was));
     const asked: CancellablePromise<Comparison | null> = values ? service.CompareValues(vault, other) : service.Compare(vault, other);
     until(stop.signal, asked).then(
       (answer) => {
