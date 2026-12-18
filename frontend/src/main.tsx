@@ -16,3 +16,5 @@ createRoot(document.getElementById("root")!).render(
     <App />
   </StrictMode>,
 );
+
+// A line to try the checks with. Not for merging.
