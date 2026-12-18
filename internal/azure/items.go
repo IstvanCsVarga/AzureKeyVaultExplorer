@@ -256,13 +256,21 @@ type yesKey struct{}
 // its place. The SDK quotes a yes that it does not expect as a whole, and of
 // one that it cannot read it names the character at which it gave up. So after
 // a yes, an error says none of it.
+//
+// Azure's yes has the value, and says which version of which secret it is. The
+// SDK also takes a yes that has neither, or nothing at all. That is no answer:
+// it would be shown, copied and compared as a secret without a value.
 func (v *vaultClient) read(ctx context.Context, name, version string) (azsecrets.GetSecretResponse, error) {
 	yes := new(bool)
 	got, err := v.secrets.GetSecret(context.WithValue(ctx, yesKey{}, yes), name, version, nil)
-	if err != nil && *yes {
+	if err != nil && !*yes {
+		return azsecrets.GetSecretResponse{}, err
+	}
+	about := newItem(Secret, (*string)(got.ID), nil)
+	if err != nil || got.Value == nil || !strings.EqualFold(about.Name, name) || version != "" && about.Version != version {
 		return azsecrets.GetSecretResponse{}, &finding{Intercepted, "what came back for " + name + " is not a secret as Azure sends it"}
 	}
-	return got, err
+	return got, nil
 }
 
 type KeyInfo struct {

@@ -1,6 +1,7 @@
 package app
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -437,6 +438,50 @@ func TestCompareValuesThatStop(t *testing.T) {
 	}
 	if read := f.values(); len(read) > 4 || slices.ContainsFunc(read, func(r string) bool { return strings.Contains(r, "api-key-03") }) {
 		t.Errorf("given up: read %q", read)
+	}
+}
+
+// A yes that has no value, or that is about another secret, is no answer to a
+// reading. Two of those would be "the same", and one would be "different". The
+// reading stops there with the vault's name, the secret is not compared, and
+// the window gets none of what has come back.
+func TestCompareValuesWithoutAValue(t *testing.T) {
+	const fixed = "what came back for api-key-03 is not a secret as Azure sends it"
+	for name, body := range map[string]string{
+		"not a word":           ``,
+		"nothing in it":        `{}`,
+		"a value that is null": `{"value":null}`,
+		"about another secret": `{"id":"https://payments-prod.vault.azure.net/secrets/elsewhere/` + versionA + `","value":"hunter2"}`,
+		"broken":               `{"value":"hunter2" secret}`,
+	} {
+		for _, from := range []string{"payments-prod", "payments-dev", ""} {
+			f := signedIn(t)
+			apart(f)
+			f.azure.Intercept = func(w http.ResponseWriter, r *http.Request) bool {
+				if r.URL.Path != "/secrets/api-key-03/" || r.Header.Get("Authorization") == "" || !strings.HasPrefix(r.URL.Hostname(), from) {
+					return false
+				}
+				w.Header().Set("Content-Type", "application/json")
+				_, _ = w.Write([]byte(body))
+				return true
+			}
+			got, err := f.CompareValues(t.Context(), "payments-prod", "payments-dev")
+			if err != nil || got == nil || got.Problem == nil {
+				t.Fatalf("%s from %q: got %+v, %v", name, from, got, err)
+			}
+			if p := got.Problem; p.Reason != azure.Intercepted || p.Message != fixed || got.Failed != "api-key-03" || got.Vault != cmp.Or(from, "payments-prod") {
+				t.Errorf("%s from %q: got %+v for %s in %s", name, from, p, got.Failed, got.Vault)
+			}
+			if said, want := verdicts(got), (map[string]Verdict{
+				"api-key-00": Same, "api-key-01": Different, "api-key-02": Off, "api-key-03": "", "api-key-04": "", "api-key-05": Off,
+				"api-key-06": "", "only-dev": "", "tls": Private,
+			}); !reflect.DeepEqual(said, want) {
+				t.Errorf("%s from %q: got %v", name, from, said)
+			}
+			if text, err := json.Marshal(got); err != nil || strings.Contains(string(text), "hunter2") || strings.Contains(string(text), "secret}") {
+				t.Errorf("%s from %q: the window gets %s, %v", name, from, text, err)
+			}
+		}
 	}
 }
 

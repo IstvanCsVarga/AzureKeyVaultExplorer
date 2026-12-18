@@ -408,7 +408,7 @@ type reading struct {
 
 func (a *reading) RoundTrip(r *http.Request) (*http.Response, error) {
 	resp, err := a.Azure.RoundTrip(r)
-	if err == nil && r.Header.Get("Authorization") != "" && r.Method == http.MethodGet && strings.HasSuffix(r.URL.Path, "/") {
+	if err == nil && r.Header.Get("Authorization") != "" && r.Method == http.MethodGet && strings.Count(r.URL.Path, "/") == 3 && !strings.HasSuffix(r.URL.Path, "/versions") {
 		_ = resp.Body.Close()
 		return a.instead(), nil
 	}
@@ -456,6 +456,56 @@ func TestErrorsSayNothingOfAYes(t *testing.T) {
 		if asked := az.Requests(); got.Reveal() != "" || slices.ContainsFunc(asked, func(r string) bool { return strings.Contains(r, " other ") }) {
 			t.Errorf("%s: got %q, and asked %q", name, got.Reveal(), asked)
 		}
+	}
+}
+
+// A yes to the reading of a secret says which version of which secret it is,
+// and has its value. One that does not is no answer: nothing of it is shown,
+// copied or compared as if it were the secret that was asked for.
+func TestAYesThatIsNotTheSecret(t *testing.T) {
+	const old, current = "11111111111111111111111111111111", "22222222222222222222222222222222"
+	about := func(name, version, rest string) string {
+		return `{"id":"https://myvault.vault.azure.net/secrets/` + name + version + `"` + rest + `}`
+	}
+	for name, tt := range map[string]struct {
+		version string // the one that is asked for, if not the current one
+		body    string
+	}{
+		"not a word":           {body: ``},
+		"nothing in it":        {body: `{}`},
+		"no value":             {body: about("a", "/"+current, ``)},
+		"a value that is null": {body: about("a", "/"+current, `,"value":null`)},
+		"not about anything":   {body: `{"value":"hunter2"}`},
+		"about another secret": {body: about("b", "/"+current, `,"value":"hunter2"`)},
+		"another version":      {version: old, body: about("a", "/"+current, `,"value":"hunter2"`)},
+		"about no version":     {version: old, body: about("a", "", `,"value":"hunter2"`)},
+	} {
+		from := vault("myvault")
+		from.Secrets = []*fakeazure.Object{secret("a", &fakeazure.Version{ID: old, Value: "old"}, &fakeazure.Version{ID: current, Value: "new"})}
+		az := &reading{fakeazure.New(from, vault("other")), answer(http.StatusOK, "application/json", tt.body)}
+		client := New(&fakeCredential{}, egress.New(az))
+		got, err := client.SecretValue(t.Context(), "myvault", "a", tt.version)
+		tried := map[string]error{"SecretValue": err}
+		if tt.version == "" { // which is the one that a copy is of
+			_, tried["CopySecret"] = client.CopySecret(t.Context(), "myvault", "a", "other", "a")
+		}
+		const fixed = "what came back for a is not a secret as Azure sends it"
+		for what, err := range tried {
+			if p := Explain(err); err == nil || err.Error() != fixed || p.Reason != Intercepted || p.Message != fixed {
+				t.Errorf("%s, %s: got %v, sorted as %+v", name, what, err, p)
+			}
+		}
+		if asked := az.Requests(); got.Reveal() != "" || slices.ContainsFunc(asked, func(r string) bool { return strings.Contains(r, " other ") }) {
+			t.Errorf("%s: got %q, and asked %q", name, got.Reveal(), asked)
+		}
+	}
+
+	// Azure spells a name as it was first written, whatever was asked for.
+	v := vault("myvault")
+	v.Secrets = []*fakeazure.Object{secret("Api-Key")}
+	client, _ := connect(fakeazure.New(v))
+	if got, err := client.SecretValue(t.Context(), "myvault", "API-key", ""); err != nil || got.Reveal() != "value of Api-Key" {
+		t.Errorf("in other letters: got %q, %v", got.Reveal(), err)
 	}
 }
 
