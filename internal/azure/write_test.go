@@ -352,6 +352,121 @@ func TestOlder(t *testing.T) {
 	}
 }
 
+// "The new region needs the same secrets." A copy is a new secret in another
+// vault, or under another name: the current value of the one that it is from,
+// with the content type, the tags and the dates that this has. Nothing else
+// changes, in neither vault.
+func TestCopySecret(t *testing.T) {
+	later := t0.AddDate(1, 0, 0)
+	from := vault("myvault")
+	from.Secrets = []*fakeazure.Object{secret("a",
+		&fakeazure.Version{Value: "old", ContentType: "application/json", Tags: map[string]string{"key": "1", "team": "x"}, Created: t0, Updated: t0},
+		&fakeazure.Version{Value: "now\n", ContentType: "text/plain", Tags: map[string]string{"key": "2", "owner": "ada"}, NotBefore: t0, Expires: later, Created: t0.Add(time.Hour), Updated: t0.Add(time.Hour)},
+	)}
+	az := fakeazure.New(from, vault("other"))
+	client, _ := connect(az)
+	for _, tt := range [][2]string{{"other", "a"}, {"other", "b"}, {"myvault", "a-copy"}} {
+		made, err := client.CopySecret(t.Context(), "myvault", "a", tt[0], tt[1])
+		if err != nil {
+			t.Fatal(err)
+		}
+		if made.Name != tt[1] || made.Version == "" {
+			t.Errorf("got %+v", made)
+		}
+		sameProperties(t, made, Properties{Enabled: true, ContentType: "text/plain", Tags: map[string]string{"key": "2", "owner": "ada"}, NotBefore: &t0, Expires: &later})
+		if versions, err := client.Versions(t.Context(), tt[0], Secret, tt[1]); err != nil || len(versions) != 1 || versions[0].Version != made.Version {
+			t.Errorf("%v has %+v, %v", tt, versions, err)
+		}
+		if got, err := client.SecretValue(t.Context(), tt[0], tt[1], ""); err != nil || got.Reveal() != "now\n" {
+			t.Errorf("%v: got %q, %v", tt, got.Reveal(), err)
+		}
+	}
+	if versions, err := client.Versions(t.Context(), "myvault", Secret, "a"); err != nil || len(versions) != 2 {
+		t.Errorf("the secret itself has %+v, %v", versions, err)
+	}
+	if c := changes(az); !slices.Equal(c, []string{"PUT other /secrets/a", "PUT other /secrets/b", "PUT myvault /secrets/a-copy"}) {
+		t.Errorf("sent %v", c)
+	}
+}
+
+// Nothing that the other vault has is replaced. What Azure does not give out,
+// and what it looks after by itself, is not copied. The error tells which of
+// the two vaults has kept it from happening, and never what the secret is.
+func TestCopiesThatAreNotMade(t *testing.T) {
+	from, to := vault("myvault"), vault("other")
+	from.Secrets = []*fakeazure.Object{
+		secret("a", &fakeazure.Version{Value: "hunter2"}),
+		secret("off", &fakeazure.Version{Value: "hunter2", Created: t0}, &fakeazure.Version{Value: "hunter2", Created: t0.Add(time.Hour), Disabled: true}),
+		secret("web", &fakeazure.Version{Value: "hunter2", Managed: true}),
+	}
+	to.Secrets = []*fakeazure.Object{secret("taken")}
+	to.Deleted = []*fakeazure.Deleted{{Object: secret("old")}}
+	az := fakeazure.New(from, to)
+	client, _ := connect(az)
+	for _, tt := range []struct {
+		name, to, as string
+		reason       Reason
+		says         string
+		read         bool // whether the secret was read, so that it is up to the other vault
+	}{
+		{"a", "other", "taken", Exists, "other already has a secret named taken", true},
+		{"a", "other", "Taken", Exists, "Taken", true},
+		{"a", "myvault", "A", Exists, "myvault", true}, // onto itself
+		{"a", "other", "old", Deleted, "old", true},
+		{"off", "other", "off", Disabled, "disabled", false},
+		{"web", "other", "web", Other, "certificate", false},
+		{"nothing", "other", "nothing", NotFound, "nothing", false},
+	} {
+		made, err := client.CopySecret(t.Context(), "myvault", tt.name, tt.to, tt.as)
+		if p := Explain(err); p == nil || p.Reason != tt.reason || !strings.Contains(p.Message, tt.says) || made.Name != "" {
+			t.Errorf("%s to %s as %s: got %+v and %+v", tt.name, tt.to, tt.as, made, p)
+		}
+		if notRead := (*NotRead)(nil); errors.As(err, &notRead) == tt.read {
+			t.Errorf("%s to %s as %s: read is not %v: %v", tt.name, tt.to, tt.as, tt.read, err)
+		}
+		if err == nil || strings.Contains(err.Error(), "hunter2") || strings.Contains(Explain(err).Message, "hunter2") {
+			t.Errorf("%s to %s as %s: the error has the secret: %v", tt.name, tt.to, tt.as, err)
+		}
+	}
+	// Azure itself refuses the name of a deleted secret, and says so to nobody
+	// who only looks.
+	if c := changes(az); !slices.Equal(c, []string{"PUT other /secrets/old"}) {
+		t.Errorf("sent %v", c)
+	}
+	if got, err := client.SecretValue(t.Context(), "other", "taken", ""); err != nil || got.Reveal() != "value of taken" {
+		t.Errorf("got %q, %v", got.Reveal(), err)
+	}
+	if items := all(t, client, "other", Secret); len(items) != 1 {
+		t.Errorf("the other vault has %+v", items)
+	}
+}
+
+// The secret is in what the one vault answers, and in what the other one does.
+func TestCopyErrorsDoNotQuoteTheSecret(t *testing.T) {
+	for name, odd := range map[string]func(*http.Request) bool{
+		"what is read":  func(r *http.Request) bool { return r.Method == http.MethodGet && r.URL.Path == "/secrets/a/" },
+		"what is saved": func(r *http.Request) bool { return r.Method != http.MethodGet },
+	} {
+		from := vault("myvault")
+		from.Secrets = []*fakeazure.Object{secret("a", &fakeazure.Version{Value: "hunter2"})}
+		az := fakeazure.New(from, vault("other"))
+		asked := false
+		az.Intercept = func(w http.ResponseWriter, r *http.Request) bool {
+			if r.Header.Get("Authorization") == "" || !odd(r) {
+				return false
+			}
+			asked = true
+			w.WriteHeader(http.StatusCreated)
+			_, _ = w.Write([]byte(`{"value":"hunter2"}`))
+			return true
+		}
+		client, _ := connect(az)
+		if _, err := client.CopySecret(t.Context(), "myvault", "a", "other", "a"); !asked || err == nil || strings.Contains(err.Error(), "hunter2") {
+			t.Errorf("%s: got %v", name, err)
+		}
+	}
+}
+
 // A window can be open for days, and others change secrets meanwhile. What they
 // did stays, unless the user has changed the same thing.
 func TestChangesOfOthersStay(t *testing.T) {
@@ -581,7 +696,8 @@ func TestWritesAreRefused(t *testing.T) {
 	err4 := client.DeleteSecret(t.Context(), "myvault", "a", Deletable{1, 90})
 	err5 := client.RecoverSecret(t.Context(), "myvault", "a")
 	err6 := makeCurrent(t, client, "two", version)
-	for i, err := range []error{err1, err2, err3, err4, err5, err6} {
+	_, err7 := client.CopySecret(t.Context(), "myvault", "a", "myvault", "b")
+	for i, err := range []error{err1, err2, err3, err4, err5, err6, err7} {
 		if p := Explain(err); p == nil || p.Reason != NoRole {
 			t.Errorf("%d: got %+v", i, p)
 		}
@@ -625,7 +741,9 @@ func TestWritesCheckNames(t *testing.T) {
 		_, err6 := client.Deletable(t.Context(), tt[0], tt[1])
 		_, err7 := client.Older(t.Context(), tt[0], tt[1], version)
 		_, err8 := client.MakeCurrent(t.Context(), tt[0], tt[1], Restorable{Old: Item{Version: version}, Current: Item{Version: version}})
-		if err2 == nil || err3 == nil || err4 == nil || err5 == nil || err6 == nil || err7 == nil || err8 == nil {
+		_, err9 := client.CopySecret(t.Context(), tt[0], tt[1], "myvault", "b")
+		_, err10 := client.CopySecret(t.Context(), "myvault", "a", tt[0], tt[1])
+		if err2 == nil || err3 == nil || err4 == nil || err5 == nil || err6 == nil || err7 == nil || err8 == nil || err9 == nil || err10 == nil {
 			t.Errorf("wrote %v", tt)
 		}
 	}
@@ -850,6 +968,7 @@ func TestChangesWithoutAnAnswer(t *testing.T) {
 			return item(c.UpdateSecret(t.Context(), "myvault", "a", version, on, Properties{Enabled: true, Tags: map[string]string{"a": "b"}}))
 		}, true, false},
 		"MakeCurrent":   {func(c *Client, _ Vault) error { return makeCurrent(t, c, "two", version) }, true, false},
+		"CopySecret":    {func(c *Client, _ Vault) error { return item(c.CopySecret(t.Context(), "myvault", "a", "myvault", "b")) }, true, false},
 		"DeleteSecret":  {func(c *Client, _ Vault) error { return c.DeleteSecret(t.Context(), "myvault", "a", Deletable{1, 90}) }, true, false},
 		"RecoverSecret": {func(c *Client, _ Vault) error { return c.RecoverSecret(t.Context(), "myvault", "old") }, false, false},
 		"GrantReading":  {func(c *Client, v Vault) error { return c.GrantReading(t.Context(), v, user) }, true, true},

@@ -23,6 +23,7 @@ export function Workspace({ notices }: { notices: ReactNode }) {
   const [dialog, setDialog] = useState<"settings" | "tenants" | null>(null);
   const [inside, setInside] = useState<string | null>(null); // what to find in all vaults
   const [left, setLeft] = useState(0); // how often that was given up
+  const [copied, setCopied] = useState({ to: "", times: 0 }); // the vault that secrets were copied to last
   const search = useRef<HTMLInputElement>(null);
 
   const show = (tab: string, item?: Target) => {
@@ -87,7 +88,17 @@ export function Workspace({ notices }: { notices: ReactNode }) {
         </div>
         <div className="notices">{notices}</div>
         {tabs.map((tab) => (
-          <VaultView key={tab} name={tab} vault={vaults.value && (vaults.value.find((v) => v.name.toLowerCase() === tab) ?? null)} active={tab === active} visits={visits} goal={goal?.vault === tab ? goal : null} />
+          <VaultView
+            key={tab}
+            name={tab}
+            vault={vaults.value && (vaults.value.find((v) => v.name.toLowerCase() === tab) ?? null)}
+            vaults={vaults.value ?? []}
+            stale={copied.to === tab ? copied.times : 0}
+            copied={(to) => setCopied((old) => ({ to: to.toLowerCase(), times: old.times + 1 }))}
+            active={tab === active}
+            visits={visits}
+            goal={goal?.vault === tab ? goal : null}
+          />
         ))}
         {!active && (
           <div className="empty">

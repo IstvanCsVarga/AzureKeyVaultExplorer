@@ -53,6 +53,8 @@ func (f *fixture) visits(t *testing.T, vault string) map[string]error {
 	_, removed := f.DeletedSecrets(ctx, vault)
 	_, many := f.ImportSecrets(ctx, vault)
 	_, save := f.ExportSecrets(ctx, vault, []string{"a"})
+	_, copyFrom := f.CopySecrets(ctx, vault, []string{"a"}, "payments-dev", "")
+	_, copyTo := f.CopySecrets(ctx, "payments-dev", []string{"a"}, vault, "")
 	_, recoverIt := f.RecoverSecret(ctx, vault, "a")
 	_, exportKey := f.ExportKey(ctx, vault, "a", "")
 	_, exportCertificate := f.ExportCertificate(ctx, vault, "a", "", false)
@@ -65,6 +67,7 @@ func (f *fixture) visits(t *testing.T, vault string) map[string]error {
 		"SaveSecret": create, "SaveSecret with a version": set, "SaveProperties": update, "MakeCurrent": current, "ExportKey": exportKey,
 		"DeleteSecret": remove, "DeletedSecrets": removed, "ImportSecrets": many, "ExportSecrets": save, "RecoverSecret": recoverIt,
 		"ExportCertificate": exportCertificate, "ExportCertificate with its key": exportPrivate, "GrantAccess": grant, "AllowAddress": allow,
+		"CopySecrets": copyFrom, "CopySecrets to it": copyTo,
 	}
 }
 
@@ -277,6 +280,10 @@ var (
 			got, err := f.ImportSecrets(ctx, "payments-prod")
 			return got != nil, err
 		}, []string{"Create 2 secrets?", "payments-prod", "first, second", "api-key-00"}, 2},
+		"copies of secrets": {func(f *fixture, ctx context.Context) (bool, error) {
+			got, err := f.CopySecrets(ctx, "payments-prod", []string{"api-key-00", "api-key-01", "new-one"}, "payments-dev", "")
+			return got != nil, err
+		}, []string{"Copy 2 secrets to payments-dev?", "From payments-prod: api-key-00, api-key-01.", "reads their values"}, 2},
 		"access": {func(f *fixture, ctx context.Context) (bool, error) { return f.GrantAccess(ctx, "payments-prod") },
 			[]string{"payments-prod", fakeazure.User, "Key Vault Secrets User", "Key Vault Reader"}, 2},
 		"the firewall": {func(f *fixture, ctx context.Context) (bool, error) {

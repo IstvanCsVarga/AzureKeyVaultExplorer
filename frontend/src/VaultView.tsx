@@ -4,6 +4,7 @@ import type { Target } from "./address";
 import { Kind, problem as explain, Reason, service, until, type Item, type Saved, type Vault } from "./api";
 import { AppContext } from "./context";
 import { ColumnsDialog } from "./ColumnsDialog";
+import { CopyDialog, type Copying } from "./CopyDialog";
 import { DeletedDialog } from "./DeletedDialog";
 import { Details, type Removal, type Restoring } from "./Details";
 import { moment } from "./format";
@@ -25,6 +26,10 @@ const patience = 600_000; // which is what Azure says that new roles can take
 type Props = {
   name: string;
   vault?: Vault | null; // null if Azure does not list it
+  vaults: Vault[]; // all that Azure lists
+  stale: number; // changes when secrets were copied here from another vault
+  /** copied says that a vault may have new secrets. */
+  copied: (vault: string) => void;
   active: boolean;
   visits: number; // changes when the user opens a vault
   goal: Goal | null; // the last item in this vault that they had the address of
@@ -43,7 +48,7 @@ function report({ file, saved, left, formulas, refused }: Saved) {
 }
 
 /** VaultView is an open vault. While another tab is active it stays, but hidden. */
-export function VaultView({ name, vault, active, visits, goal }: Props) {
+export function VaultView({ name, vault, vaults, stale, copied, active, visits, goal }: Props) {
   const app = useContext(AppContext);
   const { lists, again, refresh, changed, removed } = useItems(name, app.session.connection);
   const [kind, setKind] = useState(Kind.$zero);
@@ -56,6 +61,7 @@ export function VaultView({ name, vault, active, visits, goal }: Props) {
   const order = useMemo<Order>(() => (wish.by === "name" || columns.includes(wish.by) ? wish : { by: "name", down: false }), [wish, columns]);
   const [choosing, choose] = useState(false); // the columns
   const [importing, setImporting] = useState(false);
+  const [copying, copy] = useState<Copying | null>(null);
   const [picked, pick] = useState("");
   const [sought, seek] = useState(goal); // until the user turns to something else
   const [writing, write] = useState<Writing | null>(null);
@@ -238,10 +244,15 @@ export function VaultView({ name, vault, active, visits, goal }: Props) {
     present(secret);
     setNews({ text: `${secret} is back.` });
   };
-  // What the list shows can be saved, once it is certain that it shows all.
+  // What the list shows can be saved or copied, once it is certain that it shows all.
   const own = shown.filter((i) => i.kind === Kind.Secret && !i.managed).map((i) => i.name);
   const [exporting, setExporting] = useState(false);
-  const canExport = own.length > 0 && settled && !problem && !exporting && !lists[Kind.Secret].busy && !lists[Kind.Secret].problem;
+  const whole = own.length > 0 && settled && !problem && !lists[Kind.Secret].busy && !lists[Kind.Secret].problem;
+  const canExport = whole && !exporting;
+  // What has come from another vault is not in the list yet.
+  useEffect(() => {
+    if (stale) refresh();
+  }, [stale]);
   const asking = useRef<AbortController>(null);
   useEffect(() => () => asking.current?.abort(), []);
   const toFile = () => {
@@ -300,6 +311,11 @@ export function VaultView({ name, vault, active, visits, goal }: Props) {
         {!nothing && (
           <button className="quiet" aria-label="Save secrets to a file" title="Save the secrets in the list to a file" aria-disabled={!canExport} onClick={toFile}>
             <Icon.Download />
+          </button>
+        )}
+        {!nothing && (
+          <button className="quiet" aria-label="Copy secrets to another vault" title="Copy the secrets in the list to another vault" aria-disabled={!whole} onClick={() => whole && copy({ names: own })}>
+            <Icon.Into />
           </button>
         )}
         {!nothing && (
@@ -424,7 +440,7 @@ export function VaultView({ name, vault, active, visits, goal }: Props) {
               )
             )}
           </Table>
-          {active && item && <Details key={`${selected} ${sought?.visit ?? ""}`} version={sought?.version} vault={name} item={item} again={again} made={made} write={write} remove={() => remove(item.name)} removal={removal?.name === item.name ? removal : undefined} restore={(v) => restore(item.name, v)} restoring={restoring?.name === item.name ? restoring : undefined} close={() => select("")} />}
+          {active && item && <Details key={`${selected} ${sought?.visit ?? ""}`} version={sought?.version} vault={name} item={item} again={again} made={made} write={write} copy={() => copy({ names: [item.name], one: true })} remove={() => remove(item.name)} removal={removal?.name === item.name ? removal : undefined} restore={(v) => restore(item.name, v)} restoring={restoring?.name === item.name ? restoring : undefined} close={() => select("")} />}
         </div>
       )}
       {/* Not a part of the details, which can go away while the user types. */}
@@ -432,6 +448,7 @@ export function VaultView({ name, vault, active, visits, goal }: Props) {
       {active && looking && <DeletedDialog vault={name} back={back} close={() => look(false)} />}
       {active && writing && <SecretDialog vault={name} {...writing} saved={save} many={many} close={() => write(null)} />}
       {active && importing && <ImportDialog vault={name} changed={refresh} close={() => setImporting(false)} />}
+      {active && copying && <CopyDialog vault={name} {...copying} vaults={vaults} changed={copied} close={() => copy(null)} />}
     </section>
   );
 }

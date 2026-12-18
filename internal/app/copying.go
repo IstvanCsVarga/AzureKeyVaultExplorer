@@ -1,0 +1,311 @@
+package app
+
+import (
+	"cmp"
+	"context"
+	"errors"
+	"fmt"
+	"slices"
+	"strings"
+	"time"
+
+	"github.com/IstvanCsVarga/strongroom/internal/azure"
+)
+
+// Copied is what has come of secrets that were to go to another vault. Unless
+// a whole vault was the trouble, each of them is in one of the lists, or it is
+// the one in Failed.
+type Copied struct {
+	Created []string `json:"created"` // by the names that they have there
+	Skipped []string `json:"skipped"` // the other vault has had these already
+	Deleted []string `json:"deleted"` // Azure keeps these names there for deleted secrets
+	Left    []string `json:"left"`    // disabled, or a certificate's
+	Missing []string `json:"missing"` // not in the vault that they were to come from
+	Rest    []string `json:"rest"`    // not tried, because it has ended before
+	// Problem is why it has ended early, if it is not that the user wanted it
+	// to. Vault is the one of the two that it is about, and Failed the secret, by
+	// the name that it has in that vault. A problem with a whole vault has no
+	// secret, and one that is not Azure's has no vault either.
+	Failed  string   `json:"failed"`
+	Vault   string   `json:"vault"`
+	Problem *Problem `json:"problem"`
+}
+
+// Progress is how far a copy of secrets has come.
+type Progress struct {
+	Done int `json:"done"`
+	Of   int `json:"of"` // 0 until the user has said yes
+}
+
+// copies is what the lists of two vaults say about secrets that are to go from
+// the one to the other.
+type copies struct {
+	fresh   []string // these can go
+	expired []string // those of them that are not valid any more
+	there   []string // the other vault has these names
+	kept    []string // deleted secrets of the other vault have these names
+	left    []string // disabled, or a certificate's
+	missing []string // not in the vault that they were to come from
+}
+
+// CopySecrets creates secrets in the vault to, out of the current versions of
+// secrets in the vault from, if the user says yes. It returns nil if they
+// don't. A single secret can get another name, and only so can it stay in its
+// vault. What the vault to has stays as it is. Go reads each value and sends it
+// on, one after the other, and only after the yes: the window never gets one.
+//
+// Giving up on this call would cut off a change that is on its way, and lose
+// what was done. So the window asks for an end with StopCopy instead.
+func (s *Service) CopySecrets(ctx context.Context, from string, names []string, to, as string) (*Copied, error) {
+	c, err := s.with(ctx, from)
+	if err != nil {
+		return nil, err
+	}
+	for _, name := range names {
+		if err := azure.CheckItem(name, ""); err != nil {
+			return nil, s.fail(c, err)
+		}
+	}
+	switch {
+	case as == "":
+	case len(names) != 1:
+		err = errors.New("only a single secret can get another name")
+	default:
+		err = azure.CheckItem(as, "")
+	}
+	if err == nil && strings.EqualFold(from, to) && (as == "" || strings.EqualFold(as, names[0])) {
+		err = errors.New("a copy in the same vault needs another name")
+	}
+	if err == nil && !c.copying.TryLock() {
+		err = errors.New("Strongroom is already copying secrets")
+	}
+	if err != nil {
+		return nil, s.fail(c, err)
+	}
+	defer c.copying.Unlock()
+	c.mu.Lock()
+	c.copied, c.stop = Progress{}, false
+	c.mu.Unlock()
+
+	// The window says where the values go, and whoever runs that vault gets
+	// them. So it has to be one that Azure lists for the user now, and the
+	// question names it as Azure does. What Azure has listed before is not
+	// enough, and neither is a yes to open a vault.
+	vaults, err := c.listVaults(ctx)
+	if err != nil {
+		return nil, s.fail(c, err)
+	}
+	named := func(vault string) int {
+		return slices.IndexFunc(vaults, func(v azure.Vault) bool { return strings.EqualFold(v.Name, vault) })
+	}
+	if named(to) < 0 {
+		return nil, s.fail(c, fmt.Errorf("Azure does not list %q among your vaults, so Strongroom copies nothing to it", to))
+	}
+	to = vaults[named(to)].Name
+	if at := named(from); at >= 0 {
+		from = vaults[at].Name
+	}
+
+	asked, vault, err := c.copies(ctx, from, names, to, as)
+	if err != nil {
+		return &Copied{Vault: vault, Problem: s.explain(c, err, "")}, nil
+	}
+	if len(asked.fresh) == 0 {
+		return &Copied{Skipped: asked.there, Deleted: asked.kept, Left: asked.left, Missing: asked.missing}, nil
+	}
+	if c.copy(0, 0) {
+		return nil, nil
+	}
+	q := Question{fmt.Sprintf("Copy %d secrets to %s?", len(asked.fresh), to), "From " + from + ": " + some(asked.fresh) + ".\nStrongroom reads their values for this", "Copy"}
+	if len(asked.fresh) == 1 {
+		q.Title, q.Text = "Copy "+asked.fresh[0]+" to "+to+"?", "From "+from+".\nStrongroom reads its value for this"
+		if as != "" && as != asked.fresh[0] {
+			q.Title = "Copy " + asked.fresh[0] + " to " + to + " as " + as + "?"
+		}
+	}
+	q.Text += ", and the log of " + from + " will show that. The content type, the tags and the dates go along. Older versions do not."
+	switch expired := len(asked.expired); {
+	case expired == 0:
+	case len(asked.fresh) == 1:
+		q.Text += "\nIt has expired, and the copy keeps that date."
+	case expired == 1:
+		q.Text += "\n1 of them has expired, and its copy keeps that date: " + asked.expired[0] + "."
+	default:
+		q.Text += fmt.Sprintf("\n%d of them have expired, and their copies keep those dates: %s.", expired, few(asked.expired))
+	}
+	// The window lists all that stay behind afterwards. What the vault does not
+	// have is not in the question: the page could have made it up.
+	for _, behind := range []struct {
+		why   string
+		names []string
+	}{
+		{"Already in " + to + ", and left as they are", asked.there},
+		{"Left out, because deleted secrets of " + to + " have these names", asked.kept},
+		{"Left out, because they are disabled or belong to a certificate", asked.left},
+	} {
+		if len(behind.names) > 0 {
+			q.Text += fmt.Sprintf("\n%s: %d (%s).", behind.why, len(behind.names), few(behind.names))
+		}
+	}
+	if yes, err := s.confirmed(ctx, c, q); !yes || err != nil {
+		return nil, s.fail(c, err)
+	}
+
+	// The yes was for these secrets. A dialog can stay open for long, so the
+	// vaults are looked at once more.
+	found, vault, err := c.copies(ctx, from, names, to, as)
+	if err != nil {
+		return &Copied{Vault: vault, Problem: s.explain(c, err, "")}, nil
+	}
+	if !slices.Equal(found.fresh, asked.fresh) {
+		return nil, s.fail(c, fmt.Errorf("what is in %s or in %s has changed meanwhile, so nothing was copied", from, to))
+	}
+	done := &Copied{Skipped: found.there, Deleted: found.kept, Left: found.left, Missing: found.missing}
+	for n, name := range found.fresh {
+		if c.copy(n, len(found.fresh)) {
+			done.Rest = found.fresh[n:]
+			break
+		}
+		if now, _ := s.current(); now != c {
+			done.Rest, done.Problem = found.fresh[n:], s.explain(c, errMeanwhile, "")
+			break
+		}
+		there := cmp.Or(as, name)
+		_, err := c.azure.CopySecret(ctx, from, name, to, there)
+		// A secret can have changed since the lists were read.
+		read, p := !errors.As(err, new(*azure.NotRead)), s.explain(c, err, "")
+		switch {
+		case p == nil:
+			done.Created = append(done.Created, there)
+		case !read && p.Reason == azure.Disabled:
+			done.Left = append(done.Left, name)
+		case !read && p.Reason == azure.NotFound:
+			done.Missing = append(done.Missing, name)
+		case p.Reason == azure.Exists: // somebody else was faster
+			done.Skipped = append(done.Skipped, there)
+		case p.Reason == azure.Deleted: // together with a certificate, or just now
+			done.Deleted = append(done.Deleted, there)
+		default:
+			done.Failed, done.Vault, done.Problem = there, to, p
+			done.Rest = append(done.Rest, found.fresh[n+1:]...)
+			if !read {
+				done.Failed, done.Vault = name, from
+			}
+			return done, nil
+		}
+	}
+	return done, nil
+}
+
+// copy notes how far the copy has come, and tells whether it is to end.
+func (c *connection) copy(done, of int) bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.copied = Progress{done, of}
+	return c.stop
+}
+
+// StopCopy ends the copy that runs before its next secret. What is on its way
+// to Azure is finished, so that nobody has to wonder what has come of it.
+func (s *Service) StopCopy() {
+	if c, err := s.current(); err == nil {
+		c.mu.Lock()
+		c.stop = true
+		c.mu.Unlock()
+	}
+}
+
+// CopyProgress tells how far the copy has come that runs.
+func (s *Service) CopyProgress() Progress {
+	c, err := s.current()
+	if err != nil {
+		return Progress{}
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.copied
+}
+
+// few lists the first names of what the user only has to know about.
+func few(names []string) string {
+	const most = 3
+	if more := len(names) - most; more > 0 {
+		return fmt.Sprintf("%s and %d more", strings.Join(names[:most], ", "), more)
+	}
+	return strings.Join(names, ", ")
+}
+
+// copies reads the lists of both vaults, and no value. The names are as the
+// vault from spells them. Only those in there and kept are the ones that the
+// secrets would have in the vault to. With an error it tells which of the two
+// vaults has not answered.
+func (c *connection) copies(ctx context.Context, from string, names []string, to, as string) (copies, string, error) {
+	var found copies
+	wanted := map[string]bool{}
+	for _, name := range names {
+		wanted[strings.ToLower(name)] = true
+	}
+	ours, err := c.secrets(ctx, from)
+	if err != nil {
+		return found, from, err
+	}
+	var can []azure.Item
+	for _, i := range ours {
+		switch key := strings.ToLower(i.Name); {
+		case !wanted[key]:
+			continue
+		case i.Enabled && !i.Managed:
+			can = append(can, i)
+		default:
+			found.left = append(found.left, i.Name)
+		}
+		delete(wanted, strings.ToLower(i.Name))
+	}
+	for _, name := range names {
+		if key := strings.ToLower(name); wanted[key] {
+			found.missing = append(found.missing, name)
+			delete(wanted, key)
+		}
+	}
+
+	// If nobody knows what the other vault has, nothing goes there.
+	theirs, err := c.secrets(ctx, to)
+	if err != nil {
+		return found, to, err
+	}
+	taken, deleted := map[string]bool{}, map[string]bool{}
+	for _, i := range theirs {
+		taken[strings.ToLower(i.Name)] = true
+	}
+	// Not every vault has these, and Azure would refuse the names anyway.
+	gone, _ := c.azure.DeletedSecrets(ctx, to)
+	for _, d := range gone {
+		deleted[strings.ToLower(d.Name)] = true
+	}
+	for _, i := range can {
+		switch there := cmp.Or(as, i.Name); {
+		case taken[strings.ToLower(there)]:
+			found.there = append(found.there, there)
+		case deleted[strings.ToLower(there)]:
+			found.kept = append(found.kept, there)
+		default:
+			found.fresh = append(found.fresh, i.Name)
+			if i.Expires != nil && !i.Expires.After(time.Now()) {
+				found.expired = append(found.expired, i.Name)
+			}
+		}
+	}
+	return found, "", nil
+}
+
+// secrets lists all secrets of a vault.
+func (c *connection) secrets(ctx context.Context, vault string) ([]azure.Item, error) {
+	list, err := c.azure.List(vault, azure.Secret)
+	var all []azure.Item
+	for err == nil && list.More() {
+		var page []azure.Item
+		page, err = list.Next(ctx)
+		all = append(all, page...)
+	}
+	return all, err
+}

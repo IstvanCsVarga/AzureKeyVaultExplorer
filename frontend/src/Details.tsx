@@ -18,6 +18,8 @@ type Props = {
   again: string; // what was loaded is out of date when this changes
   made: string; // the last version that the user has added to something
   write: (w: Writing) => void;
+  /** copy is for another vault, or for another name. */
+  copy: () => void;
   remove: () => void;
   removal?: Removal; // if it is about this item
   /** restore has an older version become the current one, and tells whether it is. */
@@ -33,7 +35,7 @@ export type Removal = { name: string; problem?: Problem };
 export type Restoring = { name: string; version: string; problem?: Problem };
 
 /** Details is the panel about one item. Its value is hidden, and gone with it. */
-export function Details({ vault, item, version: wanted = "", again, made, write, remove, removal, restore, restoring, close }: Props) {
+export function Details({ vault, item, version: wanted = "", again, made, write, copy, remove, removal, restore, restoring, close }: Props) {
   const app = useContext(AppContext);
   const versions = useLoad("versions", () => service.Versions(vault, item.kind, item.name), { again, wait: pause });
   const [chosen, choose] = useState<Item | null>(null); // a version, or null for the current one
@@ -158,9 +160,12 @@ export function Details({ vault, item, version: wanted = "", again, made, write,
         </>
       )}
       {own && (
-        <button className="delete" aria-disabled={removal && !removal.problem} onClick={remove}>
-          {removal && !removal.problem ? "Asking Azure…" : "Delete secret"}
-        </button>
+        <div className="buttons whole">
+          <button onClick={copy}>Copy to a vault…</button>
+          <button className="delete" aria-disabled={removal && !removal.problem} onClick={remove}>
+            {removal && !removal.problem ? "Asking Azure…" : "Delete secret"}
+          </button>
+        </div>
       )}
       {removal?.problem && <Trouble problem={removal.problem} vault={vault} change="delete" />}
     </>,
