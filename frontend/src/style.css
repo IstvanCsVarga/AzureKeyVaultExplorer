@@ -283,6 +283,10 @@ button.quiet:hover {
   color: var(--muted);
   pointer-events: none;
 }
+.field .select {
+  align-self: flex-start;
+  max-width: 100%;
+}
 .segments {
   display: inline-flex;
   flex: none;
@@ -921,9 +925,10 @@ button.quiet:hover {
 .details h3 {
   margin-top: 8px;
 }
-.details .delete {
-  align-self: flex-start;
+.details .whole {
   margin-top: 8px;
+}
+.details .delete {
   color: var(--danger);
 }
 .titled {
@@ -1232,6 +1237,10 @@ form > .buttons p {
 .outcome p {
   margin-top: 8px;
   overflow-wrap: anywhere;
+}
+/* With nothing to say it takes no room among the fields, but stays where screen readers listen. */
+form > .outcome:empty {
+  position: absolute;
 }
 .columns {
   margin: 12px 0 0;

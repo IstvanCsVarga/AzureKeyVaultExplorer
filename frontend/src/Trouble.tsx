@@ -11,13 +11,18 @@ type Help = { title: string; text: string; action?: Action };
 export const roleFor = (kind: Kind) => (kind === Kind.Key || kind === Kind.Certificate ? "Key Vault Reader" : "Key Vault Secrets User, or Key Vault Reader if you only need the names");
 
 /** Change is what was to happen to a secret. */
-type Change = "save" | "import" | "delete" | "recover" | "restore";
+type Change = "save" | "import" | "copy" | "delete" | "recover" | "restore";
 
 /** help says what a problem means, also for a change, and what the user can do about it. */
 export function help(p: Problem, vault: string, app: App, change?: Change, role = roleFor(Kind.Secret)): Help {
   const signIn = (label: string) => ({ label, run: () => app.signIn(p.signIn) });
   switch (p.reason) {
     case Reason.NoRole:
+      if (change === "copy")
+        return {
+          title: "You may not copy this",
+          text: `${vault || "One of the two vaults"} uses Azure roles, and none of yours allows this. It takes the role Key Vault Secrets User in the vault that the secrets come from, and Key Vault Secrets Officer in the one that they go to.`,
+        };
       if (change)
         return {
           title: "You may not change secrets here",
@@ -28,6 +33,11 @@ export function help(p: Problem, vault: string, app: App, change?: Change, role 
         text: `The vault uses Azure roles, and none of yours allows this. Ask someone who manages it for the role ${role}. A new role can take ten minutes to work.`,
       };
     case Reason.NoPolicy:
+      if (change === "copy")
+        return {
+          title: "You may not copy this",
+          text: `${vault || "One of the two vaults"} uses access policies, and they do not allow you this. It takes the permissions List and Get in the vault that the secrets come from, and List and Set in the one that they go to.`,
+        };
       if (change)
         return {
           title: "You may not change secrets here",
@@ -67,6 +77,7 @@ export function help(p: Problem, vault: string, app: App, change?: Change, role 
             ? {
                 save: "The secret may have been saved. Cancel to see what the vault has now, or try again.",
                 import: "The secret may have been created. To make sure and to go on, import the file once more: what is there by then stays as it is.",
+                copy: `The secret may have been created in ${vault || "the other vault"}. To make sure and to go on, copy once more: what is there by then stays as it is.`,
                 delete: "The secret may be gone. If it is still in the list in a minute, try again.",
                 recover: "The secret may be back. Close this to see what the vault has now, or try again.",
                 restore: "A copy of this version may be the current one by now. Look at the versions before you try again.",
