@@ -11,8 +11,38 @@ permissions:
   contents: read
 
 jobs:
+  # A pull request only has those languages read that it changes. build/changes
+  # sorts its files, as for the builds.
+  changes:
+    name: Changes
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      codeql: ${{ steps.sort.outputs.codeql }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 2 # a pull request is here as its merge into the base
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          cache: false
+      - id: sort
+        run: |
+          # Without such a merge, nobody knows what the pull request changes.
+          if [ "$EVENT" = pull_request ] && git rev-parse --quiet --verify HEAD^2 > /dev/null; then
+            git diff --name-only --no-renames HEAD^1 HEAD | go run ./build/changes
+          else
+            go run ./build/changes -all
+          fi | tee -a "$GITHUB_OUTPUT"
+        env:
+          EVENT: ${{ github.event_name }}
+
   analyze:
-    name: Analyze (${{ matrix.language }})
+    name: Analyze
+    needs: changes
+    if: needs.changes.outputs.codeql != '[]'
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     permissions:
@@ -21,10 +51,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - { language: go, build-mode: manual }
-          - { language: javascript-typescript, build-mode: none }
-          - { language: actions, build-mode: none }
+        language: ${{ fromJSON(needs.changes.outputs.codeql) }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -36,7 +63,7 @@ jobs:
       - uses: github/codeql-action/init@819595899d1cfe1cc8699600736abce75d59edb3 # v4.39.6
         with:
           languages: ${{ matrix.language }}
-          build-mode: ${{ matrix.build-mode }}
+          build-mode: ${{ matrix.language == 'go' && 'manual' || 'none' }}
       - if: matrix.language == 'go'
         run: go build ./...
       - uses: github/codeql-action/analyze@819595899d1cfe1cc8699600736abce75d59edb3 # v4.39.6

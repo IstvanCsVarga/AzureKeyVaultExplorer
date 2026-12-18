@@ -1,6 +1,9 @@
 package main
 
 import (
+	"os"
+	"regexp"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -86,5 +89,48 @@ func TestWhatAChangeRuns(t *testing.T) {
 func TestEverything(t *testing.T) {
 	if got := short(everything()); got != all {
 		t.Errorf("got %s\nwant %s", got, all)
+	}
+}
+
+// A name that only one side knows would be empty for the other, and a job that
+// waits for "true" would then never run.
+func TestTheWorkflowsReadWhatIsWritten(t *testing.T) {
+	var written []string
+	for line := range strings.Lines(everything().outputs()) {
+		name, _, _ := strings.Cut(line, "=")
+		written = append(written, name)
+	}
+	slices.Sort(written)
+
+	read := map[string][]string{}
+	for _, file := range []string{"build.yml", "codeql.yml"} {
+		text, err := os.ReadFile("../../.github/workflows/" + file)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, found := range regexp.MustCompile(`(?:needs\.changes|steps\.sort)\.outputs\.(\w+)`).FindAllStringSubmatch(string(text), -1) {
+			if !slices.Contains(read[file], found[1]) {
+				read[file] = append(read[file], found[1])
+			}
+		}
+		if len(read[file]) == 0 {
+			t.Errorf("%s reads nothing of what this program says", file)
+		}
+		for _, name := range read[file] {
+			if !slices.Contains(written, name) {
+				t.Errorf("%s reads %q, which this program does not write: it writes %q", file, name, written)
+			}
+		}
+		// What a job reads comes from the job "Changes", which has to pass it on.
+		for _, name := range read[file] {
+			if !strings.Contains(string(text), name+": ${{ steps.sort.outputs."+name+" }}") {
+				t.Errorf("%s: the job Changes does not pass %q on", file, name)
+			}
+		}
+	}
+	for _, name := range written {
+		if !slices.Contains(read["build.yml"], name) && !slices.Contains(read["codeql.yml"], name) {
+			t.Errorf("no workflow reads %q", name)
+		}
 	}
 }
