@@ -32,7 +32,7 @@ func TestALookInsideTheDemo(t *testing.T) {
 	if err != nil || listed != 15 || look.Asked != 15 {
 		t.Fatalf("got %d and %+v, %v", listed, look, err)
 	}
-	found, err := s.FindInside("stripe-api-key", search.Options{})
+	found, err := s.FindInside("stripe-api-key", search.Options{}, "")
 	var vaults []string
 	for _, i := range found.Items {
 		vaults = append(vaults, i.Vault)

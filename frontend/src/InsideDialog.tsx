@@ -1,6 +1,6 @@
 import { useContext, useEffect, useRef, useState } from "react";
 import type { Target } from "./address";
-import { problem, service, until, type Problem } from "./api";
+import { Expiry, problem, service, until, type Problem } from "./api";
 import { AppContext } from "./context";
 import { Dialog } from "./Dialog";
 import { moment } from "./format";
@@ -48,7 +48,7 @@ export function InsideDialog({ query: typedBefore, vaults, open, close }: Props)
     return () => clearInterval(timer);
   }, [running]);
   const never = !!look && !looked.busy && !running && !look.at;
-  const found = useLoad(look?.running || look?.at ? "found" : "", () => service.FindInside(query, { regex, caseSensitive }), {
+  const found = useLoad(look?.running || look?.at ? "found" : "", () => service.FindInside(query, { regex, caseSensitive }, Expiry.$zero), {
     again: JSON.stringify([query, regex, caseSensitive, look?.asked, look?.at]),
     wait: 50,
   });
@@ -110,7 +110,7 @@ export function InsideDialog({ query: typedBefore, vaults, open, close }: Props)
       {never && (
         <p>
           This asks every vault that Azure lists for you ({count(told)}) for its lists of secrets, keys and certificates. They have the names, dates and tags, never a value. The log of every vault
-          will show that you have read them. Of all that, Strongroom keeps the names, until you sign out or quit, and in no file.
+          will show that you have read them. Of all that, Strongroom keeps the names, when each expires and whether it is enabled, until you sign out or quit, and in no file.
         </p>
       )}
       {/* Before what was found, so that the keyboard gets there first. */}

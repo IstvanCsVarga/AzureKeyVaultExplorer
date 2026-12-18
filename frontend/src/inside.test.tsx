@@ -31,7 +31,9 @@ const slow = () => {
 // watch that. So nothing is asked before the user has read it and said so.
 test("typing never starts a look, and the first one says what it does", async () => {
   const { user, box } = await ask("token");
-  expect(box.getByText(/every vault that Azure lists for you/).textContent).toMatch(/3 vaults.*dates and tags.*never a value.*log of every vault/);
+  expect(box.getByText(/every vault that Azure lists for you/).textContent).toMatch(
+    /3 vaults.*dates and tags.*never a value.*log of every vault.*keeps the names, when each expires and whether it is enabled, until you sign out or quit, and in no file/,
+  );
   await later(200);
   expect(go.LookInside).not.toHaveBeenCalled();
   expect(go.FindInside).not.toHaveBeenCalled(); // there is nothing to find yet
@@ -39,7 +41,7 @@ test("typing never starts a look, and the first one says what it does", async ()
   await user.click(box.getByRole("button", { name: "Look inside 3 vaults" }));
   await waitFor(() => expect(found(box)).toEqual(tokens));
   expect(go.LookInside).toHaveBeenCalledExactlyOnceWith(3);
-  expect(go.FindInside).toHaveBeenLastCalledWith("token", { regex: false, caseSensitive: false });
+  expect(go.FindInside).toHaveBeenLastCalledWith("token", { regex: false, caseSensitive: false }, "");
   expect(status(box)).toBe(`3 of 3 vaults answered in full, ${moment(looked.at)}.`);
   expect(box.queryByText(/log of every vault/)).toBeNull();
   expect(go.Reveal).not.toHaveBeenCalled();
@@ -99,9 +101,9 @@ test("the next search is answered from what the last look has found", async () =
   await user.type(search, "COOKIE");
   await waitFor(() => expect(found(box)).toEqual(["cookie-key secret in web-prod"]));
   await user.click(box.getByRole("button", { name: "Match case" }));
-  await waitFor(() => expect(go.FindInside).toHaveBeenLastCalledWith("COOKIE", { regex: false, caseSensitive: true }));
+  await waitFor(() => expect(go.FindInside).toHaveBeenLastCalledWith("COOKIE", { regex: false, caseSensitive: true }, ""));
   await user.click(box.getByRole("button", { name: "Regular expression" }));
-  await waitFor(() => expect(go.FindInside).toHaveBeenLastCalledWith("COOKIE", { regex: true, caseSensitive: true }));
+  await waitFor(() => expect(go.FindInside).toHaveBeenLastCalledWith("COOKIE", { regex: true, caseSensitive: true }, ""));
   await user.clear(search);
   await user.type(search, "zebra");
   expect(await box.findByText("No name matches.")).toBeTruthy();
@@ -241,7 +243,7 @@ test("a look that cannot start says why, and what the last one has found stays",
 
 test("more than fits is counted, and a pattern that means nothing is explained", async () => {
   Object.assign(looked, before);
-  go.FindInside.mockResolvedValue({ items: [{ vault: "sandbox", kind: Kind.Secret, name: "token-0001" }], total: 1240 });
+  go.FindInside.mockResolvedValue({ items: [{ vault: "sandbox", kind: Kind.Secret, name: "token-0001", expires: null, enabled: true }], total: 1240 });
   const { user, box } = await ask("token");
   expect(await box.findByText("These are the first 1 of 1,240. Type more of the name to see fewer.")).toBeTruthy();
   go.FindInside.mockRejectedValue(trouble(Reason.Other, { message: "missing closing )" }));

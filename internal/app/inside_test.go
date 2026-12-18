@@ -1,7 +1,9 @@
 package app
 
 import (
+	"cmp"
 	"context"
+	"encoding/json"
 	"fmt"
 	"maps"
 	"net/http"
@@ -238,7 +240,7 @@ func TestFindInside(t *testing.T) {
 		big.Secrets = append(big.Secrets, made(fmt.Sprintf("item-%03d", i), "hunter2"))
 	}
 	f.azure.Add(big)
-	if found, err := f.FindInside("stripe", search.Options{}); err != nil || len(found.Items) != 0 || found.Total != 0 {
+	if found, err := f.FindInside("stripe", search.Options{}, ""); err != nil || len(found.Items) != 0 || found.Total != 0 {
 		t.Errorf("before any look: %+v, %v", found, err)
 	}
 	if look := f.Looked(); look.Running || look.At != nil || look.Asked != 0 {
@@ -266,17 +268,17 @@ func TestFindInside(t *testing.T) {
 		{"web", search.Options{}, []string{"payments-prod certificate web"}}, // the name of a vault is not that of an item
 		{"nothing like it", search.Options{}, []string{}},
 	} {
-		found, err := f.FindInside(tt.query, tt.o)
+		found, err := f.FindInside(tt.query, tt.o, "")
 		if err != nil || !slices.Equal(names(found), tt.want) || found.Total != len(tt.want) {
 			t.Errorf("%q: got %v of %d, %v; want %v", tt.query, names(found), found.Total, err, tt.want)
 		}
 	}
 	// Nobody reads thousands of lines, and the window would be slow with them.
-	found, err := f.FindInside("item", search.Options{})
+	found, err := f.FindInside("item", search.Options{}, "")
 	if err != nil || len(found.Items) != 200 || found.Total != 230 || found.Items[0].Name != "item-000" || found.Items[199].Name != "item-199" {
 		t.Errorf("got %d of %d, %v", len(found.Items), found.Total, err)
 	}
-	if _, err := f.FindInside("(", search.Options{Regex: true}); err == nil || !strings.Contains(err.Error(), "missing closing )") || reason(err) != azure.Other {
+	if _, err := f.FindInside("(", search.Options{Regex: true}, ""); err == nil || !strings.Contains(err.Error(), "missing closing )") || reason(err) != azure.Other {
 		t.Errorf("got %v", err)
 	}
 	if after := f.azure.Requests()[before:]; len(after) != 0 {
@@ -288,11 +290,161 @@ func TestFindInside(t *testing.T) {
 	if _, err := f.looks(t.Context(), 8); err != nil {
 		t.Fatal(err)
 	}
-	if found, err := f.FindInside("stripe-api-key", search.Options{}); err != nil || !slices.Equal(names(found), everywhere[1:]) {
+	if found, err := f.FindInside("stripe-api-key", search.Options{}, ""); err != nil || !slices.Equal(names(found), everywhere[1:]) {
 		t.Errorf("after another look: %v, %v", names(found), err)
 	}
-	if found, err := f.FindInside("item", search.Options{}); err != nil || found.Total != 0 {
+	if found, err := f.FindInside("item", search.Options{}, ""); err != nil || found.Total != 0 {
 		t.Errorf("after another look, from a vault that is not listed any more: %v, %v", names(found), err)
+	}
+}
+
+// expiring makes a secret that expires then.
+func expiring(name string, at time.Time) *fakeazure.Object {
+	o := made(name, "hunter2")
+	o.Versions[1].Expires = at
+	return o
+}
+
+// "The audit says that some secrets never expire." One search lists what has
+// expired, another what will soon, a third what has no date at all, each from
+// all vaults. Go decides which is which, from the dates that the lists have,
+// and the window gets nothing else of them.
+func TestFindInsideByExpiry(t *testing.T) {
+	f := signedIn(t)
+	const day = 24 * time.Hour
+	in := func(d time.Duration) time.Time { return time.Now().Add(d) }
+	off := func(o *fakeazure.Object) *fakeazure.Object {
+		o.Versions[1].Disabled = true
+		return o
+	}
+	nine := in(9 * day)
+	web := listed("web-prod", "session-key")
+	web.Secrets = append(web.Secrets,
+		expiring("api-token", nine),
+		expiring("old-token", in(-12*day)),
+		expiring("renewed", in(200*day)),
+		expiring("just-expired", in(-time.Minute)),
+		expiring("nearly", in(time.Hour)),
+		// Soon is within 30 days. A vault's list in the window warns of the same
+		// days: validity in frontend/src/format.ts, with a test of its own.
+		expiring("just-soon", in(30*day-time.Minute)),
+		expiring("not-yet", in(30*day+time.Minute)),
+		// An audit wants to see what is switched off as well.
+		off(expiring("retired", in(-400*day))),
+		off(made("unused", "hunter2")),
+	)
+	// Azure keeps a key and a secret for each certificate, with its dates.
+	web.AddCertificate("www", "www.contoso.example", in(-340*day), in(25*day))
+	stg := listed("web-stg")
+	stg.Secrets = append(stg.Secrets, expiring("api-token", nine), expiring("another-token", nine))
+	// Should those two ever be listed without the dates, they are still not
+	// something that never expires.
+	stg.AddCertificate("api", "api.contoso.example", in(-10*day), in(355*day))
+	stg.Keys[0].Versions[0].Expires, stg.Secrets[2].Versions[0].Expires = time.Time{}, time.Time{}
+	f.azure.Add(web)
+	f.azure.Add(stg)
+	if _, err := f.looks(t.Context(), 4); err != nil {
+		t.Fatal(err)
+	}
+	before := len(f.azure.Requests())
+
+	// What is nearest to now comes first: that is what somebody has to see to.
+	expired := []string{"web-prod secret just-expired", "web-prod secret old-token", "web-prod secret retired"}
+	soonest := []string{
+		"web-prod secret nearly",
+		// On the same day: by name and vault, as every list.
+		"web-stg secret another-token", "web-prod secret api-token", "web-stg secret api-token",
+		// Once, and not its key and its secret as well.
+		"web-prod certificate www", "web-prod secret just-soon",
+	}
+	var never []string
+	for i := range 30 {
+		never = append(never, fmt.Sprintf("payments-prod secret api-key-%02d", i))
+	}
+	never = append(never, "web-prod secret session-key", "payments-prod key signing", "web-prod secret unused", "payments-prod certificate web")
+	for _, tt := range []struct {
+		query  string
+		o      search.Options
+		expiry Expiry
+		want   []string
+	}{
+		{"", search.Options{}, Expired, expired},
+		{"", search.Options{}, ExpiresSoon, soonest},
+		{"", search.Options{}, NoExpiry, never},
+		// What is typed has to match as well.
+		{"token", search.Options{}, Expired, []string{"web-prod secret old-token"}},
+		{"token", search.Options{}, ExpiresSoon, []string{"web-stg secret another-token", "web-prod secret api-token", "web-stg secret api-token"}},
+		{"^API", search.Options{Regex: true}, ExpiresSoon, []string{"web-prod secret api-token", "web-stg secret api-token"}},
+		{"^API", search.Options{Regex: true, CaseSensitive: true}, ExpiresSoon, []string{}},
+		{"web", search.Options{}, NoExpiry, []string{"payments-prod certificate web"}},
+		{"token", search.Options{}, NoExpiry, []string{}},
+		{"renewed", search.Options{}, "", []string{"web-prod secret renewed"}},
+	} {
+		found, err := f.FindInside(tt.query, tt.o, tt.expiry)
+		if err != nil || !slices.Equal(names(found), tt.want) || found.Total != len(tt.want) {
+			t.Errorf("%q, %q: got %v of %d, %v; want %v", tt.query, tt.expiry, names(found), found.Total, err, tt.want)
+		}
+	}
+
+	// Without a choice it is everything, as before, each with its date and
+	// whether it is enabled.
+	all, err := f.FindInside("", search.Options{}, "")
+	if err != nil || all.Total != 46 || len(all.Items) != 46 {
+		t.Fatalf("got %v of %d, %v", names(all), all.Total, err)
+	}
+	got := map[string]Found{}
+	for _, i := range all.Items {
+		got[i.Vault+" "+string(i.Kind)+" "+i.Name] = i
+	}
+	if i := got["web-prod secret api-token"]; i.Expires == nil || i.Expires.Unix() != nine.Unix() || !i.Enabled {
+		t.Errorf("api-token: %+v", i)
+	}
+	if i := got["web-prod secret retired"]; i.Expires == nil || i.Enabled {
+		t.Errorf("retired: %+v", i)
+	}
+	if i := got["web-prod secret unused"]; i.Expires != nil || i.Enabled {
+		t.Errorf("unused: %+v", i)
+	}
+	if i := got["web-prod secret session-key"]; i.Expires != nil || !i.Enabled {
+		t.Errorf("session-key: %+v", i)
+	}
+	// Nothing else that the lists have goes to the window, such as tags.
+	sent, err := json.Marshal(all.Items[0])
+	var fields map[string]any
+	if err := cmp.Or(err, json.Unmarshal(sent, &fields)); err != nil {
+		t.Fatal(err)
+	}
+	if has := slices.Sorted(maps.Keys(fields)); !slices.Equal(has, []string{"enabled", "expires", "kind", "name", "vault"}) {
+		t.Errorf("the window gets %s", sent)
+	}
+
+	// The window is not trusted with what there is to choose from.
+	for _, expiry := range []Expiry{"all", "Expired", "soon ", "none\x00"} {
+		if found, err := f.FindInside("", search.Options{}, expiry); reason(err) != azure.Other || !strings.Contains(err.Error(), "no choice") || found.Items != nil || found.Total != 0 {
+			t.Errorf("%q: got %d, %v", expiry, found.Total, err)
+		}
+	}
+	if after := f.azure.Requests()[before:]; len(after) != 0 {
+		t.Errorf("searching sent %v", after)
+	}
+
+	// Of more than the window shows, it gets what has expired last, which is not
+	// what a vault lists first. And however much has expired, it does not hide
+	// what will.
+	big := listed("data-prod")
+	for i := range 230 {
+		big.Secrets = append(big.Secrets, expiring(fmt.Sprintf("item-%03d", i), in(-1000*day+time.Duration(i)*time.Hour)))
+	}
+	f.azure.Add(big)
+	if _, err := f.looks(t.Context(), 5); err != nil {
+		t.Fatal(err)
+	}
+	found, err := f.FindInside("", search.Options{}, Expired)
+	if err != nil || len(found.Items) != 200 || found.Total != 233 || !slices.Equal(names(found)[:3], expired) || found.Items[3].Name != "item-229" || found.Items[199].Name != "item-033" {
+		t.Errorf("got %d of %d, %v: %v", len(found.Items), found.Total, err, names(found))
+	}
+	if found, err := f.FindInside("", search.Options{}, ExpiresSoon); err != nil || !slices.Equal(names(found), soonest) {
+		t.Errorf("got %v, %v; want %v", names(found), err, soonest)
 	}
 }
 
@@ -311,7 +463,7 @@ func TestLookInsideAsksFewVaultsAtATime(t *testing.T) {
 		if vault == "vault-09" {
 			once.Do(func() {
 				meanwhile = f.Looked()
-				so, _ = f.FindInside("secret", search.Options{})
+				so, _ = f.FindInside("secret", search.Options{}, "")
 			})
 		}
 	}
@@ -401,13 +553,13 @@ func TestALookCanBeStopped(t *testing.T) {
 		t.Error("it got to the last vault")
 	}
 	// What it has found by then is there.
-	if found, err := f.FindInside("secret-0", search.Options{}); err != nil || found.Total < 2 || found.Total > 5 {
+	if found, err := f.FindInside("secret-0", search.Options{}, ""); err != nil || found.Total < 2 || found.Total > 5 {
 		t.Errorf("found %v, %v", names(found), err)
 	}
 	if look, err := f.looks(t.Context(), 14); err != nil || look.Asked != 14 {
 		t.Errorf("once more: %+v, %v", look, err)
 	}
-	if found, err := f.FindInside("secret", search.Options{}); err != nil || found.Total != 12 {
+	if found, err := f.FindInside("secret", search.Options{}, ""); err != nil || found.Total != 12 {
 		t.Errorf("found %v, %v", names(found), err)
 	}
 }
@@ -424,7 +576,7 @@ func TestSigningOutEndsALook(t *testing.T) {
 	if asked := f.contacted(); len(asked) > 4 {
 		t.Errorf("it went on to ask %v", asked)
 	}
-	if _, err := f.FindInside("secret", search.Options{}); reason(err) != azure.SignIn {
+	if _, err := f.FindInside("secret", search.Options{}, ""); reason(err) != azure.SignIn {
 		t.Errorf("got %v", err)
 	}
 }
@@ -447,7 +599,7 @@ func TestALookThatCannotStart(t *testing.T) {
 	if now := f.Looked(); now.Running || now.Asked != first.Asked || !now.At.Equal(*first.At) {
 		t.Errorf("now it says %+v", now)
 	}
-	if found, err := f.FindInside("stripe", search.Options{}); err != nil || found.Total != 3 {
+	if found, err := f.FindInside("stripe", search.Options{}, ""); err != nil || found.Total != 3 {
 		t.Errorf("found %v, %v", names(found), err)
 	}
 }
@@ -476,7 +628,7 @@ func TestWhatALookFindsGoesWithTheSession(t *testing.T) {
 		if s, err := tt.change(f); err != nil || !s.SignedIn {
 			t.Fatalf("%s: %+v, %v", tt.name, s, err)
 		}
-		found, err := f.FindInside("stripe", search.Options{})
+		found, err := f.FindInside("stripe", search.Options{}, "")
 		if err != nil || found.Total != tt.want {
 			t.Errorf("%s: found %v, %v", tt.name, names(found), err)
 		}
@@ -515,7 +667,7 @@ func TestALookDoesNotOutliveItsSession(t *testing.T) {
 	if err == nil || look.Running || look.At != nil || look.Asked != 0 {
 		t.Errorf("got %+v, %v", look, err)
 	}
-	if found, err := f.FindInside("secret", search.Options{}); err != nil || found.Total != 0 {
+	if found, err := f.FindInside("secret", search.Options{}, ""); err != nil || found.Total != 0 {
 		t.Errorf("found %v, %v", names(found), err)
 	}
 	if slices.Contains(f.contacted(), "vault-11") {
@@ -553,7 +705,7 @@ func TestALookAsksAsManyVaultsAsTheUserWasTold(t *testing.T) {
 	if now := f.Looked(); now.Running || now.Asked != 8 || now.Vaults != 8 || !now.At.Equal(*first.At) {
 		t.Errorf("now it says %+v", now)
 	}
-	if found, err := f.FindInside("stripe", search.Options{}); err != nil || found.Total != 3 {
+	if found, err := f.FindInside("stripe", search.Options{}, ""); err != nil || found.Total != 3 {
 		t.Errorf("found %v, %v", names(found), err)
 	}
 	if slices.Contains(f.contacted(), "web-dev") {
@@ -562,7 +714,7 @@ func TestALookAsksAsManyVaultsAsTheUserWasTold(t *testing.T) {
 	if look, err := f.looks(t.Context(), 9); err != nil || look.Asked != 9 {
 		t.Errorf("got %+v, %v", look, err)
 	}
-	if found, err := f.FindInside("stripe", search.Options{}); err != nil || found.Total != 4 {
+	if found, err := f.FindInside("stripe", search.Options{}, ""); err != nil || found.Total != 4 {
 		t.Errorf("found %v, %v", names(found), err)
 	}
 }
@@ -579,7 +731,7 @@ func TestTheNextLookForgetsWhoHasRefused(t *testing.T) {
 	if look, err := f.looks(t.Context(), 3); err != nil || look.Asked != 3 || len(look.Refused) != 0 {
 		t.Errorf("got %+v, %v", look, err)
 	}
-	if found, err := f.FindInside("stripe", search.Options{}); err != nil || !slices.Equal(names(found), []string{"people-prod secret stripe-api-key"}) {
+	if found, err := f.FindInside("stripe", search.Options{}, ""); err != nil || !slices.Equal(names(found), []string{"people-prod secret stripe-api-key"}) {
 		t.Errorf("found %v, %v", names(found), err)
 	}
 }
@@ -613,7 +765,7 @@ func TestALookSaysSoIfItsSessionIsGone(t *testing.T) {
 	if now := f.Looked(); now.Running || now.Asked != 14 || !now.At.Equal(*first.At) {
 		t.Errorf("now it says %+v, and before %+v", now, first)
 	}
-	if found, err := f.FindInside("secret", search.Options{}); err != nil || found.Total != 12 {
+	if found, err := f.FindInside("secret", search.Options{}, ""); err != nil || found.Total != 12 {
 		t.Errorf("found %v, %v", names(found), err)
 	}
 }

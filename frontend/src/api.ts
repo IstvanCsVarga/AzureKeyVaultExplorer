@@ -6,6 +6,7 @@ import { Reason } from "../bindings/github.com/IstvanCsVarga/strongroom/internal
 export * as service from "../bindings/github.com/IstvanCsVarga/strongroom/internal/app/service";
 export type { Copied, Exported, Found, Imported, Look, Problem, Progress, Saved, Settings, State, Update } from "../bindings/github.com/IstvanCsVarga/strongroom/internal/app/models";
 export { Method, type Tenant } from "../bindings/github.com/IstvanCsVarga/strongroom/internal/auth/models";
+export { Expiry } from "../bindings/github.com/IstvanCsVarga/strongroom/internal/app/models";
 export { Kind, Reason } from "../bindings/github.com/IstvanCsVarga/strongroom/internal/azure/models";
 export type { CertificateInfo, Item, KeyInfo, Properties, Vault } from "../bindings/github.com/IstvanCsVarga/strongroom/internal/azure/models";
 

@@ -81,7 +81,7 @@ const company: Service = {
   Looked: async () => ({ ...looked }),
   // Only what the vaults hold that were asked so far.
   FindInside: async (query) => {
-    const all = Object.entries(contents).slice(0, looked.asked).flatMap(([vault, items]) => items.map(({ kind, name }) => ({ vault, kind, name })));
+    const all = Object.entries(contents).slice(0, looked.asked).flatMap(([vault, items]) => items.map(({ kind, name, expires, enabled }) => ({ vault, kind, name, expires, enabled })));
     const items = all.filter((i) => i.name.includes(query.toLowerCase()));
     return { items, total: items.length };
   },

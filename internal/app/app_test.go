@@ -1074,6 +1074,8 @@ func TestEveryErrorIsMadeForTheWindow(t *testing.T) {
 				in = append(in, reflect.ValueOf(t.Context()))
 			case arg == reflect.TypeFor[azure.Kind]():
 				in = append(in, reflect.ValueOf(azure.Secret))
+			case arg == reflect.TypeFor[Expiry]():
+				in = append(in, reflect.ValueOf(ExpiresSoon))
 			case arg == reflect.TypeFor[search.Options]():
 				in = append(in, reflect.ValueOf(search.Options{Regex: true}))
 			case arg.Kind() == reflect.String && j == 1 && m.Type().In(0) == reflect.TypeFor[context.Context]() && name != "SwitchTenant" && name != "AllowVault":
