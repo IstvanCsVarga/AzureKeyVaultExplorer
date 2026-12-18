@@ -37,5 +37,5 @@ func backend() (app.Options, error) {
 		return app.Options{}, err
 	}
 	client := egress.New(egress.Transport())
-	return app.Options{Auth: signIn{auth.NewBrowser(client)}, HTTP: client, Store: settings, Updates: newer, FromStore: update.Packaged(), Notice: notice}, nil
+	return app.Options{Auth: signIn{auth.NewBrowser(client)}, HTTP: client, Store: settings, Updates: newer, FromStore: update.FromStore(), Notice: notice}, nil
 }
