@@ -148,7 +148,7 @@ func secretItem(p *azsecrets.SecretProperties) Item {
 	i := newItem(Secret, (*string)(p.ID), p.Tags)
 	i.ContentType, i.Managed = value(p.ContentType), value(p.Managed)
 	if a := p.Attributes; a != nil {
-		i.Enabled, i.Created, i.Updated, i.Expires, i.NotBefore = value(a.Enabled), value(a.Created), value(a.Updated), a.Expires, a.NotBefore
+		i.Enabled, i.Created, i.Updated, i.Expires, i.NotBefore = value(a.Enabled), value(a.Created), value(a.Updated), utc(a.Expires), utc(a.NotBefore)
 		i.recovery = recovery(a)
 	}
 	return i
@@ -158,7 +158,7 @@ func keyItem(p *azkeys.KeyProperties) Item {
 	i := newItem(Key, (*string)(p.KID), p.Tags)
 	i.Managed = value(p.Managed)
 	if a := p.Attributes; a != nil {
-		i.Enabled, i.Created, i.Updated, i.Expires, i.NotBefore = value(a.Enabled), value(a.Created), value(a.Updated), a.Expires, a.NotBefore
+		i.Enabled, i.Created, i.Updated, i.Expires, i.NotBefore = value(a.Enabled), value(a.Created), value(a.Updated), utc(a.Expires), utc(a.NotBefore)
 	}
 	return i
 }
@@ -166,7 +166,7 @@ func keyItem(p *azkeys.KeyProperties) Item {
 func certificateItem(p *azcertificates.CertificateProperties) Item {
 	i := newItem(Certificate, (*string)(p.ID), p.Tags)
 	if a := p.Attributes; a != nil {
-		i.Enabled, i.Created, i.Updated, i.Expires, i.NotBefore = value(a.Enabled), value(a.Created), value(a.Updated), a.Expires, a.NotBefore
+		i.Enabled, i.Created, i.Updated, i.Expires, i.NotBefore = value(a.Enabled), value(a.Created), value(a.Updated), utc(a.Expires), utc(a.NotBefore)
 	}
 	return i
 }
@@ -185,6 +185,16 @@ func newItem(kind Kind, id *string, tags map[string]*string) Item {
 		i.Tags[k] = value(v)
 	}
 	return i
+}
+
+// utc is a date that Azure has told, as the window can take it. Go writes no
+// year after 9999 as JSON, and east of Greenwich the last second of 9999, which
+// people write for "never", is in the year 10000.
+func utc(t *time.Time) *time.Time {
+	if t == nil {
+		return nil
+	}
+	return new(t.UTC())
 }
 
 func value[T any](p *T) T {
@@ -339,7 +349,7 @@ func (c *Client) CertificateDetails(ctx context.Context, vault, name, version st
 		// Go does not know every kind of key, such as secp256k1. Key Vault can
 		// tell the most important parts.
 		a, props := value(got.Attributes), value(policy.X509CertificateProperties)
-		info.Subject, info.NotBefore, info.NotAfter = value(props.Subject), value(a.NotBefore), value(a.Expires)
+		info.Subject, info.NotBefore, info.NotAfter = value(props.Subject), value(a.NotBefore).UTC(), value(a.Expires).UTC()
 		for _, name := range value(props.SubjectAlternativeNames).DNSNames {
 			info.Names = append(info.Names, value(name))
 		}
