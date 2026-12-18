@@ -145,6 +145,34 @@ func TestCompare(t *testing.T) {
 	}
 }
 
+// Azure gives a list in pages, and a vault can change between two of them. So
+// a list can name a secret twice. The name is taken as it came first, whether
+// the other vault has it or not.
+func TestCompareOfListsThatRepeatThemselves(t *testing.T) {
+	f := signedIn(t)
+	apart(f)
+	before, err := f.Compare(t.Context(), "payments-prod", "payments-dev")
+	if err != nil || before.Problem != nil || len(before.Rows) != 9 {
+		t.Fatalf("got %+v, %v", before, err)
+	}
+	again := func(name string, n int) *fakeazure.Object {
+		o := twin(n, func(v *fakeazure.Version) {
+			v.ContentType, v.Tags, v.Disabled = "again", map[string]string{"said": "twice"}, true
+		})
+		o.Name = name
+		return o
+	}
+	f.azure.Change(func() {
+		prod, dev := f.vaults[0], f.vaults[1]
+		prod.Secrets = append(prod.Secrets, again("API-KEY-06", 6), again("api-key-03", 3)) // which only this vault has, and which both have
+		dev.Secrets = append(dev.Secrets, again("ONLY-DEV", 7), again("API-KEY-04", 4))
+	})
+	after, err := f.Compare(t.Context(), "payments-prod", "payments-dev")
+	if err != nil || !reflect.DeepEqual(after, before) {
+		t.Errorf("got %+v, %v", after, err)
+	}
+}
+
 // Nobody can say what is missing in a vault that does not show its list. The
 // window hears which of the two it is, so that people know where to ask for what.
 func TestCompareNeedsBothLists(t *testing.T) {

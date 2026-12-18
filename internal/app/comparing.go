@@ -243,15 +243,21 @@ func (c *connection) compare(ctx context.Context, one, other string) ([]Compared
 	if err2 != nil {
 		return nil, other, err2
 	}
-	// Names are the same in any case.
+	// Names are the same in any case. A list can give one twice, if its vault
+	// changes between two pages of it: the first time counts.
 	rows := map[string]*Compared{}
 	for _, i := range ours {
-		rows[strings.ToLower(i.Name)] = &Compared{Name: i.Name, One: &i}
+		if rows[strings.ToLower(i.Name)] == nil {
+			rows[strings.ToLower(i.Name)] = &Compared{Name: i.Name, One: &i}
+		}
 	}
 	for _, i := range theirs {
 		r := rows[strings.ToLower(i.Name)]
 		if r == nil {
 			rows[strings.ToLower(i.Name)] = &Compared{Name: i.Name, Other: &i}
+			continue
+		}
+		if r.Other != nil {
 			continue
 		}
 		r.Other = &i
