@@ -18,6 +18,7 @@
 - **See secrets, keys and certificates** with their versions, dates and tags, in the columns that you choose. Search forgives typos, and takes regular expressions.
 - **Create and change secrets.** Strongroom can make up a strong value for you, and import many secrets from a CSV file, or save them to one. If somebody saved a wrong value, make an older version the current one again. Save certificates as files, also as a `.pfx` with the private key.
 - **Copy secrets to another vault.** One secret, or all that the list shows, goes there with its current value, content type, tags and dates, and no value passes through a file. What the other vault has already stays as it is. Under another name, a copy can stay in its vault.
+- **Compare two vaults.** Strongroom puts their secrets side by side, and marks what only one of them has and where expiry, state, content type or tags differ. When you ask for it, it reads the values and tells you which are the same and which are not, without showing one. What is missing can be copied over.
 - **Delete secrets, and bring them back.** Strongroom only deletes what Azure still keeps for a while.
 - **Learn why a vault refuses you.** If you manage it, you can give yourself access, or let your address through its firewall, right there.
 

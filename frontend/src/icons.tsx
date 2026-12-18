@@ -71,6 +71,7 @@ export const Plus = icon(<path d="M8 3.25v9.5M3.25 8h9.5" />);
 export const Bin = icon(<path d="M2.75 4.25h10.5M6.25 4.25v-1.5h3.5v1.5M4 4.25l.6 8.1a1 1 0 0 0 1 .9h4.8a1 1 0 0 0 1-.9l.6-8.1M6.75 6.75v4M9.25 6.75v4" />);
 export const Download = icon(<path d="M8 2.5v7.25M4.75 6.75 8 10l3.25-3.25M2.75 10.75v1.5a1 1 0 0 0 1 1h8.5a1 1 0 0 0 1-1v-1.5" />);
 export const Into = icon(<path d="M2.25 8h7.5M6.75 5l3 3-3 3M9.25 2.75h3a1 1 0 0 1 1 1v8.5a1 1 0 0 1-1 1h-3" />);
+export const Sides = icon(<path d="M2.25 5.25h11.5M10.75 2.25l3 3-3 3M13.75 10.75H2.25M5.25 7.75l-3 3 3 3" />);
 export const Check = icon(<path d="m3.25 8.5 3 3 6.5-7" />);
 export const Sliders = icon(
   <>

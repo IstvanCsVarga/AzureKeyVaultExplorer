@@ -430,7 +430,7 @@ func TestCopyThatStops(t *testing.T) {
 		sent   int
 	}{
 		"not read":                    {http.MethodGet, http.StatusForbidden, azure.NoRole, "payments-prod", 1},
-		"an answer that is no secret": {http.MethodGet, http.StatusCreated, azure.Other, "payments-prod", 1},
+		"an answer that is no secret": {http.MethodGet, http.StatusCreated, azure.Intercepted, "payments-prod", 1},
 		"refused":                     {http.MethodPut, http.StatusForbidden, azure.NoRole, "payments-dev", 2},
 		"unclear":                     {http.MethodPut, http.StatusGatewayTimeout, azure.Unsure, "payments-dev", 2},
 	} {

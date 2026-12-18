@@ -31,7 +31,7 @@ type Copied struct {
 	Problem *Problem `json:"problem"`
 }
 
-// Progress is how far a copy or an import of secrets has come.
+// Progress is how far a copy, an import or a comparison of secrets has come.
 type Progress struct {
 	Done int `json:"done"`
 	Of   int `json:"of"` // 0 until the user has said yes, and when it is over

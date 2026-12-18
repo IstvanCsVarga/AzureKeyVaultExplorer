@@ -110,7 +110,7 @@ func TestWhatExpiresInTheDemo(t *testing.T) {
 	}
 	got = list(some, app.ExpiresSoon)
 	want = slices.Concat(
-		in(payments, "secret stripe-api-key"), // in 9 days
+		in([]string{"payments-dev", "payments-prod"}, "secret stripe-api-key"), // in 9 days; staging's has longer
 		in(payments, "certificate pay-contoso-example"),
 	)
 	if !slices.Equal(got, want) {
@@ -129,7 +129,11 @@ func TestWhatExpiresInTheDemo(t *testing.T) {
 	}
 
 	got = list("^(card-data-encryption|maps-api-key|orders-db-password-old|pay-contoso-example|stripe-api-key)$", app.NoExpiry)
-	want = slices.Concat(in(payments, "key card-data-encryption"), in(web, "secret maps-api-key, disabled"), in(payments, "secret orders-db-password-old, disabled"))
+	// Staging has switched its old password on again.
+	want = slices.Concat(
+		in(payments, "key card-data-encryption"), in(web, "secret maps-api-key, disabled"),
+		in([]string{"payments-dev", "payments-prod"}, "secret orders-db-password-old, disabled"), []string{"payments-stg secret orders-db-password-old"},
+	)
 	if !slices.Equal(got, want) {
 		t.Errorf("no expiry:\n%v, want\n%v", got, want)
 	}
@@ -190,5 +194,99 @@ func TestACopyInTheDemo(t *testing.T) {
 	got, err = s.CopySecrets(t.Context(), "sandbox", []string{"smtp-password"}, "sandbox", "smtp-password-2")
 	if err != nil || !slices.Equal(got.Created, []string{"smtp-password-2"}) || len(asked) != 2 || asked[1].Title != "Copy smtp-password to sandbox as smtp-password-2?" {
 		t.Errorf("got %+v, %v after %+v", got, err, asked)
+	}
+}
+
+// "Staging works and production does not." Whoever tries the demo can put the
+// two side by side, and finds every kind of difference that there is.
+func TestAComparisonInTheDemo(t *testing.T) {
+	settings, err := store.Open(filepath.Join(t.TempDir(), "settings.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	made := demo.Azure()
+	made.Delay = 0
+	var asked []app.Question
+	s := app.New(app.Options{Auth: &demo.Auth{}, HTTP: egress.New(made), Store: settings, Demo: true, Confirm: func(q app.Question) bool {
+		asked = append(asked, q)
+		return true
+	}})
+	if state := s.Start(t.Context()); !state.SignedIn {
+		t.Fatalf("not signed in: %+v", state)
+	}
+	type row struct {
+		there   string // which of the two has it
+		differs app.Differing
+		values  app.Verdict
+	}
+	rows := func(c app.Comparison) map[string]row {
+		got := map[string]row{}
+		for _, r := range c.Rows {
+			there := "both"
+			if r.Other == nil {
+				there = "payments-stg"
+			} else if r.One == nil {
+				there = "payments-prod"
+			}
+			got[r.Name] = row{there, r.Differs, r.Values}
+		}
+		return got
+	}
+	lists, err := s.Compare(t.Context(), "payments-stg", "payments-prod")
+	if err != nil || lists.Problem != nil || len(lists.Rows) != 19 || len(asked) != 0 {
+		t.Fatalf("got %+v, %v after %+v", lists, err, asked)
+	}
+	want := map[string]row{
+		"fraud-api-url":          {there: "payments-stg"},
+		"ledger-signing-seed":    {there: "payments-prod"},
+		"stripe-api-key":         {there: "both", differs: app.Differing{Expires: true}},
+		"orders-db-password-old": {there: "both", differs: app.Differing{Enabled: true}},
+		"ledger-service-account": {there: "both", differs: app.Differing{ContentType: true}},
+		"stripe-webhook-secret":  {there: "both", differs: app.Differing{Tags: true}},
+		"kafka-sasl-username":    {there: "both"},
+		"pay-contoso-example":    {there: "both"},
+	}
+	got := rows(lists)
+	for name, row := range want {
+		if got[name] != row {
+			t.Errorf("%s: got %+v, want %+v", name, got[name], row)
+		}
+	}
+
+	values, err := s.CompareValues(t.Context(), "payments-stg", "payments-prod")
+	if err != nil || values == nil || values.Problem != nil {
+		t.Fatalf("got %+v, %v", values, err)
+	}
+	if len(asked) != 1 || asked[0].Title != "Compare the values of 14 secrets?" || !strings.Contains(asked[0].Text, "disabled or belong to a certificate: 3 (") {
+		t.Errorf("asked %+v", asked)
+	}
+	got = rows(*values)
+	for name, verdict := range map[string]app.Verdict{
+		"kafka-sasl-username": app.Same, "stripe-api-key": app.Different, "orders-db-password": app.Different,
+		"orders-db-password-old": app.Off, "pay-contoso-example": app.Private, "bank-mutual-tls": app.Private,
+		"fraud-api-url": "", "ledger-signing-seed": "",
+	} {
+		if got[name].values != verdict {
+			t.Errorf("%s: the values are %q, want %q", name, got[name].values, verdict)
+		}
+	}
+	same := 0
+	for _, r := range got {
+		if r.values == app.Same {
+			same++
+		}
+	}
+	if same != 1 {
+		t.Errorf("%d pairs have the same value, want 1", same)
+	}
+
+	// What production lacks can come over from staging.
+	copied, err := s.CopySecrets(t.Context(), "payments-stg", []string{"fraud-api-url"}, "payments-prod", "")
+	if err != nil || !slices.Equal(copied.Created, []string{"fraud-api-url"}) || len(asked) != 2 {
+		t.Fatalf("got %+v, %v after %+v", copied, err, asked)
+	}
+	values, err = s.CompareValues(t.Context(), "payments-stg", "payments-prod")
+	if err != nil || values == nil || rows(*values)["fraud-api-url"] != (row{there: "both", values: app.Same}) {
+		t.Errorf("after the copy: %+v, %v", values, err)
 	}
 }

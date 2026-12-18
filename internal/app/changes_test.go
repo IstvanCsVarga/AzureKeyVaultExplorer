@@ -55,6 +55,10 @@ func (f *fixture) visits(t *testing.T, vault string) map[string]error {
 	_, save := f.ExportSecrets(ctx, vault, []string{"a"})
 	_, copyFrom := f.CopySecrets(ctx, vault, []string{"a"}, "payments-dev", "")
 	_, copyTo := f.CopySecrets(ctx, "payments-dev", []string{"a"}, vault, "")
+	_, compare := f.Compare(ctx, vault, "payments-dev")
+	_, compareWith := f.Compare(ctx, "payments-dev", vault)
+	_, values := f.CompareValues(ctx, vault, "payments-dev")
+	_, valuesWith := f.CompareValues(ctx, "payments-dev", vault)
 	_, recoverIt := f.RecoverSecret(ctx, vault, "a")
 	_, exportKey := f.ExportKey(ctx, vault, "a", "")
 	_, exportCertificate := f.ExportCertificate(ctx, vault, "a", "", false)
@@ -68,6 +72,7 @@ func (f *fixture) visits(t *testing.T, vault string) map[string]error {
 		"DeleteSecret": remove, "DeletedSecrets": removed, "ImportSecrets": many, "ExportSecrets": save, "RecoverSecret": recoverIt,
 		"ExportCertificate": exportCertificate, "ExportCertificate with its key": exportPrivate, "GrantAccess": grant, "AllowAddress": allow,
 		"CopySecrets": copyFrom, "CopySecrets to it": copyTo,
+		"Compare": compare, "Compare with it": compareWith, "CompareValues": values, "CompareValues with it": valuesWith,
 	}
 }
 

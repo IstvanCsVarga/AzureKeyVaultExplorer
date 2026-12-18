@@ -11,12 +11,10 @@ import (
 	"errors"
 	"fmt"
 	"math/big"
-	"net/http"
 	"slices"
 	"strings"
 	"time"
 
-	"github.com/Azure/azure-sdk-for-go/sdk/azcore"
 	"github.com/Azure/azure-sdk-for-go/sdk/azcore/runtime"
 	"github.com/Azure/azure-sdk-for-go/sdk/security/keyvault/azcertificates"
 	"github.com/Azure/azure-sdk-for-go/sdk/security/keyvault/azkeys"
@@ -233,30 +231,50 @@ func (c *Client) SecretValue(ctx context.Context, vault, name, version string) (
 	return secret, err
 }
 
-// TypedSecret also gets the content type that this version has.
-func (c *Client) TypedSecret(ctx context.Context, vault, name, version string) (secret Value, contentType string, err error) {
+// TypedSecret also gets what Azure says about this version as it gives out
+// its value, such as the content type and whether it belongs to a certificate.
+// A list can be older than that.
+func (c *Client) TypedSecret(ctx context.Context, vault, name, version string) (Value, Item, error) {
 	v, err := c.open(vault)
 	if err != nil {
-		return Value{}, "", err
+		return Value{}, Item{}, err
 	}
 	if err := CheckItem(name, version); err != nil {
-		return Value{}, "", err
+		return Value{}, Item{}, err
 	}
-	got, err := v.secrets.GetSecret(ctx, name, version, nil)
+	secret, about, err := v.read(ctx, name, version)
 	if err != nil {
-		return Value{}, "", hideAnswer(err)
+		return Value{}, Item{}, err
 	}
-	return newValue(value(got.Value)), value(got.ContentType), nil
+	return newValue(secret), about, nil
 }
 
-// hideAnswer keeps a secret out of an error. The SDK expects 200 and quotes any
-// other answer as a whole, also one that holds the secret.
-func hideAnswer(err error) error {
-	var odd *azcore.ResponseError
-	if errors.As(err, &odd) && odd.StatusCode < 300 {
-		return fmt.Errorf("Azure answered %d %s", odd.StatusCode, http.StatusText(odd.StatusCode))
+// yesKey is where the reading of a secret keeps whether a yes has come back
+// for it as a whole.
+type yesKey struct{}
+
+// read gets the value of a version of a secret, and what Azure says about the
+// version with it. An empty version means the current one.
+//
+// A yes to that holds the value, or what somebody has put in its place. The
+// SDK quotes a yes that it does not expect as a whole, and of one that it
+// cannot read it names the character at which it gave up. So after a yes, an
+// error says none of it.
+//
+// Azure's yes has the value, and says which version of which secret it is. The
+// SDK also takes a yes that has neither, or nothing at all. That is no answer:
+// it would be shown, copied and compared as a secret without a value.
+func (v *vaultClient) read(ctx context.Context, name, version string) (string, Item, error) {
+	yes := new(bool)
+	got, err := v.secrets.GetSecret(context.WithValue(ctx, yesKey{}, yes), name, version, nil)
+	if err != nil && !*yes {
+		return "", Item{}, err
 	}
-	return err
+	about := secretItem(&azsecrets.SecretProperties{ID: got.ID, ContentType: got.ContentType, Attributes: got.Attributes, Tags: got.Tags, Managed: got.Managed})
+	if err != nil || got.Value == nil || !strings.EqualFold(about.Name, name) || version != "" && about.Version != version {
+		return "", Item{}, &finding{Intercepted, "what came back for " + name + " is not a secret as Azure sends it"}
+	}
+	return *got.Value, about, nil
 }
 
 type KeyInfo struct {

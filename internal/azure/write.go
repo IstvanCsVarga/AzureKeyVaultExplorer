@@ -178,15 +178,14 @@ func (c *Client) CopySecret(ctx context.Context, from, name, to, as string) (Ite
 	if err := cmp.Or(CheckItem(name, ""), CheckVault(to), CheckItem(as, "")); err != nil {
 		return Item{}, err
 	}
-	got, err := v.secrets.GetSecret(ctx, name, "", nil)
+	secret, now, err := v.read(ctx, name, "")
 	if err != nil {
-		return Item{}, &NotRead{hideAnswer(err)}
+		return Item{}, &NotRead{err}
 	}
-	now := secretItem(&azsecrets.SecretProperties{ID: got.ID, ContentType: got.ContentType, Attributes: got.Attributes, Tags: got.Tags, Managed: got.Managed})
 	if now.Managed {
 		return Item{}, &NotRead{fmt.Errorf("%s belongs to a certificate, and Strongroom does not copy those", name)}
 	}
-	return c.CreateSecret(ctx, to, as, value(got.Value), Properties{Enabled: true, Expires: now.Expires, NotBefore: now.NotBefore, ContentType: now.ContentType, Tags: now.Tags})
+	return c.CreateSecret(ctx, to, as, secret, Properties{Enabled: true, Expires: now.Expires, NotBefore: now.NotBefore, ContentType: now.ContentType, Tags: now.Tags})
 }
 
 func gone(vault, name string) error {
@@ -309,13 +308,19 @@ func once(ctx context.Context) context.Context {
 	return policy.WithRetryOptions(watched(ctx), policy.RetryOptions{MaxRetries: -1})
 }
 
-// leaving notes that a request leaves with a token. The SDK runs it after its
-// own policy for signing in, which sends a vault's first request without a
-// token to ask which one the vault takes.
+// leaving notes that a request leaves with a token, and for read whether a yes
+// has come back. The SDK runs it after its own policy for signing in, which
+// sends a vault's first request without a token to ask which one the vault
+// takes.
 type leaving struct{}
 
 func (leaving) Do(r *policy.Request) (*http.Response, error) {
 	resp, err := r.Next()
+	// The SDK tries no more after a yes that has come back as a whole, so what
+	// it then says is about that yes.
+	if yes, ok := r.Raw().Context().Value(yesKey{}).(*bool); ok && err == nil && resp.StatusCode/100 == 2 {
+		*yes = true
+	}
 	// A connection that somebody else than Azure took never got to Azure. The
 	// SDK may try again, so this is about each try: one that has left stays so.
 	var elsewhere *egress.InterceptedError

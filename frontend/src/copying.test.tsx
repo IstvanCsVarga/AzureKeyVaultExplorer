@@ -31,6 +31,7 @@ test("the secrets in the list go to another vault, and nothing else", async () =
   contents["payments-prod"] = [item(Kind.Secret, "db-password"), item(Kind.Secret, "db-user"), item(Kind.Secret, "api-token"), item(Kind.Key, "db-key"), item(Kind.Secret, "db-lost", { managed: true })];
   const user = await many();
   expect(screen.getByRole("dialog", { name: "Copy 3 secrets from payments-prod" })).toBeTruthy();
+  expect(box().getByText(/^The current version of each secret that the list shows goes to the vault that you choose/)).toBeTruthy();
   // Where they are is no place to copy them to.
   expect([...to().options].map((o) => o.text)).toEqual(["Choose a vault", "sandbox", "web-prod"]);
   expect(box().queryByRole("textbox")).toBeNull();

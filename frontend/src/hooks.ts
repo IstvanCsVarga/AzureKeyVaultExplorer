@@ -40,15 +40,15 @@ export function useLoad<T>(key: string, load: () => CancellablePromise<T>, { aga
 
 /**
  * useFar asks Go twice a second how far the copy or the import has come that
- * runs. What Go has said of one is not about the next, so it is forgotten at the
- * end.
+ * runs, or what else tell is about. What Go has said of one is not about the
+ * next, so it is forgotten at the end.
  */
-export function useFar(busy: boolean) {
+export function useFar(busy: boolean, tell = service.Creating) {
   const [far, setFar] = useState<Progress>();
   useEffect(() => {
     if (!busy) return;
     const stop = new AbortController();
-    const ask = () => void until(stop.signal, service.Creating()).then(setFar, () => {}); // nobody waits for it any more
+    const ask = () => void until(stop.signal, tell()).then(setFar, () => {}); // nobody waits for it any more
     ask();
     const timer = setInterval(ask, 500);
     return () => {
