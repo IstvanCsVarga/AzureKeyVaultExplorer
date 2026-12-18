@@ -178,6 +178,30 @@ func TestTheReleaseLetsCIReadTheJobs(t *testing.T) {
 	}
 }
 
+// Nothing may have to be fetched before the first job can say what runs.
+func TestSortingNeedsNothingButTheRunner(t *testing.T) {
+	for _, file := range []string{"build.yml", "codeql.yml"} {
+		text := workflow(t, file)
+		_, rest, _ := strings.Cut(text, "\n  changes:\n")
+		job := regexp.MustCompile(`\n  \w+:\n`).Split(rest, 2)[0]
+		if uses := regexp.MustCompile(`uses: (\S+)`).FindAllStringSubmatch(job, -1); len(uses) != 1 || !strings.HasPrefix(uses[0][1], "actions/checkout@") {
+			t.Errorf("%s: the job Changes uses %q, and may only use actions/checkout", file, uses)
+		}
+		for _, line := range []string{
+			`          cp build/changes/main.go "$RUNNER_TEMP/changes.go"` + "\n",
+			`GOTOOLCHAIN=local GOPROXY=off go run changes.go "$@"`,
+		} {
+			if !strings.Contains(job, line) {
+				t.Errorf("%s: the job Changes has no %q", file, line)
+			}
+		}
+		// Without it, a pipe passes when the program on its left has failed.
+		if !strings.Contains(job, "        shell: bash") && !strings.Contains(text, "\ndefaults:\n  run:\n    shell: bash\n") {
+			t.Errorf("%s: the job Changes does not say which shell runs it", file)
+		}
+	}
+}
+
 func workflow(t *testing.T, file string) string {
 	t.Helper()
 	text, err := os.ReadFile("../../.github/workflows/" + file)

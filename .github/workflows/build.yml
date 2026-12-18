@@ -52,17 +52,17 @@ jobs:
         with:
           persist-credentials: false
           fetch-depth: 2 # a pull request is here as its merge into the base
-      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
-        with:
-          go-version-file: go.mod
-          cache: false
       - id: sort
         run: |
+          # The Go of the runner builds it, outside the module, so that nothing
+          # has to be fetched before this job can say what runs.
+          cp build/changes/main.go "$RUNNER_TEMP/changes.go"
+          changes() { (cd "$RUNNER_TEMP" && GOTOOLCHAIN=local GOPROXY=off go run changes.go "$@"); }
           # Without such a merge, nobody knows what the pull request changes.
           if [ "$EVENT" = pull_request ] && git rev-parse --quiet --verify HEAD^2 > /dev/null; then
-            git diff --name-only --no-renames HEAD^1 HEAD | go run ./build/changes
+            git diff --name-only --no-renames HEAD^1 HEAD | changes
           else
-            go run ./build/changes -all
+            changes -all
           fi | tee -a "$GITHUB_OUTPUT"
         env:
           EVENT: ${{ github.event_name }}
