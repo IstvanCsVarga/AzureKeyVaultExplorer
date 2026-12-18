@@ -5,7 +5,8 @@ import { Kind, problem as explain, Reason, service, until, type Item, type Saved
 import { AppContext } from "./context";
 import { ColumnsDialog } from "./ColumnsDialog";
 import { DeletedDialog } from "./DeletedDialog";
-import { Details, type Removal } from "./Details";
+import { Details, type Removal, type Restoring } from "./Details";
+import { moment } from "./format";
 import { enter, shortcut, useKeys, useSearch, useWhen } from "./hooks";
 import * as Icon from "./icons";
 import { ImportDialog, some } from "./ImportDialog";
@@ -60,6 +61,7 @@ export function VaultView({ name, vault, active, visits, goal }: Props) {
   const [writing, write] = useState<Writing | null>(null);
   const [saved, setSaved] = useState<Item>();
   const [removal, setRemoval] = useState<Removal | null>(null);
+  const [restoring, setRestoring] = useState<Restoring | null>(null);
   const [news, setNews] = useState<{ text: string; bin?: boolean } | null>(null); // what has come of something that the user wanted
   const [looking, look] = useState(false); // at what was deleted
   const [made, setMade] = useState(""); // the last version that the user has added
@@ -82,6 +84,7 @@ export function VaultView({ name, vault, active, visits, goal }: Props) {
     seek(null);
     pick(id);
     setRemoval((old) => (old?.problem ? null : old));
+    setRestoring((old) => (old?.problem ? null : old));
     setNews(null);
   };
   const item = shown.find((i) => id(i) === selected);
@@ -208,6 +211,26 @@ export function VaultView({ name, vault, active, visits, goal }: Props) {
         if (problem.reason === Reason.Unsure) refresh();
       },
     );
+  };
+  // Go asks the user, fetches the older value and saves it. None of that comes here.
+  const restore = async (secret: string, { version, created }: Item) => {
+    if (restoring && !restoring.problem) return false;
+    setRestoring({ name: secret, version });
+    try {
+      const made = await service.MakeCurrent(name, secret, version);
+      setRestoring(null);
+      if (!made) return false;
+      changed(made);
+      keep((old) => [...old, id(made)]);
+      setNews({ text: `${secret} has its value from ${moment(created)} again.` });
+      return true;
+    } catch (e) {
+      const problem = explain(e);
+      setRestoring({ name: secret, version, problem });
+      // It may have worked all the same, or the secret is not what the window shows any more.
+      if ([Reason.Unsure, Reason.NotFound, Reason.Disabled, Reason.Other].includes(problem.reason)) refresh();
+      return false;
+    }
   };
   const back = (secret?: string) => {
     refresh();
@@ -401,7 +424,7 @@ export function VaultView({ name, vault, active, visits, goal }: Props) {
               )
             )}
           </Table>
-          {active && item && <Details key={`${selected} ${sought?.visit ?? ""}`} version={sought?.version} vault={name} item={item} again={again} made={made} write={write} remove={() => remove(item.name)} removal={removal?.name === item.name ? removal : undefined} close={() => select("")} />}
+          {active && item && <Details key={`${selected} ${sought?.visit ?? ""}`} version={sought?.version} vault={name} item={item} again={again} made={made} write={write} remove={() => remove(item.name)} removal={removal?.name === item.name ? removal : undefined} restore={(v) => restore(item.name, v)} restoring={restoring?.name === item.name ? restoring : undefined} close={() => select("")} />}
         </div>
       )}
       {/* Not a part of the details, which can go away while the user types. */}

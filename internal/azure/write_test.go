@@ -171,6 +171,187 @@ func TestAddVersion(t *testing.T) {
 	}
 }
 
+// An older version comes back as a copy of itself, which is then the current
+// one. The versions that are there stay as they are.
+func TestMakeCurrent(t *testing.T) {
+	const first, second, wrong = "11111111111111111111111111111111", "22222222222222222222222222222222", "33333333333333333333333333333333"
+	later := t0.AddDate(1, 0, 0)
+	v := vault("myvault")
+	v.Secrets = []*fakeazure.Object{secret("a",
+		&fakeazure.Version{ID: first, Value: "first\n", ContentType: "text/plain", Tags: map[string]string{"key": "1"}, NotBefore: t0, Expires: later, Created: t0, Updated: t0},
+		&fakeazure.Version{ID: second, Value: "second", Created: t0.Add(time.Hour), Updated: t0.Add(time.Hour)},
+		&fakeazure.Version{ID: wrong, Value: "wrong", ContentType: "application/json", Tags: map[string]string{"key": "2", "owner": "ada"}, Created: t0.Add(2 * time.Hour), Updated: t0.Add(2 * time.Hour)},
+	)}
+	az := fakeazure.New(v)
+	client, _ := connect(az)
+	seen, err := client.Older(t.Context(), "myvault", "a", first)
+	if err != nil || seen.Old.Version != first || seen.Current.Version != wrong {
+		t.Fatalf("got %+v, %v", seen, err)
+	}
+	// Nobody has said yes so far, so no value was read.
+	if r := az.Requests(); slices.ContainsFunc(r, func(r string) bool { return r != "GET myvault /secrets/a/versions" }) {
+		t.Errorf("asked for %v", r)
+	}
+	made, err := client.MakeCurrent(t.Context(), "myvault", "a", seen)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if made.Name != "a" || made.Version == "" || slices.Contains([]string{first, second, wrong}, made.Version) {
+		t.Errorf("got %+v", made)
+	}
+	sameProperties(t, made, Properties{Enabled: true, ContentType: "text/plain", Tags: map[string]string{"key": "1"}, NotBefore: &t0, Expires: &later})
+	versions, err := client.Versions(t.Context(), "myvault", Secret, "a")
+	if err != nil || len(versions) != 4 || versions[0].Version != made.Version {
+		t.Fatalf("got %+v, %v", versions, err)
+	}
+	for version, want := range map[string]string{"": "first\n", made.Version: "first\n", first: "first\n", second: "second", wrong: "wrong"} {
+		if got, err := client.SecretValue(t.Context(), "myvault", "a", version); err != nil || got.Reveal() != want {
+			t.Errorf("version %q: got %q, %v; want %q", version, got.Reveal(), err, want)
+		}
+	}
+	if c := changes(az); !slices.Equal(c, []string{"PUT myvault /secrets/a"}) {
+		t.Errorf("sent %v", c)
+	}
+}
+
+// The user has said yes to what the question told them. If the secret is not
+// like that any more, somebody else may have put it right already.
+func TestMakeCurrentOnlyWhatTheUserSaw(t *testing.T) {
+	const first, second, wrong = "11111111111111111111111111111111", "22222222222222222222222222222222", "33333333333333333333333333333333"
+	for name, tt := range map[string]struct {
+		meanwhile func(*fakeazure.Vault)
+		want      string // in the error, or empty if it is saved all the same
+	}{
+		// It can be from the second in which the current one was changed last.
+		"a newer version": {func(v *fakeazure.Vault) {
+			o := v.Secrets[0]
+			o.Versions = append(o.Versions, &fakeazure.Version{ID: fakeazure.VersionID(), Value: "right", Created: t0.Add(2 * time.Hour), Updated: t0.Add(2 * time.Hour)})
+		}, "changed"},
+		// Azure only tells the second in which a version was made, and lists what
+		// is from the same one in an order of its own.
+		"a newer version from the second of the current one": {func(v *fakeazure.Vault) {
+			o := v.Secrets[0]
+			o.Versions = append(o.Versions, &fakeazure.Version{ID: fakeazure.VersionID(), Value: "right", Created: t0.Add(time.Hour), Updated: t0.Add(time.Hour)})
+		}, "changed"},
+		// Whatever its date says: it was not there when the user was asked.
+		"a version that looks older than the current one": {func(v *fakeazure.Vault) {
+			o := v.Secrets[0]
+			o.Versions = append(o.Versions, &fakeazure.Version{ID: fakeazure.VersionID(), Value: "right", Created: t0.Add(time.Minute), Updated: t0.Add(time.Minute)})
+		}, "changed"},
+		"another version where one was": {func(v *fakeazure.Vault) { v.Secrets[0].Versions[1].ID = fakeazure.VersionID() }, "changed"},
+		"the old version has other tags": {func(v *fakeazure.Vault) {
+			old := v.Secrets[0].Versions[0]
+			old.Tags, old.Updated = map[string]string{"key": "9"}, t0.Add(3*time.Hour)
+		}, "changed"},
+		"the current version has another date": {func(v *fakeazure.Vault) {
+			now := v.Secrets[0].Versions[2]
+			now.Expires, now.Updated = t0.AddDate(2, 0, 0), t0.Add(3*time.Hour)
+		}, "changed"},
+		"the old version is switched off": {func(v *fakeazure.Vault) {
+			old := v.Secrets[0].Versions[0]
+			old.Disabled, old.Updated = true, t0.Add(3*time.Hour)
+		}, "disabled"},
+		"the secret is deleted": {func(v *fakeazure.Vault) { v.Secrets = nil }, "not in myvault"},
+		// That order need not be the same the next time, and that is no change.
+		"the versions from one second come in another order": {func(v *fakeazure.Vault) {
+			o := v.Secrets[0]
+			o.Versions[0], o.Versions[3] = o.Versions[3], o.Versions[0]
+		}, ""},
+	} {
+		t.Run(name, func(t *testing.T) {
+			v := vault("myvault")
+			v.Secrets = []*fakeazure.Object{secret("a",
+				&fakeazure.Version{ID: first, Value: "first", Created: t0, Updated: t0},
+				&fakeazure.Version{ID: second, Value: "second", Created: t0.Add(30 * time.Minute), Updated: t0.Add(30 * time.Minute)},
+				&fakeazure.Version{ID: wrong, Value: "wrong", Created: t0.Add(time.Hour), Updated: t0.Add(2 * time.Hour)},
+				&fakeazure.Version{Value: "from the second of the first", Created: t0, Updated: t0},
+			)}
+			az := fakeazure.New(v)
+			client, _ := connect(az)
+			seen, err := client.Older(t.Context(), "myvault", "a", first)
+			if err != nil {
+				t.Fatal(err)
+			}
+			az.Change(func() { tt.meanwhile(v) })
+			_, err = client.MakeCurrent(t.Context(), "myvault", "a", seen)
+			if tt.want == "" {
+				if err != nil {
+					t.Errorf("got %v", err)
+				}
+				return
+			}
+			if err == nil || !strings.Contains(err.Error(), tt.want) {
+				t.Errorf("got %v", err)
+			}
+			if r := az.Requests(); slices.ContainsFunc(r, func(r string) bool { return r != "GET myvault /secrets/a/versions" }) {
+				t.Errorf("asked for %v", r)
+			}
+		})
+	}
+}
+
+// Only a version that is older than another one, and whose value Azure gives
+// out, can become the current one. Azure itself makes the versions of what
+// belongs to a certificate.
+func TestOlder(t *testing.T) {
+	const first, off, now = "11111111111111111111111111111111", "22222222222222222222222222222222", "33333333333333333333333333333333"
+	v := vault("myvault")
+	v.Secrets = []*fakeazure.Object{
+		secret("a",
+			&fakeazure.Version{ID: first, Value: "x", Created: t0},
+			&fakeazure.Version{ID: off, Value: "x", Created: t0.Add(time.Hour), Disabled: true},
+			&fakeazure.Version{ID: now, Value: "x", Created: t0.Add(2 * time.Hour)},
+		),
+		secret("alone", &fakeazure.Version{ID: first, Value: "x", Created: t0}),
+		// Azure only tells the second in which a version was made. Which of two
+		// from the same one is the current one, only its value would tell.
+		secret("twins", &fakeazure.Version{ID: first, Value: "x", Created: t0}, &fakeazure.Version{ID: off, Value: "y", Created: t0.Add(time.Hour)}, &fakeazure.Version{ID: now, Value: "z", Created: t0.Add(time.Hour)}),
+		secret("old-twins", &fakeazure.Version{ID: first, Value: "x", Created: t0}, &fakeazure.Version{ID: off, Value: "y", Created: t0}, &fakeazure.Version{ID: now, Value: "z", Created: t0.Add(time.Hour)}),
+		secret("web", &fakeazure.Version{ID: first, Value: "x", Created: t0, Managed: true}, &fakeazure.Version{ID: now, Value: "y", Created: t0.Add(time.Hour), Managed: true}),
+		secret("once-web", &fakeazure.Version{ID: first, Value: "x", Created: t0, Managed: true}, &fakeazure.Version{ID: now, Value: "y", Created: t0.Add(time.Hour)}),
+		secret("now-web", &fakeazure.Version{ID: first, Value: "x", Created: t0}, &fakeazure.Version{ID: now, Value: "y", Created: t0.Add(time.Hour), Managed: true}),
+	}
+	az := fakeazure.New(v)
+	client, _ := connect(az)
+	for _, tt := range []struct {
+		name, version string
+		reason        Reason
+		says          string
+	}{
+		{"a", now, Other, "no newer version"},
+		{"a", off, Disabled, "disabled"},
+		{"a", "99999999999999999999999999999999", NotFound, "a is not in myvault"},
+		{"a", "", Other, "version"},
+		{"nothing", first, NotFound, "nothing is not in myvault"},
+		{"alone", first, Other, "no newer version"},
+		{"twins", first, Other, "same second"},
+		{"twins", off, Other, "same second"},
+		{"twins", now, Other, "same second"},
+		{"web", first, Other, "certificate"},
+		{"once-web", first, Other, "certificate"},
+		{"now-web", first, Other, "certificate"},
+	} {
+		seen, err := client.Older(t.Context(), "myvault", tt.name, tt.version)
+		if p := Explain(err); p == nil || p.Reason != tt.reason || !strings.Contains(p.Message, tt.says) {
+			t.Errorf("%s %s: got %+v", tt.name, tt.version, p)
+		}
+		// Nor is it saved for somebody who says that they have seen it like this.
+		all, _ := client.Versions(t.Context(), "myvault", Secret, tt.name)
+		if _, err := client.MakeCurrent(t.Context(), "myvault", tt.name, Restorable{Item{Version: tt.version}, Item{Version: now}, ids(all)}); err == nil {
+			t.Errorf("%s %s: saved %+v", tt.name, tt.version, seen)
+		}
+	}
+	// Two older ones from the same second are no trouble: the current one is clear.
+	for _, version := range []string{first, off} {
+		if seen, err := client.Older(t.Context(), "myvault", "old-twins", version); err != nil || seen.Old.Version != version || seen.Current.Version != now {
+			t.Errorf("%s: got %+v, %v", version, seen, err)
+		}
+	}
+	if r := az.Requests(); slices.ContainsFunc(r, func(r string) bool { return !strings.HasPrefix(r, "GET ") || !strings.HasSuffix(r, "/versions") }) {
+		t.Errorf("asked for %v", r)
+	}
+}
+
 // A window can be open for days, and others change secrets meanwhile. What they
 // did stays, unless the user has changed the same thing.
 func TestChangesOfOthersStay(t *testing.T) {
@@ -373,10 +554,25 @@ func TestUpdateSecretNeedsAVersion(t *testing.T) {
 	}
 }
 
+// twice is a secret with an older version, which has this ID, and a current one.
+func twice(name, older string) *fakeazure.Object {
+	return secret(name, &fakeazure.Version{ID: older, Value: "x", Created: t0, Updated: t0}, &fakeazure.Version{Value: "y", Created: t0.Add(time.Hour), Updated: t0.Add(time.Hour)})
+}
+
+// makeCurrent looks and saves, as if the user had said yes in between.
+func makeCurrent(t *testing.T, c *Client, name, version string) error {
+	seen, err := c.Older(t.Context(), "myvault", name, version)
+	if err != nil {
+		return err
+	}
+	_, err = c.MakeCurrent(t.Context(), "myvault", name, seen)
+	return err
+}
+
 func TestWritesAreRefused(t *testing.T) {
 	const version = "11111111111111111111111111111111"
 	v := vault("myvault")
-	v.Secrets = []*fakeazure.Object{secret("a", &fakeazure.Version{ID: version, Value: "x"})}
+	v.Secrets = []*fakeazure.Object{secret("a", &fakeazure.Version{ID: version, Value: "x"}), twice("two", version)}
 	v.ReadOnly = true
 	client, _ := connect(fakeazure.New(v))
 	_, err1 := client.CreateSecret(t.Context(), "myvault", "b", "new", Properties{Enabled: true})
@@ -384,7 +580,8 @@ func TestWritesAreRefused(t *testing.T) {
 	_, err3 := client.UpdateSecret(t.Context(), "myvault", "a", version, Properties{Enabled: true}, Properties{})
 	err4 := client.DeleteSecret(t.Context(), "myvault", "a", Deletable{1, 90})
 	err5 := client.RecoverSecret(t.Context(), "myvault", "a")
-	for i, err := range []error{err1, err2, err3, err4, err5} {
+	err6 := makeCurrent(t, client, "two", version)
+	for i, err := range []error{err1, err2, err3, err4, err5, err6} {
 		if p := Explain(err); p == nil || p.Reason != NoRole {
 			t.Errorf("%d: got %+v", i, p)
 		}
@@ -414,7 +611,8 @@ func TestWritesCheckNames(t *testing.T) {
 	const version = "11111111111111111111111111111111"
 	for _, tt := range [][3]string{{"evil.example/", "a", version}, {"myvault", "../a", version}, {"myvault", "a/b", version}, {"myvault", "", version}, {"myvault", "a", "../x"}} {
 		_, err1 := client.UpdateSecret(t.Context(), tt[0], tt[1], tt[2], Properties{}, Properties{Enabled: true})
-		if err1 == nil {
+		_, older := client.Older(t.Context(), tt[0], tt[1], tt[2])
+		if err1 == nil || older == nil {
 			t.Errorf("updated %v", tt)
 		}
 		if tt[2] != version {
@@ -425,7 +623,9 @@ func TestWritesCheckNames(t *testing.T) {
 		err4 := client.DeleteSecret(t.Context(), tt[0], tt[1], Deletable{})
 		err5 := client.RecoverSecret(t.Context(), tt[0], tt[1])
 		_, err6 := client.Deletable(t.Context(), tt[0], tt[1])
-		if err2 == nil || err3 == nil || err4 == nil || err5 == nil || err6 == nil {
+		_, err7 := client.Older(t.Context(), tt[0], tt[1], version)
+		_, err8 := client.MakeCurrent(t.Context(), tt[0], tt[1], Restorable{Old: Item{Version: version}, Current: Item{Version: version}})
+		if err2 == nil || err3 == nil || err4 == nil || err5 == nil || err6 == nil || err7 == nil || err8 == nil {
 			t.Errorf("wrote %v", tt)
 		}
 	}
@@ -649,6 +849,7 @@ func TestChangesWithoutAnAnswer(t *testing.T) {
 		"UpdateSecret with tags": {func(c *Client, _ Vault) error {
 			return item(c.UpdateSecret(t.Context(), "myvault", "a", version, on, Properties{Enabled: true, Tags: map[string]string{"a": "b"}}))
 		}, true, false},
+		"MakeCurrent":   {func(c *Client, _ Vault) error { return makeCurrent(t, c, "two", version) }, true, false},
 		"DeleteSecret":  {func(c *Client, _ Vault) error { return c.DeleteSecret(t.Context(), "myvault", "a", Deletable{1, 90}) }, true, false},
 		"RecoverSecret": {func(c *Client, _ Vault) error { return c.RecoverSecret(t.Context(), "myvault", "old") }, false, false},
 		"GrantReading":  {func(c *Client, v Vault) error { return c.GrantReading(t.Context(), v, user) }, true, true},
@@ -697,7 +898,7 @@ func TestChangesWithoutAnAnswer(t *testing.T) {
 			t.Run(name+", "+how, func(t *testing.T) {
 				v := vault("myvault")
 				v.RBAC, v.Network = new(true), network()
-				v.Secrets = []*fakeazure.Object{secret("a", &fakeazure.Version{ID: version, Value: "x"})}
+				v.Secrets = []*fakeazure.Object{secret("a", &fakeazure.Version{ID: version, Value: "x"}), twice("two", version)}
 				v.Deleted = []*fakeazure.Deleted{{Object: secret("old")}}
 				az := &losing{Azure: fakeazure.New(v), lost: func(*http.Request) bool { return false }}
 				var way http.RoundTripper = az
