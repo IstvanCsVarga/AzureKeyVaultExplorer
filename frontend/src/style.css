@@ -1070,6 +1070,16 @@ dialog > .buttons {
 dialog > .buttons small {
   margin-right: auto;
 }
+dialog > .search {
+  margin-top: 12px;
+}
+dialog > .looking {
+  margin-top: 8px;
+}
+.looking .hint {
+  flex: 1; /* its words wrap, and the button stays in its line */
+  min-width: 0;
+}
 
 /* Fields in dialogs */
 dialog form {
@@ -1265,6 +1275,36 @@ form > .buttons p {
 }
 .deleted button {
   flex: none;
+}
+.found {
+  max-height: 40vh; /* so that the buttons below stay in view */
+  margin: 12px -15px 0; /* the names line up with the title */
+  padding: 3px; /* for the outline of the one that has the focus */
+  overflow-y: auto;
+  list-style: none;
+}
+.found button {
+  width: 100%;
+  justify-content: flex-start;
+  border-color: transparent;
+  background: none;
+}
+.found button:hover {
+  background: var(--hover);
+}
+.found .icon,
+.found small {
+  color: var(--muted);
+}
+.found b {
+  min-width: 0;
+  overflow: hidden;
+  font-weight: 500;
+  text-overflow: ellipsis;
+}
+.found small {
+  flex: none;
+  margin-left: auto;
 }
 .settings {
   margin-top: 16px;

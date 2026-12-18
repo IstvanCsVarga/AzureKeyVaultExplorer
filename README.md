@@ -12,6 +12,7 @@
 </picture>
 
 - **Find a vault by typing a part of its name.** All vaults that Azure shows you are listed at once, across subscriptions. Paste the address of a secret, and you are there.
+- **Find a secret without knowing its vault.** When you ask for it, Strongroom reads the lists of all your vaults, which have names, dates and tags, and keeps the names to search in. It reads no value for that, and tells you which vaults did not let it look.
 - **Copy a secret without showing it.** The clipboard is cleared after 30 seconds, or after a time that you choose.
 - **See secrets, keys and certificates** with their versions, dates and tags, in the columns that you choose. Search forgives typos, and takes regular expressions.
 - **Create and change secrets.** Strongroom can make up a strong value for you, and import many secrets from a CSV file, or save them to one. If somebody saved a wrong value, make an older version the current one again. Save certificates as files, also as a `.pfx` with the private key.
