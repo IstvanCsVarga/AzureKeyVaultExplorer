@@ -36,6 +36,7 @@ jobs:
           else
             go run ./build/changes -all
           fi | tee -a "$GITHUB_OUTPUT"
+        shell: bash # so that it fails if one side of a pipe does
         env:
           EVENT: ${{ github.event_name }}
 

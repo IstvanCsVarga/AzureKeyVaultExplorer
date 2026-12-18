@@ -95,44 +95,76 @@ func TestEverything(t *testing.T) {
 }
 
 // A name that only one side knows would be empty for the other, and a job that
-// waits for "true" would then never run.
+// asks for it would then always run, or its second processor never.
 func TestTheWorkflowsReadWhatIsWritten(t *testing.T) {
 	var written []string
 	for line := range strings.Lines(everything().outputs()) {
 		name, _, _ := strings.Cut(line, "=")
 		written = append(written, name)
 	}
-	slices.Sort(written)
 
-	read := map[string][]string{}
+	var read []string
 	for _, file := range []string{"build.yml", "codeql.yml"} {
-		text, err := os.ReadFile("../../.github/workflows/" + file)
-		if err != nil {
-			t.Fatal(err)
+		text := workflow(t, file)
+		asked := regexp.MustCompile(`needs\.changes\.outputs\.(\w+)`).FindAllStringSubmatch(text, -1)
+		if len(asked) == 0 {
+			t.Errorf("%s asks nothing of what this program says", file)
 		}
-		for _, found := range regexp.MustCompile(`(?:needs\.changes|steps\.sort)\.outputs\.(\w+)`).FindAllStringSubmatch(string(text), -1) {
-			if !slices.Contains(read[file], found[1]) {
-				read[file] = append(read[file], found[1])
-			}
-		}
-		if len(read[file]) == 0 {
-			t.Errorf("%s reads nothing of what this program says", file)
-		}
-		for _, name := range read[file] {
+		for _, found := range asked {
+			name := found[1]
+			read = append(read, name)
 			if !slices.Contains(written, name) {
-				t.Errorf("%s reads %q, which this program does not write: it writes %q", file, name, written)
+				t.Errorf("%s asks for %q, which this program does not write: it writes %q", file, name, written)
 			}
-		}
-		// What a job reads comes from the job "Changes", which has to pass it on.
-		for _, name := range read[file] {
-			if !strings.Contains(string(text), name+": ${{ steps.sort.outputs."+name+" }}") {
+			// What a job asks for comes from the job "Changes", which has to pass it on.
+			if !strings.Contains(text, name+": ${{ steps.sort.outputs."+name+" }}") {
 				t.Errorf("%s: the job Changes does not pass %q on", file, name)
 			}
 		}
-	}
-	for _, name := range written {
-		if !slices.Contains(read["build.yml"], name) && !slices.Contains(read["codeql.yml"], name) {
-			t.Errorf("no workflow reads %q", name)
+		// Whoever waits for "true" does not run when the name is not known.
+		if wrong := regexp.MustCompile(`needs\.changes\.outputs\.\w+ *[!=]= *'true'`).FindString(text); wrong != "" {
+			t.Errorf("%s: %s: a job has to run unless the answer is 'false'", file, wrong)
 		}
 	}
+	for _, name := range written {
+		if !slices.Contains(read, name) {
+			t.Errorf("no job asks for %q", name)
+		}
+	}
+}
+
+// Branch protection only waits for the job CI. A job that it does not wait for
+// could fail without anybody being stopped.
+func TestCIWaitsForEveryJob(t *testing.T) {
+	text := workflow(t, "build.yml")
+	_, jobs, _ := strings.Cut(text, "\njobs:\n")
+	var names []string
+	for _, found := range regexp.MustCompile(`(?m)^  (\w+):$`).FindAllStringSubmatch(jobs, -1) {
+		names = append(names, found[1])
+	}
+	if len(names) < 8 || names[len(names)-1] != "ci" {
+		t.Fatalf("the jobs are %q, and the last one is not ci", names)
+	}
+	last := jobs[strings.Index(jobs, "\n  ci:\n"):]
+	needs := regexp.MustCompile(`(?m)^    needs: \[(.*)\]$`).FindStringSubmatch(last)
+	if needs == nil {
+		t.Fatal("ci does not say what it waits for")
+	}
+	if got, want := strings.Split(needs[1], ", "), names[:len(names)-1]; !slices.Equal(got, want) {
+		t.Errorf("ci waits for %q\nand the jobs are %q", got, want)
+	}
+	for _, line := range []string{"    name: CI\n", "    if: ${{ always() }}\n", "      - if: contains(needs.*.result, 'failure') || contains(needs.*.result, 'cancelled')\n        run: exit 1\n"} {
+		if !strings.Contains(last, line) {
+			t.Errorf("ci has no %q", line)
+		}
+	}
+}
+
+func workflow(t *testing.T, file string) string {
+	t.Helper()
+	text, err := os.ReadFile("../../.github/workflows/" + file)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return strings.ReplaceAll(string(text), "\r\n", "\n")
 }
