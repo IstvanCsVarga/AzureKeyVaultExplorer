@@ -96,7 +96,7 @@ func Azure() *fakeazure.Azure {
 		vault("core-network-prod", production, "rg-network", refuse(fakeazure.PrivateOnly)),
 		vault("billing-legacy", production, "rg-billing", func(v *fakeazure.Vault) { v.Refuse, v.RBAC = fakeazure.NoPolicy, &no }),
 		vault("reports-2019", production, "rg-billing", func(v *fakeazure.Vault) { v.Refuse, v.RBAC = fakeazure.Gone, nil }),
-		vault("payments-stg", staging, "rg-payments-stg", func(v *fakeazure.Vault) { payments(v); v.ReadOnly, v.Fixed = true, true }),
+		vault("payments-stg", staging, "rg-payments-stg", func(v *fakeazure.Vault) { drifted(v); v.ReadOnly, v.Fixed = true, true }),
 		vault("web-stg", staging, "rg-web-stg", web),
 		vault("payments-dev", development, "rg-payments-dev", payments),
 		vault("web-dev", development, "rg-web-dev", web),
@@ -186,6 +186,23 @@ func payments(v *fakeazure.Vault) {
 	}
 	certificate(v, "pay-contoso-example", -340, 25)
 	certificate(v, "bank-mutual-tls", -100, 265)
+}
+
+// drifted is payments as staging has it: apart from the others in every way
+// that a comparison of two vaults can find.
+func drifted(v *fakeazure.Vault) {
+	payments(v)
+	newest := func(name string) *fakeazure.Version {
+		o := v.Secrets[slices.IndexFunc(v.Secrets, func(o *fakeazure.Object) bool { return o.Name == name })]
+		return o.Versions[len(o.Versions)-1]
+	}
+	newest("stripe-api-key").Expires = days(40)
+	newest("stripe-webhook-secret").Tags = map[string]string{"owner": "payments-team", "stage": "staging"}
+	newest("orders-db-password-old").Disabled = false
+	newest("ledger-service-account").ContentType = ""
+	// One that the others do not have yet, and one that it never got.
+	v.Secrets = slices.DeleteFunc(v.Secrets, func(o *fakeazure.Object) bool { return o.Name == "ledger-signing-seed" })
+	v.Secrets = append(v.Secrets, made("fraud-api-url", "", func() string { return "https://fraud.contoso.example/v2" }, 3))
 }
 
 func web(v *fakeazure.Vault) {
