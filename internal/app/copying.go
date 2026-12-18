@@ -195,8 +195,10 @@ func (s *Service) CopySecrets(ctx context.Context, from string, names []string, 
 }
 
 // begin is for a copy and for an import of secrets. Only one of them runs at a
-// time, so that a stop and the progress are about that one. Without an error,
-// c.creating has to be unlocked at the end.
+// time in a session, so that a stop and the progress are about that one. Whoever
+// signs in again has another session, and what still runs in the old one ends
+// before its next secret. Without an error, c.creating has to be unlocked at
+// the end.
 func (c *connection) begin() error {
 	if !c.creating.TryLock() {
 		return errors.New("Strongroom is already copying or importing secrets")

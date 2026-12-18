@@ -234,9 +234,10 @@ func TestImportThatStops(t *testing.T) {
 			t.Errorf("%s: sent %v", name, sent)
 		}
 	}
-	// Nothing goes on for somebody who has turned to something else, and no
-	// secret is the trouble then. If the window gives up while Azure is at work,
-	// nobody knows what has come of that.
+	// No further secret is started for somebody who has turned to something
+	// else, and no secret is the trouble then. The one that was started before is
+	// still sent. If the window gives up while Azure is at work, nobody knows
+	// what has come of that.
 	for name, tt := range map[string]struct {
 		leave func(*fixture)
 		want  Imported

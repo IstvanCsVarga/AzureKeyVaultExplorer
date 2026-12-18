@@ -470,9 +470,10 @@ func TestCopyThatStops(t *testing.T) {
 		t.Errorf("under another name: got %+v, %v", got, err)
 	}
 
-	// Nothing goes on for somebody who has turned to something else, and that is
-	// not the trouble of any vault. If the window gives up while Azure is at
-	// work, nobody knows what has come of that.
+	// No further secret is started for somebody who has turned to something
+	// else, and that is not the trouble of any vault. The one that was started
+	// before is still sent. If the window gives up while Azure is at work, nobody
+	// knows what has come of that.
 	for name, tt := range map[string]struct {
 		leave func(*fixture)
 		want  Copied
