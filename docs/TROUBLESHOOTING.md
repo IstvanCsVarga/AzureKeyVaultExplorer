@@ -113,3 +113,5 @@ rm -rf ~/.cache/io.github.istvancsvarga.strongroom ~/.local/share/io.github.istv
 ```
 
 The roles and firewall rules that you have added with it stay in Azure. You can remove them in the Azure portal.
+
+<!-- A line to try the checks with. Not for merging. -->
