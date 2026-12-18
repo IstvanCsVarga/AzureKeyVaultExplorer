@@ -30,3 +30,12 @@ test("only what limits an item is worth a warning", () => {
   expect(of(at(200), at(2))).toEqual({ text: "Not valid yet, starts in 2 days", level: "warn" });
   expect(of(null, at(-2))).toBeNull();
 });
+
+// A search in all vaults has a choice for what expires soon, and Go decides
+// what that is: soon in internal/app/inside.go, which TestFindInsideByExpiry
+// holds to the same 30 days.
+test("what expires within 30 days expires soon, and what has expired is no longer soon", () => {
+  const day = 24 * 3600_000;
+  const level = (ms: number) => validity({ expires: new Date(now + ms).toISOString(), notBefore: null }, now)?.level;
+  expect([level(-1), level(0), level(1), level(30 * day - 1), level(30 * day), level(30 * day + 1)]).toEqual(["bad", "bad", "warn", "warn", "", ""]);
+});
