@@ -4,6 +4,7 @@ import type { Target } from "./address";
 import { Kind, problem as explain, Reason, service, until, type Item, type Saved, type Vault } from "./api";
 import { AppContext } from "./context";
 import { ColumnsDialog } from "./ColumnsDialog";
+import { CompareDialog } from "./CompareDialog";
 import { CopyDialog, type Copying } from "./CopyDialog";
 import { DeletedDialog } from "./DeletedDialog";
 import { Details, type Removal, type Restoring } from "./Details";
@@ -62,6 +63,7 @@ export function VaultView({ name, vault, vaults, stale, copied, active, visits, 
   const [choosing, choose] = useState(false); // the columns
   const [importing, setImporting] = useState(false);
   const [copying, copy] = useState<Copying | null>(null);
+  const [comparing, compare] = useState(false);
   const [picked, pick] = useState("");
   const [sought, seek] = useState(goal); // until the user turns to something else
   const [writing, write] = useState<Writing | null>(null);
@@ -320,6 +322,11 @@ export function VaultView({ name, vault, vaults, stale, copied, active, visits, 
             </button>
           )}
           {!nothing && (
+            <button className="quiet" aria-label="Compare secrets with another vault" title="Compare the secrets with those of another vault" onClick={() => compare(true)}>
+              <Icon.Sides />
+            </button>
+          )}
+          {!nothing && (
             <button className="quiet" aria-label="Deleted secrets" title="Deleted secrets" onClick={() => look(true)}>
               <Icon.Bin />
             </button>
@@ -452,6 +459,8 @@ export function VaultView({ name, vault, vaults, stale, copied, active, visits, 
       {/* Another tab can become the active one while Go creates secrets, when a vault opens late. These two are not in what is hidden then: they stay until Go has said what it has done. */}
       {importing && <ImportDialog vault={name} changed={refresh} close={() => setImporting(false)} />}
       {copying && <CopyDialog vault={name} {...copying} vaults={vaults} changed={copied} close={() => copy(null)} />}
+      {/* Nor is this one, which can have a copy on its way too, and values that somebody has agreed to have read. */}
+      {comparing && <CompareDialog vault={name} vaults={vaults} changed={copied} close={() => compare(false)} />}
     </>
   );
 }

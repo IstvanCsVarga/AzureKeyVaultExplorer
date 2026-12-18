@@ -13,6 +13,8 @@ export type Copying = { names: string[]; one?: boolean };
 
 type Props = Copying & {
   vault: string;
+  /** to is the vault that a comparison has not found them in. It is chosen at first. */
+  to?: string;
   /** vaults are those that Azure lists. Go takes no other to copy to. */
   vaults: Vault[];
   /** changed says that a vault may have new secrets. */
@@ -26,8 +28,8 @@ type Props = Copying & {
  * stays: whoever left would never hear what was created, and giving up on Go
  * would cut off a change that is on its way. People can ask Go to stop instead.
  */
-export function CopyDialog({ vault, names, one, vaults, changed, close }: Props) {
-  const [to, setTo] = useState("");
+export function CopyDialog({ vault, names, one, vaults, changed, close, ...first }: Props) {
+  const [to, setTo] = useState(first.to ?? "");
   const [name, setName] = useState(one ? names[0] : "");
   const [busy, setBusy] = useState(false);
   const [stopping, setStopping] = useState(false); // from the user's wish for an end until the next copy
@@ -90,7 +92,7 @@ export function CopyDialog({ vault, names, one, vaults, changed, close }: Props)
   return (
     <Dialog title={one ? `Copy ${names[0]}` : `Copy ${names.length === 1 ? "1 secret" : `${names.length} secrets`} from ${vault}`} close={close} stay={busy}>
       <p>
-        {one ? "The current version" : "The current version of each secret that the list shows"} goes to the vault that you choose, with its content type, tags and dates. Secrets that are there
+        {one ? "The current version" : `The current version of each secret that ${first.to ? `only ${vault} has` : "the list shows"}`} goes to the vault that you choose, with its content type, tags and dates. Secrets that are there
         already stay as they are.
       </p>
       <form onSubmit={copy}>
