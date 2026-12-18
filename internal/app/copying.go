@@ -34,7 +34,7 @@ type Copied struct {
 // Progress is how far a copy or an import of secrets has come.
 type Progress struct {
 	Done int `json:"done"`
-	Of   int `json:"of"` // 0 until the user has said yes
+	Of   int `json:"of"` // 0 until the user has said yes, and when it is over
 }
 
 // copies is what the lists of two vaults say about secrets that are to go from
@@ -82,7 +82,7 @@ func (s *Service) CopySecrets(ctx context.Context, from string, names []string, 
 	if err != nil {
 		return nil, s.fail(c, err)
 	}
-	defer c.creating.Unlock()
+	defer c.end()
 
 	// The window says where the values go, and whoever runs that vault gets
 	// them. So it has to be one that Azure lists for the user now, and the
@@ -197,16 +197,24 @@ func (s *Service) CopySecrets(ctx context.Context, from string, names []string, 
 // begin is for a copy and for an import of secrets. Only one of them runs at a
 // time in a session, so that a stop and the progress are about that one. Whoever
 // signs in again has another session, and what still runs in the old one ends
-// before its next secret. Without an error, c.creating has to be unlocked at
-// the end.
+// before its next secret. Without an error, end has to follow.
 func (c *connection) begin() error {
 	if !c.creating.TryLock() {
 		return errors.New("Strongroom is already copying or importing secrets")
 	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	c.far, c.stop = Progress{}, false
+	c.stop = false // that was for the one before, or for none
 	return nil
+}
+
+// end is for the copy or the import that has begun. There is nothing to tell
+// of it any more: the window would take that for the progress of the next one.
+func (c *connection) end() {
+	c.mu.Lock()
+	c.far = Progress{}
+	c.mu.Unlock()
+	c.creating.Unlock()
 }
 
 // ends notes how far the copy or the import has come, and tells whether it is

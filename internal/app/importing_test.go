@@ -303,10 +303,18 @@ func TestImportThatTheUserStops(t *testing.T) {
 	if sent := f.changes(); !slices.Equal(sent, []string{"PUT payments-prod /secrets/a", "PUT payments-prod /secrets/b"}) {
 		t.Errorf("sent %q", sent)
 	}
+	// Nothing runs any more, so there is nothing to tell: the window would take
+	// it for the progress of the next one.
+	if got := f.Creating(); got != (Progress{}) {
+		t.Errorf("after a stop: it says %+v", got)
+	}
 	// That was about the import that ran, and not about the next one.
 	f.azure.Intercept, f.answer = nil, nil
 	if got, err := f.ImportSecrets(ctx, "payments-prod"); err != nil || !reflect.DeepEqual(got, &Imported{Created: []string{"c", "d"}, Skipped: []string{"a", "API-key-29", "b"}}) {
 		t.Errorf("the next one: got %+v, %v", got, err)
+	}
+	if got := f.Creating(); got != (Progress{}) {
+		t.Errorf("after the end: it says %+v", got)
 	}
 
 	// Whoever stops it before the question is not asked.

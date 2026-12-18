@@ -540,10 +540,18 @@ func TestCopyThatTheUserStops(t *testing.T) {
 	if read, sent := f.values(), f.changes(); len(read) != 2 || !slices.Equal(sent, []string{"PUT payments-dev /secrets/api-key-00", "PUT payments-dev /secrets/api-key-01"}) {
 		t.Errorf("read %q, sent %q", read, sent)
 	}
+	// Nothing runs any more, so there is nothing to tell: the window would take
+	// it for the progress of the next one.
+	if got := f.Creating(); got != (Progress{}) {
+		t.Errorf("after a stop: it says %+v", got)
+	}
 	// That was about the copy that ran, and not about the next one.
 	f.azure.Intercept, f.answer = nil, nil
 	if got, err := f.CopySecrets(ctx, "payments-prod", names, "payments-dev", ""); err != nil || !reflect.DeepEqual(got, &Copied{Created: names[2:], Skipped: names[:2]}) {
 		t.Errorf("the next one: got %+v, %v", got, err)
+	}
+	if got := f.Creating(); got != (Progress{}) {
+		t.Errorf("after the end: it says %+v", got)
 	}
 
 	// Whoever stops it before the question is not asked.
