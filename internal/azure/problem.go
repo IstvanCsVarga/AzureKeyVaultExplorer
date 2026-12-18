@@ -46,6 +46,9 @@ type Problem struct {
 	Message string `json:"message"` // in Azure's words
 	Address string `json:"address"` // the user's address as the vault's firewall saw it
 	Public  bool   `json:"public"`  // whether the firewall can have a rule for Address
+	// Intercepted is for Unsure: whether something on the network has answered
+	// in Azure's place, after the change was sent.
+	Intercepted bool `json:"intercepted"`
 }
 
 // finding is a problem that Strongroom notices by itself.
@@ -56,6 +59,10 @@ type finding struct {
 
 func (f *finding) Error() string { return f.message }
 
+// errNotAzure comes with an Unsure finding if something on the network has
+// answered a change in Azure's place.
+var errNotAzure = errors.New("it was not Azure that answered")
+
 var clientAddress = regexp.MustCompile(`Client address:? \(?([0-9A-Fa-f.:]+)`)
 
 // Explain returns nil for a nil error.
@@ -65,7 +72,7 @@ func Explain(err error) *Problem {
 	}
 	var found *finding
 	if errors.As(err, &found) {
-		return &Problem{Reason: found.reason, Message: found.message}
+		return &Problem{Reason: found.reason, Message: found.message, Intercepted: errors.Is(err, errNotAzure)}
 	}
 	var refused *azcore.ResponseError
 	if errors.As(err, &refused) {
@@ -83,12 +90,23 @@ func Explain(err error) *Problem {
 }
 
 // errorCode is what Azure calls an error, or empty if it is not from Azure.
+// Key Vault and the management API put it in the same place of a JSON answer.
+// The SDK is less strict: it also takes what others call an error, from a
+// header, from XML and from JSON in other forms.
 func errorCode(err error) string {
 	var refused *azcore.ResponseError
-	if !errors.As(err, &refused) {
+	if !errors.As(err, &refused) || refused.RawResponse == nil {
 		return ""
 	}
-	return refused.ErrorCode
+	var body struct {
+		Error struct {
+			Code string `json:"code"`
+		} `json:"error"`
+	}
+	if raw, err := runtime.Payload(refused.RawResponse); err == nil {
+		_ = json.Unmarshal(raw, &body) // not JSON if a proxy answered
+	}
+	return body.Error.Code
 }
 
 func explainResponse(refused *azcore.ResponseError) *Problem {

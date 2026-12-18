@@ -70,6 +70,8 @@ If your company looks into encrypted traffic, its certificate has to be among th
 
 **"Something on your network answers instead of Azure."** Often that is a page where you have to sign in first, for example in a hotel. Open any page in your browser.
 
+**"It is not clear whether that worked", and something on your network answered.** A proxy that looks into the answers can pass a change on to Azure and keep what Azure says about it. The change may have been made then. Strongroom reads the vault again: look at what is there before you try once more.
+
 ## Copying
 
 **The clipboard is cleared too early, or not at all.** Choose the time in the settings. Strongroom clears only what it has copied itself. If it crashes, the last secret stays there.

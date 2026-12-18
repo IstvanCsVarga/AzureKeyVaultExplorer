@@ -68,14 +68,14 @@ func (c *Client) GrantReading(ctx context.Context, v Vault, who auth.Account) er
 			"principalId":      who.ObjectID,
 			"principalType":    kind,
 		}}
-		err := c.manage(ctx, http.MethodPut, v.Path()+"/providers/Microsoft.Authorization/roleAssignments/"+uuid.NewV4().String(), "2022-04-01", body, nil)
+		err := c.change(watched(ctx), http.MethodPut, v.Path()+"/providers/Microsoft.Authorization/roleAssignments/"+uuid.NewV4().String(), "2022-04-01", body)
 		if err == nil || errorCode(err) == "RoleAssignmentExists" {
 			continue
 		}
 		if p := Explain(err); i > 0 && p.Reason == NotAllowed { // Azure can let people give away some roles only
 			return &finding{Unsure, fmt.Sprintf("You have the role %s now, but not %s: %s", readRoles[0].name, role.name, p.Message)}
 		}
-		return unsure(err)
+		return err
 	}
 	return nil
 }
@@ -128,7 +128,7 @@ func (c *Client) AllowAddress(ctx context.Context, v Vault, address string) erro
 		return err
 	}
 	network["ipRules"] = raw
-	return unsure(c.manage(once(ctx), http.MethodPatch, v.Path(), settingsVersion, map[string]any{"properties": map[string]any{"networkAcls": network}}, nil))
+	return c.change(once(ctx), http.MethodPatch, v.Path(), settingsVersion, map[string]any{"properties": map[string]any{"networkAcls": network}})
 }
 
 // decode leaves to alone if there is nothing to read.
@@ -154,6 +154,18 @@ func (c *Client) armOptions() *arm.ClientOptions {
 		// The SDK would switch services on in the user's subscription by itself.
 		DisableRPRegistration: true,
 	}
+}
+
+// change has Azure's management API change something, with a context from once
+// or watched. Its yes comes with what is there now.
+func (c *Client) change(ctx context.Context, method, path, version string, body any) error {
+	var now struct {
+		ID string `json:"id"`
+	}
+	if err := c.manage(ctx, method, path, version, body, &now); err != nil {
+		return unsure(ctx, err)
+	}
+	return named(now.ID)
 }
 
 // manage calls Azure's management API and reads the answer into to.

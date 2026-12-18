@@ -116,6 +116,7 @@ func TestGrantReadingToAnApp(t *testing.T) {
 		_ = json.NewDecoder(r.Body).Decode(&body)
 		types[body.Properties.PrincipalType+" "+body.Properties.PrincipalID]++
 		w.WriteHeader(http.StatusCreated)
+		_, _ = fmt.Fprintf(w, `{"id":%q}`, r.URL.Path)
 		return true
 	}
 	if err := client.GrantReading(t.Context(), known, auth.Account{ObjectID: "app", IsApp: true}); err != nil {

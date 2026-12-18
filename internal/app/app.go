@@ -110,6 +110,9 @@ type Problem struct {
 	Public  bool         `json:"public"`  // for Firewall: whether it can have a rule for Address
 	Tenant  string       `json:"tenant"`  // for WrongTenant: the one the vault is in
 	SignIn  string       `json:"signIn"`  // to solve it by signing in, pass this to Service.SignIn
+	// Intercepted is for Unsure: whether something on the network has answered
+	// in Azure's place, after the change was sent.
+	Intercepted bool `json:"intercepted"`
 }
 
 // failure is the only kind of error the window gets. Other errors may hold
@@ -152,7 +155,7 @@ func (s *Service) explain(c *connection, err error, tenant auth.TenantID) *Probl
 		return &Problem{Reason: azure.OtherUser, Message: other.Error()}
 	}
 	p := azure.Explain(err)
-	return &Problem{Reason: p.Reason, Message: p.Message, Address: p.Address, Public: p.Public}
+	return &Problem{Reason: p.Reason, Message: p.Message, Address: p.Address, Public: p.Public, Intercepted: p.Intercepted}
 }
 
 func (s *Service) current() (*connection, error) {

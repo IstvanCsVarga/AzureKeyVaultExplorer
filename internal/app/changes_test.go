@@ -598,6 +598,34 @@ func TestQuestionsSayWhatChanges(t *testing.T) {
 	}
 }
 
+// A proxy can pass a change on and answer with a page of its own. The window
+// hears that the change may have been made, and who has answered, because that
+// is what the user can do something about.
+func TestAChangeThatSomethingElseAnswers(t *testing.T) {
+	f := signedIn(t)
+	page := func(method string) {
+		f.azure.Intercept = func(w http.ResponseWriter, r *http.Request) bool {
+			if r.Method != method || r.Host != "payments-prod.vault.azure.net" || r.Header.Get("Authorization") == "" {
+				return false
+			}
+			w.Header().Set("Content-Type", "text/html")
+			_, _ = w.Write([]byte("<html>hunter2</html>"))
+			return true
+		}
+	}
+	page(http.MethodPut)
+	_, err := f.SaveSecret(t.Context(), "payments-prod", "new", "hunter2", nil, azure.Properties{Enabled: true})
+	if got := (failure{}); !errors.As(err, &got) || got.Reason != azure.Unsure || !got.Intercepted || strings.Contains(got.Message, "hunter2") {
+		t.Errorf("got %+v", got.Problem)
+	}
+	// Nothing can have changed for somebody who only looks.
+	page(http.MethodGet)
+	_, err = f.Items(t.Context(), "payments-prod", azure.Secret, "")
+	if got := (failure{}); !errors.As(err, &got) || got.Reason != azure.Intercepted || got.Intercepted {
+		t.Errorf("got %+v", got.Problem)
+	}
+}
+
 // The page could name any address, so the vault is asked.
 func TestAllowAddressAsksTheVault(t *testing.T) {
 	f := signedIn(t)

@@ -33,7 +33,7 @@ export const item = (kind: Kind, name: string, more: Partial<Item> = {}): Item =
 
 /** trouble is how Go's errors arrive: as the cause of an Error. */
 export const trouble = (reason: Reason, more: Partial<Problem> = {}) => {
-  const p: Problem = { reason, message: `azure says ${reason}`, address: "", public: false, tenant: "", signIn: "", ...more };
+  const p: Problem = { reason, message: `azure says ${reason}`, address: "", public: false, tenant: "", signIn: "", intercepted: false, ...more };
   return new Error(p.message, { cause: p });
 };
 

@@ -137,6 +137,7 @@ export function VaultView({ name, vault, active, visits, goal }: Props) {
       change(name).then(done, (e) => {
         done();
         app.fail(e);
+        if (explain(e).reason === Reason.Unsure) refresh(); // only the vault knows whether it worked
       });
     },
   });

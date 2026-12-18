@@ -2,15 +2,20 @@ package azure
 
 import (
 	"bytes"
+	"context"
+	"crypto/tls"
+	"crypto/x509"
 	"encoding/json"
 	"errors"
 	"io"
 	"maps"
 	"net"
 	"net/http"
+	"net/http/httptest"
 	"slices"
 	"strings"
 	"testing"
+	"testing/iotest"
 	"time"
 
 	"github.com/IstvanCsVarga/strongroom/internal/egress"
@@ -432,8 +437,12 @@ func TestWritesCheckNames(t *testing.T) {
 // losing is an Azure whose answers can get lost on their way.
 type losing struct {
 	*fakeazure.Azure
-	lost  func(*http.Request) bool
-	wrote []string // the changes it was asked for
+	lost     func(*http.Request) bool
+	unsigned func() (*http.Response, error) // what comes back for a change that has no token yet
+	instead  func() *http.Response          // what comes back for a change, after Azure has made it
+	kept     bool                           // whether somebody who is not Azure takes the connection for a change
+	cut      bool                           // whether wire ends the answer to a change where it begins
+	wrote    []string                       // the changes it was asked for
 }
 
 func writes(r *http.Request) bool {
@@ -444,16 +453,181 @@ func (l *losing) RoundTrip(r *http.Request) (*http.Response, error) {
 	if writes(r) {
 		l.wrote = append(l.wrote, r.Method+" "+r.URL.Path)
 	}
+	if writes(r) && l.kept {
+		return nil, &tls.CertificateVerificationError{Err: x509.UnknownAuthorityError{}}
+	}
+	if l.unsigned != nil && r.Header.Get("Authorization") == "" && r.Method != http.MethodGet {
+		return l.unsigned()
+	}
 	resp, err := l.Azure.RoundTrip(r)
 	if err == nil && r.Header.Get("Authorization") != "" && l.lost(r) {
 		return nil, &net.OpError{Op: "read", Net: "tcp", Err: errors.New("connection reset by peer")}
 	}
+	if err == nil && writes(r) && l.instead != nil {
+		_ = resp.Body.Close()
+		return l.instead(), nil
+	}
 	return resp, err
+}
+
+// answer is what something on the way can put in the place of Azure's.
+func answer(status int, kind, body string) func() *http.Response {
+	return func() *http.Response {
+		return &http.Response{StatusCode: status, Header: http.Header{"Content-Type": {kind}}, Body: io.NopCloser(strings.NewReader(body))}
+	}
+}
+
+// broken is an answer that ends with an error which is not one of the network's
+// own, such as those of HTTP/2. Nobody knows what such an error quotes.
+func broken(status int) func() *http.Response {
+	return func() *http.Response {
+		end := iotest.ErrReader(errors.New("stream error: stream ID 3; INTERNAL_ERROR; received from peer after hunter2"))
+		return &http.Response{StatusCode: status, Header: http.Header{"Content-Type": {"application/json"}}, Body: io.NopCloser(end)}
+	}
+}
+
+// wire takes what a client asks to az over a real HTTP/2 connection, where the
+// server can give up an answer after it has begun.
+func wire(t *testing.T, az *losing) http.RoundTripper {
+	server := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		r.URL.Scheme, r.URL.Host = "https", r.Host
+		resp, err := az.RoundTrip(r)
+		if err != nil {
+			panic(http.ErrAbortHandler)
+		}
+		defer resp.Body.Close()
+		maps.Copy(w.Header(), resp.Header)
+		w.WriteHeader(resp.StatusCode)
+		if az.cut && writes(r) {
+			w.(http.Flusher).Flush()
+			panic(http.ErrAbortHandler) // resets the stream
+		}
+		_, _ = io.Copy(w, resp.Body)
+	}))
+	server.EnableHTTP2 = true
+	server.StartTLS()
+	t.Cleanup(server.Close)
+	transport := server.Client().Transport.(*http.Transport)
+	transport.TLSClientConfig.ServerName = "example.com" // whom the server's certificate is for
+	transport.DialContext = func(ctx context.Context, network, _ string) (net.Conn, error) {
+		return new(net.Dialer).DialContext(ctx, network, server.Listener.Addr().String())
+	}
+	return transport
+}
+
+// The SDK sends a role again if Azure is busy, because twice is as good as once
+// there. A later try that never gets to Azure does not undo that an earlier one
+// did.
+func TestALaterTryThatWasNotSent(t *testing.T) {
+	v := vault("myvault")
+	v.RBAC = new(true)
+	az := &losing{Azure: fakeazure.New(v), lost: func(*http.Request) bool { return false }}
+	az.instead = func() *http.Response {
+		az.kept = true // from the second try on
+		return answer(http.StatusServiceUnavailable, "application/json", `{"error":{"code":"ServiceUnavailable","message":"not now"}}`)()
+	}
+	client := New(&fakeCredential{}, egress.New(az))
+	client.options.Retry.RetryDelay = time.Millisecond
+	vaults, err := client.Vaults(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	err = client.GrantReading(t.Context(), vaults[0], user)
+	if p := Explain(err); p == nil || p.Reason != Unsure || len(az.wrote) < 2 {
+		t.Errorf("got %+v after %v, want that nobody knows, after more than one try", p, az.wrote)
+	}
+}
+
+// Azure takes no change without a token. Whatever goes wrong before a change
+// leaves with one has changed nothing, so it is told as what it is and not as a
+// change that may have been made: whoever has to sign in hears that and nothing
+// else, and so does whoever is offline.
+func TestAChangeThatWasNotSent(t *testing.T) {
+	const version = "11111111111111111111111111111111"
+	page := &egress.InterceptedError{Host: "login.microsoftonline.com", Err: egress.ErrWebPage}
+	offline := &net.OpError{Op: "dial", Net: "tcp", Err: errors.New("network is unreachable")}
+	back := func(status int, kind string) func() (*http.Response, error) {
+		return func() (*http.Response, error) { return answer(status, kind, "hunter2")(), nil }
+	}
+	for name, change := range map[string]struct {
+		do      func(*Client, Vault) error
+		manages bool // through Azure's management API, which reads the vault's settings first
+	}{
+		"UpdateSecret": {func(c *Client, _ Vault) error {
+			_, err := c.UpdateSecret(t.Context(), "myvault", "a", version, Properties{Enabled: true}, Properties{})
+			return err
+		}, false},
+		"RecoverSecret": {func(c *Client, _ Vault) error { return c.RecoverSecret(t.Context(), "myvault", "old") }, false},
+		"GrantReading":  {func(c *Client, v Vault) error { return c.GrantReading(t.Context(), v, user) }, true},
+		"AllowAddress":  {func(c *Client, v Vault) error { return c.AllowAddress(t.Context(), v, fakeazure.Address) }, true},
+	} {
+		for how, tt := range map[string]struct {
+			token  error                          // what asking for the change's token ends in
+			first  func() (*http.Response, error) // what comes back when the vault is asked which token it takes
+			listed bool                           // whether the vault has said so before
+			want   Reason
+		}{
+			"somebody has to sign in":                     {token: errors.New("sign in first"), want: Other},
+			"somebody has to sign in again":               {token: errors.New("sign in first"), listed: true, want: Other},
+			"a web page in place of the token":            {token: page, listed: true, want: Intercepted},
+			"no connection to get the token":              {token: offline, listed: true, want: Unreachable},
+			"a web page before Azure asks for a token":    {first: back(http.StatusOK, "text/html"), want: Intercepted},
+			"a fault before Azure asks for a token":       {first: back(http.StatusServiceUnavailable, "text/plain"), want: Other},
+			"no connection before Azure asks for a token": {first: func() (*http.Response, error) { return nil, offline }, want: Unreachable},
+		} {
+			if change.manages && tt.first != nil {
+				continue // it has a token before it sends anything
+			}
+			t.Run(name+", "+how, func(t *testing.T) {
+				v := vault("myvault")
+				v.RBAC, v.Network = new(true), network()
+				v.Secrets = []*fakeazure.Object{secret("a", &fakeazure.Version{ID: version, Value: "x"})}
+				v.Deleted = []*fakeazure.Deleted{{Object: secret("old")}}
+				az := &losing{Azure: fakeazure.New(v), lost: func(*http.Request) bool { return false }, unsigned: tt.first}
+				cred := &fakeCredential{short: true}
+				client := New(cred, egress.New(az))
+				vaults, err := client.Vaults(t.Context())
+				if err != nil {
+					t.Fatal(err)
+				}
+				if tt.listed {
+					if _, err := client.Versions(t.Context(), "myvault", Secret, "a"); err != nil {
+						t.Fatal(err)
+					}
+				}
+				if change.manages {
+					az.Intercept = func(http.ResponseWriter, *http.Request) bool {
+						cred.err = tt.token // the settings are read, and the change is next
+						return false
+					}
+				} else {
+					cred.err = tt.token
+				}
+				err = change.do(client, vaults[0])
+				if p := Explain(err); p == nil || p.Reason != tt.want || p.Intercepted || tt.token != nil && !errors.Is(err, tt.token) {
+					t.Errorf("got %+v, want %q", p, tt.want)
+				}
+				if len(az.wrote) != 0 {
+					t.Errorf("sent %v", az.wrote)
+				}
+			})
+		}
+	}
 }
 
 // A change can get through although its answer does not. Nobody should believe
 // then that nothing has changed. And the SDK would send it again: that could save
 // a secret twice, or undo what others have changed while it waited.
+//
+// Once a change has left with its token, only Azure's own no says that nothing
+// has changed, and it comes in the form of Azure's errors. Everything else can
+// hide a change that was made. A proxy that looks into the answers can let a
+// change through and keep what Azure says about it, all the more as that holds
+// the secret: what comes back then is a page or a no of its own, or something
+// that nobody can read. And HTTP/2 can give up an answer that has begun.
+//
+// Azure says with every yes what is there now. A yes that says nothing is not
+// Azure's, or not all of it.
 func TestChangesWithoutAnAnswer(t *testing.T) {
 	const version = "11111111111111111111111111111111"
 	on := Properties{Enabled: true}
@@ -481,17 +655,41 @@ func TestChangesWithoutAnAnswer(t *testing.T) {
 		"AllowAddress":  {func(c *Client, v Vault) error { return c.AllowAddress(t.Context(), v, fakeazure.Address) }, true, false},
 	} {
 		for how, tt := range map[string]struct {
-			status int
-			lost   func(*http.Request) bool
-			want   Reason
+			status  int
+			code    string // what Azure calls the error, if it is Azure that answers
+			lost    func(*http.Request) bool
+			instead func() *http.Response
+			listed  bool // whether the vault has said before which token it takes
+			kept    bool
+			cut     bool
+			want    Reason
+			network bool // whether the problem says that something on the network has answered
 		}{
-			"a no":                                {status: http.StatusBadRequest, want: Other},
-			"too many requests":                   {status: http.StatusTooManyRequests, want: Throttled},
-			"a fault of Azure's":                  {status: http.StatusServiceUnavailable, want: Unsure},
+			"a no":                                {status: http.StatusBadRequest, code: "BadParameter", want: Other},
+			"a no to who asks":                    {status: http.StatusForbidden, code: "Forbidden", want: Other},
+			"too many requests":                   {status: http.StatusTooManyRequests, code: "Throttled", want: Throttled},
+			"a fault of Azure's":                  {status: http.StatusServiceUnavailable, code: "ServiceUnavailable", want: Unsure},
+			"a fault of anybody's":                {status: http.StatusBadGateway, want: Unsure},
 			"a gateway gives up":                  {status: http.StatusGatewayTimeout, want: Unsure},
+			"a web page about a fault":            {instead: answer(http.StatusBadGateway, "text/html", "<html>hunter2</html>"), want: Unsure},
 			"an answer nobody expects":            {status: http.StatusAccepted, want: Unsure},
 			"no answer":                           {lost: writes, want: Unsure},
 			"no answer to what it looks at first": {lost: func(r *http.Request) bool { return r.Method == http.MethodGet }, want: Unreachable},
+			"a yes without a word":                {instead: answer(http.StatusOK, "application/json", ""), want: Unsure},
+			"a yes that says nothing":             {instead: answer(http.StatusOK, "application/json", `{}`), want: Unsure},
+			"a yes that says null":                {instead: answer(http.StatusOK, "application/json", `null`), want: Unsure},
+			"a yes that is not JSON":              {instead: answer(http.StatusOK, "application/json", `hunter2`), want: Unsure},
+			"half a yes":                          {instead: answer(http.StatusOK, "application/json", `{"value":"hunter2`), want: Unsure},
+			"a yes that breaks off":               {instead: broken(http.StatusOK), listed: true, want: Unsure},
+			"a fault that breaks off":             {instead: broken(http.StatusServiceUnavailable), listed: true, want: Unsure},
+			"an answer that HTTP/2 gives up":      {cut: true, want: Unsure},
+			"a web page after the change":         {instead: answer(http.StatusOK, "text/html; charset=utf-8", "<html>hunter2</html>"), want: Unsure, network: true},
+			"a web page that says no":             {instead: answer(http.StatusForbidden, "text/html", "<html>hunter2 is not allowed</html>"), want: Unsure, network: true},
+			"a no in plain text":                  {instead: answer(http.StatusForbidden, "text/plain", "hunter2 is not allowed"), want: Unsure, network: true},
+			"a no in words that are not Azure's":  {status: http.StatusForbidden, want: Unsure, network: true},
+			"a no in a form that is not Azure's":  {instead: answer(http.StatusForbidden, "application/json", `{"code":"Forbidden","message":"hunter2 is not allowed"}`), want: Unsure, network: true},
+			// Nothing was sent then, and that is as clear as a no.
+			"somebody who is not Azure takes the connection": {kept: true, want: Intercepted},
 		} {
 			if tt.want == Unreachable && !change.looks {
 				continue
@@ -502,27 +700,41 @@ func TestChangesWithoutAnAnswer(t *testing.T) {
 				v.Secrets = []*fakeazure.Object{secret("a", &fakeazure.Version{ID: version, Value: "x"})}
 				v.Deleted = []*fakeazure.Deleted{{Object: secret("old")}}
 				az := &losing{Azure: fakeazure.New(v), lost: func(*http.Request) bool { return false }}
-				client := New(&fakeCredential{}, egress.New(az))
+				var way http.RoundTripper = az
+				if tt.cut {
+					way = wire(t, az)
+				}
+				client := New(&fakeCredential{}, egress.New(way))
 				client.options.Retry.RetryDelay = time.Millisecond
 				vaults, err := client.Vaults(t.Context())
 				if err != nil {
 					t.Fatal(err)
 				}
+				if tt.listed {
+					if _, err := client.Versions(t.Context(), "myvault", Secret, "a"); err != nil {
+						t.Fatal(err)
+					}
+				}
 				if tt.lost != nil {
 					az.lost = tt.lost
 				}
+				az.instead, az.kept, az.cut = tt.instead, tt.kept, tt.cut
 				if tt.status != 0 {
 					az.Intercept = func(w http.ResponseWriter, r *http.Request) bool {
 						if !writes(r) {
 							return false
 						}
 						w.WriteHeader(tt.status)
-						_, _ = w.Write([]byte(`{"value":"hunter2"}`))
+						if tt.code == "" {
+							_, _ = w.Write([]byte(`{"error":{"message":"hunter2"},"value":"hunter2"}`))
+						} else {
+							_, _ = w.Write([]byte(`{"error":{"code":"` + tt.code + `","message":"not now"}}`))
+						}
 						return true
 					}
 				}
 				err = change.do(client, vaults[0])
-				if p := Explain(err); p == nil || p.Reason != tt.want || p.Message == "" || tt.want == Unsure && strings.Contains(err.Error(), "hunter2") {
+				if p := Explain(err); p == nil || p.Reason != tt.want || p.Message == "" || p.Intercepted != tt.network || tt.want == Unsure && strings.Contains(err.Error(), "hunter2") {
 					t.Errorf("got %+v, want %q", p, tt.want)
 				}
 				if n := len(az.wrote); tt.want == Unreachable && n != 0 || tt.want != Unreachable && (n == 0 || !change.again && n != 1 || az.wrote[0] != az.wrote[n-1]) {
