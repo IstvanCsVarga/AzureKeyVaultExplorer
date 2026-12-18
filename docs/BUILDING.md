@@ -63,6 +63,8 @@ wails3 package VERSION=2.0.0
 
 This makes a `.dmg` on macOS, and a `.deb` and an `.rpm` on Linux, all in `bin`. The installer for Windows is made on Linux, with `nsis` installed: `wails3 package GOOS=windows VERSION=2.0.0`
 
+The packages for the Microsoft Store are made on Windows, with `makepri` and `makeappx` from the Windows SDK on the `PATH`: `wails3 task package:store VERSION=2.0.0`. Their manifest and icons are in `build/windows/store`. Nobody can install them as they are, because it is the Store that signs them.
+
 `build/darwin/check.sh` and `build/linux/check.sh` start what was packaged and look at how it is protected. [build.yml](../.github/workflows/build.yml) shows how CI uses all of this.
 
 `build/icon.svg` is the icon. The ones for macOS and Windows were made from it by hand.
