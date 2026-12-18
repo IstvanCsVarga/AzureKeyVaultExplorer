@@ -169,13 +169,47 @@ func TestCIWaitsForEveryJob(t *testing.T) {
 	}
 }
 
-// A called workflow gets no more than its caller lets it have. If CI asks for
-// more than the release gives, GitHub starts none of the release's jobs.
-func TestTheReleaseLetsCIReadTheJobs(t *testing.T) {
-	want := "    permissions:\n      contents: read\n      actions: read # the job CI reads how the others have ended\n    uses: ./.github/workflows/build.yml\n"
-	if !strings.Contains(workflow(t, "release.yml"), want) {
-		t.Errorf("release.yml has no\n%s", want)
+// A called workflow gets no more than its caller lets it have. If a job of
+// build.yml asks for more than the release gives, GitHub starts none of the
+// release's jobs, and nobody finds out before a release.
+func TestTheReleaseGivesWhatTheBuildAsksFor(t *testing.T) {
+	_, rest, _ := strings.Cut(workflow(t, "release.yml"), "\n  build:\n")
+	caller := regexp.MustCompile(`\n  \w+:\n`).Split(rest, 2)[0]
+	if !strings.Contains(caller, "    uses: ./.github/workflows/build.yml\n") {
+		t.Fatalf("the job build of release.yml does not call build.yml:\n%s", caller)
 	}
+	given := permissions(caller)
+	asked := permissions(workflow(t, "build.yml"))
+	if asked["actions"] != "read" {
+		t.Errorf("build.yml asks for %q, without the list of the jobs that CI reads", asked)
+	}
+	for what, how := range asked {
+		if given[what] != how && given[what] != "write" {
+			t.Errorf("build.yml asks for %s: %s, and the job build of release.yml gives %q", what, how, given)
+		}
+	}
+}
+
+// permissions has what the lines under each "permissions:" of a text ask for,
+// and the most where two of them differ.
+func permissions(text string) map[string]string {
+	found := map[string]string{}
+	under := "" // what a line under the last "permissions:" starts with
+	for line := range strings.Lines(text) {
+		if indent, rest, ok := strings.Cut(line, "permissions:"); ok && strings.TrimSpace(indent+rest) == "" {
+			under = indent + "  "
+			continue
+		}
+		if under == "" || !strings.HasPrefix(line, under) {
+			under = ""
+			continue
+		}
+		asked := regexp.MustCompile(`^ *([a-z-]+): (read|write)\b`).FindStringSubmatch(line)
+		if asked != nil && found[asked[1]] != "write" {
+			found[asked[1]] = asked[2]
+		}
+	}
+	return found
 }
 
 // Nothing may have to be fetched before the first job can say what runs.
