@@ -20,14 +20,20 @@ type Props = {
   write: (w: Writing) => void;
   remove: () => void;
   removal?: Removal; // if it is about this item
+  /** restore has an older version become the current one, and tells whether it is. */
+  restore: (version: Item) => Promise<boolean>;
+  restoring?: Restoring; // if it is about this item
   close: () => void;
 };
 
 /** Removal is a deletion that the user has asked for, or what went wrong with one. */
 export type Removal = { name: string; problem?: Problem };
 
+/** Restoring is an older version that is to become the current one, or what went wrong with that. */
+export type Restoring = { name: string; version: string; problem?: Problem };
+
 /** Details is the panel about one item. Its value is hidden, and gone with it. */
-export function Details({ vault, item, version: wanted = "", again, made, write, remove, removal, close }: Props) {
+export function Details({ vault, item, version: wanted = "", again, made, write, remove, removal, restore, restoring, close }: Props) {
   const app = useContext(AppContext);
   const versions = useLoad("versions", () => service.Versions(vault, item.kind, item.name), { again, wait: pause });
   const [chosen, choose] = useState<Item | null>(null); // a version, or null for the current one
@@ -54,6 +60,9 @@ export function Details({ vault, item, version: wanted = "", again, made, write,
   const limit = validity(shown);
   // Azure itself looks after the secrets that belong to certificates.
   const own = item.kind === Kind.Secret && !item.managed;
+  const asking = restoring && !restoring.problem;
+  // Whoever has turned to another version meanwhile goes on looking at that one.
+  const makeCurrent = (v: Item) => void restore(v).then((done) => done && choose((now) => (now?.version === v.version ? null : now)));
 
   const trouble = versions.problem && <Trouble problem={versions.problem} vault={vault} role={roleFor(item.kind)} retry={versions.reload} />;
   const panel = (contents: ReactNode) => (
@@ -121,8 +130,18 @@ export function Details({ vault, item, version: wanted = "", again, made, write,
         <>
           <div className="titled">
             <h3 id="versions">Versions</h3>
-            {own && <button onClick={() => write({ item: current })}>New version</button>}
+            {own && (
+              <div className="buttons">
+                {older && (
+                  <button aria-disabled={asking} onClick={() => makeCurrent(chosen)}>
+                    {asking ? "Asking Azure…" : "Make current"}
+                  </button>
+                )}
+                <button onClick={() => write({ item: current })}>New version</button>
+              </div>
+            )}
           </div>
+          {restoring?.problem && restoring.version === version && <Trouble problem={restoring.problem} vault={vault} change="restore" />}
           {all.length > 0 && (
             <div className="versions" role="group" aria-labelledby="versions">
               {all.map((v, i) => {

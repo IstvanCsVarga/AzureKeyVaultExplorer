@@ -11,7 +11,7 @@ type Help = { title: string; text: string; action?: Action };
 export const roleFor = (kind: Kind) => (kind === Kind.Key || kind === Kind.Certificate ? "Key Vault Reader" : "Key Vault Secrets User, or Key Vault Reader if you only need the names");
 
 /** Change is what was to happen to a secret. */
-type Change = "save" | "import" | "delete" | "recover";
+type Change = "save" | "import" | "delete" | "recover" | "restore";
 
 /** help says what a problem means, also for a change, and what the user can do about it. */
 export function help(p: Problem, vault: string, app: App, change?: Change, role = roleFor(Kind.Secret)): Help {
@@ -31,7 +31,7 @@ export function help(p: Problem, vault: string, app: App, change?: Change, role 
       if (change)
         return {
           title: "You may not change secrets here",
-          text: `The vault uses access policies, and they do not allow you this. Ask someone who manages it for the permission ${{ save: "Set", import: "Set", delete: "Delete", recover: "Recover" }[change]}.`,
+          text: `The vault uses access policies, and they do not allow you this. Ask someone who manages it for the ${{ save: "permission Set", import: "permission Set", delete: "permission Delete", recover: "permission Recover", restore: "permissions Get and Set" }[change]}.`,
         };
       return {
         title: "You don't have access to this",
@@ -69,6 +69,7 @@ export function help(p: Problem, vault: string, app: App, change?: Change, role 
                 import: "The secret may have been created. To make sure and to go on, import the file once more: what is there by then stays as it is.",
                 delete: "The secret may be gone. If it is still in the list in a minute, try again.",
                 recover: "The secret may be back. Close this to see what the vault has now, or try again.",
+                restore: "A copy of this version may be the current one by now. Look at the versions before you try again.",
               }[change]
             : "Azure may have made the change, or a part of it. You can safely try again."),
       };
@@ -105,7 +106,7 @@ export function help(p: Problem, vault: string, app: App, change?: Change, role 
         text: "That takes a role such as Owner. Ask someone who manages the vault.",
       };
     case Reason.Disabled:
-      return { title: "This version is disabled", text: "Azure only gives out values that are enabled." };
+      return { title: "This version is disabled", text: `Azure only gives out values that are enabled.${change === "restore" ? " To bring this one back, enable it first, with Edit. You can switch it off again afterwards." : ""}` };
     case Reason.Throttled:
       return { title: "Azure asks you to slow down", text: "The vault is getting too many requests. Wait a few seconds, then try again." };
     case Reason.SignIn:

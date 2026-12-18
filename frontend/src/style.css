@@ -939,6 +939,9 @@ button.quiet:hover {
   height: 24px;
   padding: 0 10px;
 }
+.titled .buttons {
+  justify-content: flex-end;
+}
 .details dl > div {
   display: grid;
   grid-template-columns: 92px minmax(0, 1fr);
