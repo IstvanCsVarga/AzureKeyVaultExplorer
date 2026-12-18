@@ -5,12 +5,15 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"net/http"
 	"slices"
 	"time"
 
 	"github.com/Azure/azure-sdk-for-go/sdk/azcore"
 	"github.com/Azure/azure-sdk-for-go/sdk/azcore/policy"
 	"github.com/Azure/azure-sdk-for-go/sdk/security/keyvault/azsecrets"
+
+	"github.com/IstvanCsVarga/strongroom/internal/egress"
 )
 
 // Properties are what people can change about a secret without changing its
@@ -77,12 +80,13 @@ func (c *Client) set(ctx context.Context, vault, name, value string, p Propertie
 	if err := CheckItem(name, ""); err != nil {
 		return Item{}, err
 	}
-	made, err := v.secrets.SetSecret(once(ctx), name, azsecrets.SetSecretParameters{
+	change := once(ctx)
+	made, err := v.secrets.SetSecret(change, name, azsecrets.SetSecretParameters{
 		Value: &value, ContentType: &p.ContentType, Tags: tags,
 		SecretAttributes: &azsecrets.SecretAttributes{Enabled: &p.Enabled, Expires: p.Expires, NotBefore: p.NotBefore},
 	}, nil)
 	if err != nil {
-		return Item{}, unsure(err)
+		return Item{}, unsure(change, err)
 	}
 	return changed(made.Secret)
 }
@@ -122,9 +126,10 @@ func (c *Client) UpdateSecret(ctx context.Context, vault, name, version string, 
 		}
 		send.Tags = tags(now[i].Tags, from.Tags, to.Tags)
 	}
-	got, err := v.secrets.UpdateSecretProperties(once(ctx), name, version, send, nil)
+	change := once(ctx)
+	got, err := v.secrets.UpdateSecretProperties(change, name, version, send, nil)
 	if err != nil {
-		return Item{}, unsure(err)
+		return Item{}, unsure(change, err)
 	}
 	i, err := changed(got.Secret)
 	if err != nil {
@@ -166,23 +171,67 @@ func tags(now, from, to map[string]string) map[string]*string {
 	return all
 }
 
-// once keeps the SDK from sending a change again if Azure is busy or does not
-// answer. That could save a secret twice, or undo what others have changed
-// while it waited.
-func once(ctx context.Context) context.Context {
-	return policy.WithRetryOptions(ctx, policy.RetryOptions{MaxRetries: -1})
+// leftKey is where a change keeps whether it has left for Azure.
+type leftKey struct{}
+
+// watched returns the context for a request that changes something. From it,
+// unsure reads whether the request has left for Azure.
+func watched(ctx context.Context) context.Context {
+	return context.WithValue(ctx, leftKey{}, new(bool))
 }
 
-// unsure is for the error of a request that was to change something. Unless
-// Azure has said no, it may have made the change. Azure's answer can hold a
-// secret then, so the error does not quote it.
-func unsure(err error) error {
-	p := Explain(err)
-	var answer *azcore.ResponseError
-	if p != nil && (p.Reason == Unreachable || errors.As(err, &answer) && answer.StatusCode/100 != 4) {
-		return &finding{Unsure, p.Message}
+// once is watched, and keeps the SDK from sending a change again if Azure is
+// busy or does not answer. That could save a secret twice, or undo what others
+// have changed while it waited.
+func once(ctx context.Context) context.Context {
+	return policy.WithRetryOptions(watched(ctx), policy.RetryOptions{MaxRetries: -1})
+}
+
+// leaving notes that a request leaves with a token. The SDK runs it after its
+// own policy for signing in, which sends a vault's first request without a
+// token to ask which one the vault takes.
+type leaving struct{}
+
+func (leaving) Do(r *policy.Request) (*http.Response, error) {
+	if left, ok := r.Raw().Context().Value(leftKey{}).(*bool); ok && r.Raw().Header.Get("Authorization") != "" {
+		*left = true
 	}
-	return err
+	return r.Next()
+}
+
+// unsure is for the error of a request that was to change something, and the
+// context that once or watched made for it. Azure takes no change without a
+// token, so whatever went wrong before the request left with one stays what it
+// is. After that, only two things are as clear: Azure's no, which comes in the
+// form of its errors, and a connection that somebody else than Azure took.
+// Everything else may hide a change that was made. A proxy can pass a change on
+// and keep what Azure says about it, and HTTP/2 can give up an answer that has
+// begun. What comes back can hold a secret, so the error quotes Azure's errors
+// and those of the network, and nothing else.
+func unsure(ctx context.Context, err error) error {
+	if left, _ := ctx.Value(leftKey{}).(*bool); err == nil || left == nil || !*left {
+		return err
+	}
+	p := Explain(err)
+	message, network := "the change was sent, but no answer to it could be read", false
+	var answer *azcore.ResponseError
+	var elsewhere *egress.InterceptedError
+	switch {
+	case errors.Is(err, egress.ErrWebPage):
+		message, network = p.Message, true
+	case errors.As(err, &elsewhere):
+		return err // it never got to Azure
+	case errors.As(err, &answer) && errorCode(err) == "":
+		message, network = fmt.Sprintf("the answer was %d %s", answer.StatusCode, http.StatusText(answer.StatusCode)), answer.StatusCode/100 == 4
+	case answer != nil && answer.StatusCode/100 == 4:
+		return err // Azure's no
+	case answer != nil, p.Reason == Unreachable:
+		message = p.Message
+	}
+	if network {
+		return errors.Join(&finding{Unsure, message}, errNotAzure)
+	}
+	return &finding{Unsure, message}
 }
 
 // changed leaves out the value, which Azure sends back with a new version.

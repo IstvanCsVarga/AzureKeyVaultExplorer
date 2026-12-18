@@ -38,6 +38,7 @@ type fakeCredential struct {
 	mu    sync.Mutex
 	asked []policy.TokenRequestOptions
 	err   error
+	short bool // whether a token has run out as soon as it is there, so that every request asks for one
 }
 
 func (f *fakeCredential) GetToken(ctx context.Context, o policy.TokenRequestOptions) (azcore.AccessToken, error) {
@@ -47,7 +48,11 @@ func (f *fakeCredential) GetToken(ctx context.Context, o policy.TokenRequestOpti
 	if f.err != nil {
 		return azcore.AccessToken{}, f.err
 	}
-	return fakeazure.Credential{}.GetToken(ctx, o)
+	token, err := fakeazure.Credential{}.GetToken(ctx, o)
+	if f.short {
+		token.ExpiresOn = time.Now()
+	}
+	return token, err
 }
 
 func connect(az *fakeazure.Azure) (*Client, *fakeCredential) {

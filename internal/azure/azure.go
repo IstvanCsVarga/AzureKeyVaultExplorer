@@ -54,6 +54,8 @@ func New(cred azcore.TokenCredential, client *http.Client) *Client {
 			Retry:     policy.RetryOptions{MaxRetries: 2, RetryDelay: 500 * time.Millisecond, MaxRetryDelay: 10 * time.Second},
 			// Shows up in the vault owner's audit log.
 			Telemetry: policy.TelemetryOptions{ApplicationID: "strongroom"},
+			// The SDK runs these after its own policy, which signs in.
+			PerRetryPolicies: []policy.Policy{leaving{}},
 		},
 		vaults: map[string]*vaultClient{},
 	}

@@ -220,7 +220,7 @@ func TestImportThatStops(t *testing.T) {
 				return false
 			}
 			w.WriteHeader(tt.status)
-			_, _ = w.Write([]byte(`{"value":"hunter2"}`))
+			_, _ = w.Write([]byte(`{"error":{"code":"BadParameter","message":"not this one"},"value":"hunter2"}`))
 			return true
 		}
 		got, err := f.ImportSecrets(t.Context(), "payments-prod")

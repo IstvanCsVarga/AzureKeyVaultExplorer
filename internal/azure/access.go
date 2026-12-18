@@ -68,7 +68,7 @@ func (c *Client) GrantReading(ctx context.Context, v Vault, who auth.Account) er
 			"principalId":      who.ObjectID,
 			"principalType":    kind,
 		}}
-		err := c.change(ctx, http.MethodPut, v.Path()+"/providers/Microsoft.Authorization/roleAssignments/"+uuid.NewV4().String(), "2022-04-01", body)
+		err := c.change(watched(ctx), http.MethodPut, v.Path()+"/providers/Microsoft.Authorization/roleAssignments/"+uuid.NewV4().String(), "2022-04-01", body)
 		if err == nil || errorCode(err) == "RoleAssignmentExists" {
 			continue
 		}
@@ -156,14 +156,14 @@ func (c *Client) armOptions() *arm.ClientOptions {
 	}
 }
 
-// change has Azure's management API change something. Its yes comes with what
-// is there now.
+// change has Azure's management API change something, with a context from once
+// or watched. Its yes comes with what is there now.
 func (c *Client) change(ctx context.Context, method, path, version string, body any) error {
 	var now struct {
 		ID string `json:"id"`
 	}
 	if err := c.manage(ctx, method, path, version, body, &now); err != nil {
-		return unsure(err)
+		return unsure(ctx, err)
 	}
 	return named(now.ID)
 }

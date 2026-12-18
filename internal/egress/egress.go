@@ -153,7 +153,7 @@ func (g *guard) send(r *http.Request) (*http.Response, error) {
 	// GitHub with a file, or a page that says where that is.
 	if err == nil && resp.StatusCode < g.pages && strings.HasPrefix(resp.Header.Get("Content-Type"), "text/html") {
 		_ = resp.Body.Close()
-		return nil, &InterceptedError{r.URL.Hostname(), errors.New("a web page came back")}
+		return nil, &InterceptedError{r.URL.Hostname(), ErrWebPage}
 	}
 	return resp, err
 }
@@ -175,6 +175,10 @@ func flaw(err *tls.CertificateVerificationError) error {
 	}
 	return errors.New("this computer does not trust its certificate")
 }
+
+// ErrWebPage is in an InterceptedError for an answer to a request that was
+// sent. Whoever answered may have passed the request on before.
+var ErrWebPage = errors.New("a web page came back")
 
 // InterceptedError means that something on the way answered, such as a proxy
 // that inspects traffic or the sign-in page of a hotel's network.

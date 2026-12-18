@@ -62,9 +62,10 @@ func (c *Client) DeleteSecret(ctx context.Context, vault, name string, seen Dele
 	if err != nil {
 		return err
 	}
-	deleted, err := v.secrets.DeleteSecret(once(ctx), name, nil)
+	change := once(ctx)
+	deleted, err := v.secrets.DeleteSecret(change, name, nil)
 	if err != nil {
-		return unsure(err)
+		return unsure(change, err)
 	}
 	if err := named(string(value(deleted.ID))); err != nil {
 		return err
@@ -153,9 +154,10 @@ func (c *Client) RecoverSecret(ctx context.Context, vault, name string) error {
 	if err := CheckItem(name, ""); err != nil {
 		return err
 	}
-	back, err := v.secrets.RecoverDeletedSecret(once(ctx), name, nil)
+	change := once(ctx)
+	back, err := v.secrets.RecoverDeletedSecret(change, name, nil)
 	if err != nil {
-		return unsure(err)
+		return unsure(change, err)
 	}
 	if err := named(string(value(back.ID))); err != nil {
 		return err
