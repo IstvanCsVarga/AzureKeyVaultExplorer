@@ -577,6 +577,55 @@ func TestCopyThatTheUserStops(t *testing.T) {
 	}
 }
 
+// While a secret is on its way, the session begins no other copy and no other
+// import: "stop" and "how far" are about the one that runs. Asking while its
+// question is open would not show that, because only one question is open at a
+// time anyway.
+func TestNoSecondCopyOrImportDuringAWrite(t *testing.T) {
+	const already = "already copying or importing"
+	// One that is let in gives up at once with this, before it asks the made-up
+	// Azure for anything. That one answers a single request at a time, and is
+	// busy with the write.
+	ended, cancel := context.WithCancel(t.Context())
+	cancel()
+	for name, run := range map[string]func(*fixture) (created []string, err error){
+		"an import": func(f *fixture) ([]string, error) {
+			got, err := f.ImportSecrets(t.Context(), "payments-prod")
+			if err != nil {
+				return nil, err
+			}
+			return got.Created, nil
+		},
+		"a copy": func(f *fixture) ([]string, error) {
+			got, err := f.CopySecrets(t.Context(), "payments-prod", []string{"api-key-00", "api-key-01"}, "payments-dev", "")
+			if err != nil {
+				return nil, err
+			}
+			return got.Created, nil
+		},
+	} {
+		f := signedIn(t)
+		f.opens(t, "name,value\na,hunter2\nb,hunter2\n")
+		writes := 0
+		f.azure.Intercept = func(_ http.ResponseWriter, r *http.Request) bool {
+			if r.Method != http.MethodPut || r.Header.Get("Authorization") == "" {
+				return false
+			}
+			writes++
+			if got, err := f.ImportSecrets(ended, "payments-prod"); got != nil || err == nil || !strings.Contains(err.Error(), already) {
+				t.Errorf("during %s, an import: got %+v, %v", name, got, err)
+			}
+			if got, err := f.CopySecrets(ended, "payments-prod", []string{"api-key-05"}, "payments-dev", ""); got != nil || err == nil || !strings.Contains(err.Error(), already) {
+				t.Errorf("during %s, a copy: got %+v, %v", name, got, err)
+			}
+			return false
+		}
+		if created, err := run(f); err != nil || len(created) != 2 || writes != 2 || len(f.questions) != 1 {
+			t.Errorf("%s: created %q, %v with %d writes, asked %+v", name, created, err, writes, f.questions)
+		}
+	}
+}
+
 // A secret can be switched off or deleted while the copy is under way. It stays
 // behind as it would have if that had happened before, and the others go.
 func TestCopyOfSecretsThatChangeMeanwhile(t *testing.T) {
