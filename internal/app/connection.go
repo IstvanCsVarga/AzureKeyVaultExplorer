@@ -22,8 +22,9 @@ type connection struct {
 	session *auth.Session
 	azure   *azure.Client
 
-	listing  sync.Mutex // held while Azure is asked for its list of vaults
-	creating sync.Mutex // held while secrets are copied to another vault, or imported from a file
+	listing   sync.Mutex // held while Azure is asked for its list of vaults
+	creating  sync.Mutex // held while secrets are copied to another vault, or imported from a file
+	comparing sync.Mutex // held while the values of two vaults are compared
 
 	mu       sync.Mutex
 	vaults   []azure.Vault
@@ -36,6 +37,7 @@ type connection struct {
 	found    []Found                        // what that has found
 	far      Progress                       // of a copy or an import of secrets: how far that has come
 	stop     bool                           // the user wants that to end
+	read     Progress                       // of a comparison of values: how far that has come
 }
 
 // openList is a list that the window is going through.

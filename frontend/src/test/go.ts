@@ -1,5 +1,6 @@
 // The Go side of the window, made up: a company with a few vaults.
 import { vi, type Mock } from "vitest";
+import { Verdict, type Compared } from "../../bindings/github.com/IstvanCsVarga/strongroom/internal/app/models";
 import type * as Real from "../../bindings/github.com/IstvanCsVarga/strongroom/internal/app/service";
 import { Method } from "../../bindings/github.com/IstvanCsVarga/strongroom/internal/auth/models";
 import { Kind, Reason } from "../../bindings/github.com/IstvanCsVarga/strongroom/internal/azure/models";
@@ -42,6 +43,18 @@ export let contents: Record<string, Item[]>;
 /** looked is what Go knows of its look into all vaults. Tests change that, too. */
 export let looked: Look;
 export const value = (name: string) => `value of ${name}`;
+
+/** compared puts the secrets of two vaults together by name, as Go does from their lists. */
+const compared = (one: string, other: string): Compared[] => {
+  const secrets = (vault: string) => (contents[vault] ?? []).filter((i) => i.kind === Kind.Secret);
+  const names = [...new Set([...secrets(one), ...secrets(other)].map((i) => i.name))].sort();
+  return names.map((name) => {
+    const [a, b] = [one, other].map((vault) => secrets(vault).find((i) => i.name === name) ?? null);
+    const differ = (what: (i: Item) => unknown) => !!a && !!b && JSON.stringify(what(a)) !== JSON.stringify(what(b));
+    const differs = { expires: differ((i) => i.expires), enabled: differ((i) => i.enabled), contentType: differ((i) => i.contentType), tags: differ((i) => i.tags) };
+    return { name, one: a, other: b, differs, values: Verdict.$zero };
+  });
+};
 
 const company: Service = {
   Settings: async () => ({ theme: "system", clipboardSeconds: 30, pins: [], columns: ["expires", "updated"], appId: "", appTenant: "", updates: "tell", canInstall: true, fromStore: false, version: "2.0.0", demo: false, notice: "" }),
@@ -133,6 +146,13 @@ const company: Service = {
     return { created, skipped, deleted: null, left: null, missing: null, rest: null, failed: "", vault: "", problem: null };
   },
   Creating: async () => ({ done: 0, of: 0 }),
+  Compare: async (one, other) => ({ rows: compared(one, other), failed: "", vault: "", problem: null }),
+  // The made-up vaults have the same value for the same name, and say yes to every question.
+  CompareValues: async (one, other) => {
+    const told = ({ one, other }: Compared) => (!one || !other ? Verdict.$zero : one.managed || other.managed ? Verdict.Private : one.enabled && other.enabled ? Verdict.Same : Verdict.Off);
+    return { rows: compared(one, other).map((r) => ({ ...r, values: told(r) })), failed: "", vault: "", problem: null };
+  },
+  Comparing: async () => ({ done: 0, of: 0 }),
   StopCreating: async () => {},
   ExportKey: async (_, name) => ({ file: `${name}.pem`, seconds: 0 }),
   ExportCertificate: async (_, name, _version, withKey) => ({ file: name + (withKey ? ".pfx" : ".crt"), seconds: withKey ? 30 : 0 }),
