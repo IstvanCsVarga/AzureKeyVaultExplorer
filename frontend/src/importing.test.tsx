@@ -1,12 +1,13 @@
-import { act, screen, waitFor, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { expect, test } from "vitest";
-import { Kind, Reason, type Item } from "./api";
-import { cancelled, contents, go, trouble } from "./test/go";
+import { Kind, Reason, type Imported } from "./api";
+import { cancelled, contents, go, item, trouble } from "./test/go";
 import { open } from "./test/setup";
 
 const rows = () => screen.queryAllByRole("row").slice(1).map((r) => within(r).getAllByRole("gridcell")[0].textContent!.trim());
 const box = () => within(screen.getByRole("dialog", { name: "Import secrets into payments-prod" }));
 const choose = () => box().getByRole("button", { name: "Choose a file…" });
+const nothing: Imported = { created: null, skipped: null, deleted: null, rest: null, failed: "", problem: null };
 
 async function start() {
   const user = await open("payments-prod");
@@ -36,11 +37,12 @@ test("secrets from a file are in the list afterwards", async () => {
 
 test("people hear what was left as it is, and where an import has stopped", async () => {
   const user = await start();
-  go.ImportSecrets.mockResolvedValueOnce({ created: ["a"], skipped: ["db-password"], deleted: ["old", "older"], rest: [], failed: "c", problem: trouble(Reason.Unsure).cause as never });
+  go.ImportSecrets.mockResolvedValueOnce({ created: ["a"], skipped: ["db-password"], deleted: ["old", "older"], rest: ["d", "e"], failed: "c", problem: trouble(Reason.Unsure).cause as never });
   await user.click(choose());
   const said = (await box().findByText("1 secret was created before it stopped at c.")).closest("[role=status]")!.textContent;
   expect(said).toMatch(/1 was there already and stays as it is: db-password\./);
   expect(said).toMatch(/2 were left out, because deleted secrets have their names: old, older\./);
+  expect(said).toMatch(/2 were not tried: d, e\./);
   expect(box().getByRole("alert").textContent).toMatch(/may have been created/);
   // From here they can go on.
   await user.click(choose());
@@ -50,10 +52,20 @@ test("people hear what was left as it is, and where an import has stopped", asyn
 
 test("nobody hears that nothing was created if that is not certain", async () => {
   const user = await start();
-  go.ImportSecrets.mockResolvedValueOnce({ created: [], skipped: [], deleted: [], rest: [], failed: "a", problem: trouble(Reason.Unsure).cause as never });
+  go.ImportSecrets.mockResolvedValueOnce({ created: [], skipped: [], deleted: [], rest: ["b"], failed: "a", problem: trouble(Reason.Unsure).cause as never });
   await user.click(choose());
   expect(await box().findByText("It stopped at a.")).toBeTruthy();
   expect(box().queryByText(/No secrets were created/)).toBeNull();
+  expect(box().getByText("1 was not tried: b.")).toBeTruthy();
+  // Whoever signs in to something else has no trouble with a secret, and none was on its way.
+  const meanwhile = trouble(Reason.Other, { message: "you have signed in to something else meanwhile" }).cause as never;
+  go.ImportSecrets.mockResolvedValueOnce({ ...nothing, rest: ["a", "b"], problem: meanwhile });
+  await user.click(choose());
+  expect(await box().findByText("No secrets were created before it stopped.")).toBeTruthy();
+  go.ImportSecrets.mockResolvedValueOnce({ ...nothing, created: ["a"], rest: ["b", "c"], problem: meanwhile });
+  await user.click(choose());
+  expect(await box().findByText("1 secret was created before it stopped.")).toBeTruthy();
+  expect(box().getByText("2 were not tried: b, c.")).toBeTruthy();
 });
 
 test("nothing new in the file", async () => {
@@ -76,12 +88,74 @@ test("a file that is no use, and no file", async () => {
   expect(choose()).toBeTruthy();
 });
 
-test("closing the window in the middle stops the import, and has the vault read again", async () => {
+// Whoever closes the dialog would never hear what was created, and a change that is on its way would be cut off.
+test("an import that runs stays in sight, and ends when people stop it", async () => {
+  const user = await start();
+  let answer!: (imported: Imported) => void;
+  go.ImportSecrets.mockImplementationOnce(() => new Promise((resolve) => (answer = resolve)) as never);
+  go.Creating.mockResolvedValue({ done: 12, of: 300 });
+  await user.click(choose());
+  expect(box().getByRole("status").textContent).toBe("Importing…");
+  expect(await box().findByText("12 of 300 so far.")).toBeTruthy();
+  expect(box().queryByRole("button", { name: "Cancel" })).toBeNull();
+  const dialog = screen.getByRole<HTMLDialogElement>("dialog");
+  expect(fireEvent(dialog, new Event("cancel", { cancelable: true }))).toBe(false); // Escape
+  dialog.close(); // what some browsers do at the second Escape
+  fireEvent(dialog, new Event("close"));
+  expect(screen.getByRole<HTMLDialogElement>("dialog").open).toBe(true);
+
+  contents["payments-prod"] = [...contents["payments-prod"], item(Kind.Secret, "half-way")];
+  await user.click(box().getByRole("button", { name: "Stop" }));
+  await user.click(box().getByRole("button", { name: "Stop" })); // once is enough
+  expect(go.StopCreating).toHaveBeenCalledTimes(1);
+  expect(box().getByRole("status").textContent).toBe("Stopping after the secret that is on its way…");
+  expect(cancelled).not.toContain("ImportSecrets");
+  await act(async () => answer({ ...nothing, created: ["a"], rest: ["b", "c"] }));
+  const said = box().getByRole("status").textContent;
+  expect(said).toMatch(/^1 secret was created before you stopped it\./);
+  expect(said).toMatch(/2 were not tried: b, c\./);
+  expect(box().queryByText("12 of 300 so far.")).toBeNull();
+  expect(document.activeElement).toBe(box().getByRole("button", { name: "Done" }));
+  await waitFor(() => expect(rows()).toContain("half-way"));
+  // From here they can go on. Or leave: now there is nothing to lose.
+  expect(choose()).toBeTruthy();
+  dialog.close();
+  fireEvent(dialog, new Event("close"));
+  expect(screen.queryByRole("dialog")).toBeNull();
+});
+
+// Giving up on Go would cut off the secret that is on its way, and nobody would know what has come of it.
+test("the page does not give up on an import, whatever takes its dialog away", async () => {
   const user = await start();
   go.ImportSecrets.mockImplementationOnce(() => new Promise(() => {}));
   await user.click(choose());
-  contents["payments-prod"] = [{ ...contents["payments-prod"][0], kind: Kind.Secret, name: "half-way" } as Item];
+  cleanup();
+  expect(cancelled).not.toContain("ImportSecrets");
+});
+
+test("before an import runs, the dialog closes as any other", async () => {
+  const user = await start();
+  const dialog = screen.getByRole<HTMLDialogElement>("dialog");
+  expect(fireEvent(dialog, new Event("cancel", { cancelable: true }))).toBe(true);
   await user.click(box().getByRole("button", { name: "Cancel" }));
-  expect(cancelled).toContain("ImportSecrets");
-  await waitFor(() => expect(rows()).toContain("half-way"));
+  expect(screen.queryByRole("dialog")).toBeNull();
+  expect(go.StopCreating).not.toHaveBeenCalled();
+  expect(go.Creating).not.toHaveBeenCalled();
+});
+
+// Go answers with nothing if people stop it before it could ask them.
+test("an import that people stop before the question leaves the dialog as it was", async () => {
+  const user = await start();
+  let answer!: (imported: null) => void;
+  go.ImportSecrets.mockImplementationOnce(() => new Promise((resolve) => (answer = resolve)) as never);
+  await user.click(choose());
+  await user.click(box().getByRole("button", { name: "Stop" }));
+  await act(async () => answer(null));
+  expect(box().getByRole("status").textContent).toBe("");
+  expect(box().getByRole("button", { name: "Cancel" })).toBeTruthy();
+  // The next one starts without a wish to stop.
+  go.ImportSecrets.mockImplementationOnce(() => new Promise(() => {}));
+  await user.click(choose());
+  expect(box().getByRole("status").textContent).toBe("Importing…");
+  expect(box().getByRole("button", { name: "Stop" }).getAttribute("aria-disabled")).toBe("false");
 });

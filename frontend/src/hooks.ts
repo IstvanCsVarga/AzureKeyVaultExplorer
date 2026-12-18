@@ -38,7 +38,7 @@ export function useLoad<T>(key: string, load: () => CancellablePromise<T>, { aga
   return { ...now, reload };
 }
 
-/** useFar asks Go twice a second how far the copy has come that runs. */
+/** useFar asks Go twice a second how far the copy or the import has come that runs. */
 export function useFar(busy: boolean) {
   const [asked, setAsked] = useState(0); // how often Go was asked
   useEffect(() => {
