@@ -126,6 +126,14 @@ const company: Service = {
     return { created, skipped: [], deleted: [], failed: "", problem: null };
   },
   ExportSecrets: async (vault, names) => ({ file: `${vault}.csv`, saved: names!.length, left: null, formulas: 0, refused: "" }),
+  // The other vault takes what it does not have.
+  CopySecrets: async (_from, names, to, as) => {
+    const [created, skipped] = [false, true].map((there) => (as ? [as] : names!).filter((name) => contents[to].some((i) => i.kind === Kind.Secret && i.name === name) === there));
+    contents[to] = [...contents[to], ...created.map((name) => item(Kind.Secret, name))];
+    return { created, skipped, deleted: null, left: null, missing: null, rest: null, failed: "", vault: "", problem: null };
+  },
+  CopyProgress: async () => ({ done: 0, of: 0 }),
+  StopCopy: async () => {},
   ExportKey: async (_, name) => ({ file: `${name}.pem`, seconds: 0 }),
   ExportCertificate: async (_, name, _version, withKey) => ({ file: name + (withKey ? ".pfx" : ".crt"), seconds: withKey ? 30 : 0 }),
   CopyPassword: async () => 30,
