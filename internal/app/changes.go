@@ -181,6 +181,59 @@ func (s *Service) SaveProperties(ctx context.Context, vault, name, version strin
 	return &i, nil
 }
 
+// MakeCurrent saves an older version of a secret once more, if the user says
+// yes, so that everything gets its value again. It returns nil if not. Go reads
+// the value and sends it on, and only after the yes: the window never gets it.
+func (s *Service) MakeCurrent(ctx context.Context, vault, name, version string) (*azure.Item, error) {
+	c, err := s.with(ctx, vault)
+	if err != nil {
+		return nil, err
+	}
+	seen, err := c.azure.Older(ctx, vault, name, version)
+	if err != nil {
+		return nil, s.fail(c, err)
+	}
+	old, current := seen.Old, seen.Current
+	// Two versions can be from the same minute, so the question names the one.
+	q := Question{
+		Title: "Make an older version of " + name + " current?",
+		Text: "In " + vault + ". Version " + old.Version + ", from " + old.Created.Local().Format(moment) + ", is saved once more, as the newest one. Everything that reads this secret gets its value again, in place of the one from " +
+			current.Created.Local().Format(moment) + ". No version is deleted.",
+		Action: "Make current",
+	}
+	// The copy has what the older version has, and that can differ from now.
+	// About a date that is over, and about tags, there is more to say than
+	// describe does.
+	was, will := properties(current), properties(old)
+	if old.Expires != nil && !old.Expires.After(time.Now()) {
+		q.Text += "\nThat version expired on " + old.Expires.Local().Format(moment) + ", and the copy keeps that date."
+		was.Expires = old.Expires
+	}
+	was.Tags = old.Tags
+	if more := describe(was, will); more != "" {
+		q.Text += "\n" + more
+	}
+	switch {
+	case maps.Equal(current.Tags, old.Tags):
+	case len(old.Tags) == 0:
+		q.Text += "\nIt has no tags, like that version. Those of the current one are not copied."
+	default:
+		q.Text += "\nIt gets the tags of that version. Those that only the current one has are not copied."
+	}
+	if yes, err := s.confirmed(ctx, c, q); !yes || err != nil {
+		return nil, s.fail(c, err)
+	}
+	i, err := c.azure.MakeCurrent(ctx, vault, name, seen)
+	if err != nil {
+		return nil, s.fail(c, err)
+	}
+	return &i, nil
+}
+
+func properties(i azure.Item) azure.Properties {
+	return azure.Properties{Enabled: i.Enabled, Expires: i.Expires, NotBefore: i.NotBefore, ContentType: i.ContentType, Tags: i.Tags}
+}
+
 // DeleteSecret deletes a secret with all its versions, if the user says yes and
 // it can be brought back.
 func (s *Service) DeleteSecret(ctx context.Context, vault, name string) (bool, error) {
@@ -250,6 +303,9 @@ func checkContentType(from, to azure.Properties) error {
 	return nil
 }
 
+// moment is how a question writes a time.
+const moment = "2 January 2006 at 15:04"
+
 // describe says what differs between two sets of properties, for a question.
 func describe(from, to azure.Properties) string {
 	var lines []string
@@ -264,7 +320,7 @@ func describe(from, to azure.Properties) string {
 		set, remove string
 	}{{from.NotBefore, to.NotBefore, "is valid from", "has a start date"}, {from.Expires, to.Expires, "expires on", "expires"}} {
 		if d.to != nil && (d.from == nil || !d.from.Equal(*d.to)) {
-			say("It %s %s.", d.set, d.to.Local().Format("2 January 2006 at 15:04"))
+			say("It %s %s.", d.set, d.to.Local().Format(moment))
 		} else if d.to == nil && d.from != nil {
 			say("It no longer %s.", d.remove)
 		}

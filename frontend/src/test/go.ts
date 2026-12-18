@@ -89,6 +89,11 @@ const company: Service = {
   }),
   SaveSecret: async (_, name, _value, _from, p) => item(Kind.Secret, name, { ...p, version: "3".repeat(32), created: days(0), updated: days(0) }),
   SaveProperties: async (vault, name, version, _from, to) => ({ ...contents[vault].find((i) => i.kind === Kind.Secret && i.name === name)!, ...to, version, updated: days(0) }),
+  MakeCurrent: async (vault, name) => {
+    const made = { ...contents[vault].find((i) => i.kind === Kind.Secret && i.name === name)!, created: days(0), updated: days(0) };
+    contents[vault] = contents[vault].map((i) => (i.kind === Kind.Secret && i.name === name ? made : i));
+    return { ...made, version: "3".repeat(32) };
+  },
   DeleteSecret: async (vault, name) => {
     contents[vault] = contents[vault].filter((i) => i.kind !== Kind.Secret || i.name !== name);
     return true;

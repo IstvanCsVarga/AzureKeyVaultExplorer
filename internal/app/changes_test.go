@@ -2,6 +2,7 @@ package app
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"maps"
 	"net/http"
@@ -47,6 +48,7 @@ func (f *fixture) visits(t *testing.T, vault string) map[string]error {
 	_, create := f.SaveSecret(ctx, vault, "a", "x", nil, on)
 	_, set := f.SaveSecret(ctx, vault, "a", "x", &on, on)
 	_, update := f.SaveProperties(ctx, vault, "a", strings.Repeat("a", 32), on, azure.Properties{})
+	_, current := f.MakeCurrent(ctx, vault, "a", strings.Repeat("a", 32))
 	_, remove := f.DeleteSecret(ctx, vault, "a")
 	_, removed := f.DeletedSecrets(ctx, vault)
 	_, many := f.ImportSecrets(ctx, vault)
@@ -60,7 +62,7 @@ func (f *fixture) visits(t *testing.T, vault string) map[string]error {
 	return map[string]error{
 		"Items": items, "Versions": versions, "Reveal": reveal, "Copy": copied, "KeyDetails": key, "CertificateDetails": certificate,
 		"OpenPortal": f.OpenPortal(ctx, vault, azure.Secret, "a"), "OpenPortal of the vault": f.OpenPortal(ctx, vault, "", ""),
-		"SaveSecret": create, "SaveSecret with a version": set, "SaveProperties": update, "ExportKey": exportKey,
+		"SaveSecret": create, "SaveSecret with a version": set, "SaveProperties": update, "MakeCurrent": current, "ExportKey": exportKey,
 		"DeleteSecret": remove, "DeletedSecrets": removed, "ImportSecrets": many, "ExportSecrets": save, "RecoverSecret": recoverIt,
 		"ExportCertificate": exportCertificate, "ExportCertificate with its key": exportPrivate, "GrantAccess": grant, "AllowAddress": allow,
 	}
@@ -255,6 +257,10 @@ var (
 			i, err := f.SaveProperties(ctx, "payments-prod", "api-key-00", versionA, azure.Properties{Enabled: true}, azure.Properties{})
 			return i != nil, err
 		}, []string{"payments-prod", "api-key-00", "switched off"}, 1},
+		"an older version": {func(f *fixture, ctx context.Context) (bool, error) {
+			i, err := f.MakeCurrent(ctx, "payments-prod", "api-key-00", versionA)
+			return i != nil, err
+		}, []string{"payments-prod", "older version of api-key-00", "Version " + versionA + ", from " + time.Unix(1, 0).Local().Format("2 January 2006 at 15:04")}, 1},
 		"a deletion": {func(f *fixture, ctx context.Context) (bool, error) {
 			return f.DeleteSecret(ctx, "payments-prod", "api-key-00")
 		}, []string{"payments-prod", "Delete api-key-00", "all 2 versions", "90 days"}, 1},
@@ -450,6 +456,145 @@ func TestDeleteSecret(t *testing.T) {
 	}
 }
 
+// "Somebody saved a wrong value. I want yesterday's back." Go fetches the older
+// value and saves it, so the window gets to see neither. The question says from
+// when both versions are, and what else will be different.
+func TestMakeCurrentSaysWhatItDoes(t *testing.T) {
+	f := signedIn(t)
+	ctx := t.Context()
+	yesterday, today := time.Date(2026, 3, 3, 14, 5, 0, 0, time.Local), time.Date(2026, 3, 4, 9, 10, 0, 0, time.Local)
+	until := time.Now().AddDate(1, 0, 0).Truncate(time.Minute)
+	const value, versionB = "yesterday's value\n", "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+	f.azure.Change(func() {
+		o := f.vaults[0].Secrets[0]
+		o.Versions[0] = &fakeazure.Version{ID: versionA, Value: value, Tags: map[string]string{"key": "1"}, Expires: until, Created: yesterday, Updated: yesterday}
+		o.Versions[1].Created, o.Versions[1].Updated = today, today
+	})
+	made, err := f.MakeCurrent(ctx, "payments-prod", "api-key-00", versionA)
+	if err != nil || made == nil {
+		t.Fatalf("got %+v, %v", made, err)
+	}
+	want := Question{
+		Title: "Make an older version of api-key-00 current?",
+		Text: "In payments-prod. Version aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa, from 3 March 2026 at 14:05, is saved once more, as the newest one. Everything that reads this secret gets its value again, in place of the one from 4 March 2026 at 09:10. No version is deleted." +
+			"\nIt expires on " + until.Local().Format("2 January 2006 at 15:04") + ".\nIt no longer has a content type.\nIt gets the tags of that version. Those that only the current one has are not copied.",
+		Action: "Make current",
+	}
+	if !reflect.DeepEqual(f.questions, []Question{want}) {
+		t.Errorf("asked %+v", f.questions)
+	}
+	if made.Version == versionA || made.Version == versionB || made.ContentType != "" || !maps.Equal(made.Tags, map[string]string{"key": "1"}) || made.Expires == nil || !made.Expires.Equal(until) || !made.Enabled {
+		t.Errorf("saved %+v", made)
+	}
+	if got, err := f.Reveal(ctx, "payments-prod", "api-key-00", ""); err != nil || got != value {
+		t.Errorf("got %q, %v", got, err)
+	}
+	if got, err := f.Reveal(ctx, "payments-prod", "api-key-00", versionB); err != nil || got != "value 00" {
+		t.Errorf("got %q, %v", got, err)
+	}
+	if text, err := json.Marshal(made); err != nil || strings.Contains(string(text), "yesterday") {
+		t.Errorf("the window gets %s, %v", text, err)
+	}
+	if sent := f.changes(); !slices.Equal(sent, []string{"PUT payments-prod /secrets/api-key-00"}) {
+		t.Errorf("sent %v", sent)
+	}
+
+	// Nobody is asked about something that does not happen then.
+	f.questions = nil
+	f.azure.Change(func() { f.vaults[0].Secrets[1].Versions[0].Disabled = true })
+	if i, err := f.MakeCurrent(ctx, "payments-prod", "api-key-00", made.Version); i != nil || err == nil || !strings.Contains(err.Error(), "no newer version") {
+		t.Errorf("the current version: got %+v, %v", i, err)
+	}
+	if i, err := f.MakeCurrent(ctx, "payments-prod", "api-key-01", versionA); i != nil || reason(err) != azure.Disabled {
+		t.Errorf("a disabled version: got %+v, %v", i, err)
+	}
+	for _, tt := range [][2]string{{"api-key-02", strings.Repeat("c", 32)}, {"nothing", versionA}} {
+		if i, err := f.MakeCurrent(ctx, "payments-prod", tt[0], tt[1]); i != nil || reason(err) != azure.NotFound {
+			t.Errorf("%v: got %+v, %v", tt, i, err)
+		}
+	}
+	if len(f.questions) != 0 || len(f.changes()) != 1 {
+		t.Errorf("asked %+v, sent %v", f.questions, f.changes())
+	}
+
+	f.answer = func(q Question) bool { // meanwhile, somebody else puts it right
+		if !strings.HasSuffix(q.Text, "No version is deleted.\nIt no longer has a content type.\nIt has no tags, like that version. Those of the current one are not copied.") {
+			t.Errorf("asked %+v", q)
+		}
+		f.azure.Change(func() {
+			o := f.vaults[0].Secrets[2]
+			o.Versions = append(o.Versions, &fakeazure.Version{ID: fakeazure.VersionID(), Value: "right", Created: today, Updated: today})
+		})
+		return true
+	}
+	if i, err := f.MakeCurrent(ctx, "payments-prod", "api-key-02", versionA); i != nil || err == nil || !strings.Contains(err.Error(), "changed") {
+		t.Errorf("got %+v, %v", i, err)
+	}
+	if got, err := f.Reveal(ctx, "payments-prod", "api-key-02", ""); err != nil || got != "right" || len(f.changes()) != 1 {
+		t.Errorf("got %q, %v after %v", got, err, f.changes())
+	}
+	f.answer = nil
+	f.azure.Change(func() { f.vaults[0].ReadOnly = true })
+	if _, err := f.MakeCurrent(ctx, "payments-prod", "api-key-03", versionA); reason(err) != azure.NoRole {
+		t.Errorf("got %v", err)
+	}
+}
+
+// A secret is only fetched for somebody who has said yes. Until then, and after
+// a no, Strongroom has looked at the list of versions and at nothing else.
+func TestMakeCurrentReadsNoValueBeforeTheYes(t *testing.T) {
+	f := signedIn(t)
+	before := len(f.asksFor("payments-prod"))
+	onlyTheList := func(when string) {
+		t.Helper()
+		if asked := f.asksFor("payments-prod")[before:]; len(asked) == 0 || slices.ContainsFunc(asked, func(r string) bool { return r != "GET payments-prod /secrets/api-key-00/versions" }) {
+			t.Errorf("%s: asked for %v", when, asked)
+		}
+	}
+	f.answer = func(Question) bool {
+		onlyTheList("at the question")
+		return false
+	}
+	if i, err := f.MakeCurrent(t.Context(), "payments-prod", "api-key-00", versionA); i != nil || err != nil || len(f.questions) != 1 {
+		t.Fatalf("got %+v, %v after %+v", i, err, f.questions)
+	}
+	onlyTheList("after a no")
+	f.answer = nil
+	if i, err := f.MakeCurrent(t.Context(), "payments-prod", "api-key-00", versionA); i == nil || err != nil {
+		t.Fatalf("got %+v, %v", i, err)
+	}
+	if asked := f.asksFor("payments-prod"); !slices.Contains(asked, "GET payments-prod /secrets/api-key-00/"+versionA) {
+		t.Errorf("after a yes: asked for %v", asked)
+	}
+}
+
+// Yesterday's value may have been replaced because its time was up. Whoever
+// brings it back hears that, also if the current version has the same date.
+func TestMakeCurrentSaysWhatHasExpired(t *testing.T) {
+	f := signedIn(t)
+	f.answer = func(Question) bool { return false }
+	over := time.Date(2026, 3, 10, 12, 0, 0, 0, time.Local)
+	for _, both := range []bool{false, true} {
+		f.questions = nil
+		f.azure.Change(func() {
+			o := f.vaults[0].Secrets[0]
+			o.Versions[0].Expires, o.Versions[0].ContentType, o.Versions[0].Tags = over, o.Versions[1].ContentType, o.Versions[1].Tags
+			if both {
+				o.Versions[1].Expires = over
+			}
+		})
+		if i, err := f.MakeCurrent(t.Context(), "payments-prod", "api-key-00", versionA); i != nil || err != nil {
+			t.Fatalf("got %+v, %v", i, err)
+		}
+		if len(f.questions) != 1 || !strings.HasSuffix(f.questions[0].Text, "No version is deleted.\nThat version expired on 10 March 2026 at 12:00, and the copy keeps that date.") {
+			t.Errorf("asked %+v", f.questions)
+		}
+	}
+	if sent := f.changes(); len(sent) != 0 {
+		t.Errorf("sent %v", sent)
+	}
+}
+
 // The text of a question may only hold what cannot pass for something else.
 func TestQuestionsNeedRealNames(t *testing.T) {
 	f := signedIn(t)
@@ -463,7 +608,10 @@ func TestQuestionsNeedRealNames(t *testing.T) {
 		_, err7 := f.ExportCertificate(t.Context(), "payments-prod", name, "", true)
 		_, err8 := f.DeleteSecret(t.Context(), "payments-prod", name)
 		_, err9 := f.RecoverSecret(t.Context(), "payments-prod", name)
-		for i, err := range []error{err1, err2, err3, err4, err5, err6, err7, err8, err9} {
+		_, err10 := f.MakeCurrent(t.Context(), "payments-prod", name, versionA)
+		_, err11 := f.MakeCurrent(t.Context(), "payments-prod", "api-key-00", "")
+		_, err12 := f.MakeCurrent(t.Context(), "payments-prod", "api-key-00", "x\nClick Make current")
+		for i, err := range []error{err1, err2, err3, err4, err5, err6, err7, err8, err9, err10, err11, err12} {
 			if err == nil {
 				t.Errorf("%d accepted %q", i+1, name)
 			}
