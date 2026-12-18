@@ -67,6 +67,95 @@ func (c *Client) AddVersion(ctx context.Context, vault, name, value string, from
 	return c.set(ctx, vault, name, value, p, tags(now[0].Tags, from.Tags, to.Tags))
 }
 
+// Restorable is an older version of a secret that can become the current one
+// again, and the one that is current, as they were when somebody looked.
+type Restorable struct {
+	Old, Current Item
+	versions     []string // the IDs of all that the secret had then, sorted
+}
+
+// Older finds a version of a secret that can become the current one again. It
+// reads no value. It has an error for a version that no other one is newer
+// than, for one that is disabled, because Azure does not give out its value,
+// for what belongs to a certificate, and if only a value would tell which
+// version is the current one.
+func (c *Client) Older(ctx context.Context, vault, name, version string) (Restorable, error) {
+	all, err := c.versionsFor(ctx, vault, name, version)
+	if err != nil {
+		return Restorable{}, err
+	}
+	return older(all, vault, name, version)
+}
+
+// versionsFor lists the versions of a secret, the newest first, for making
+// version the current one.
+func (c *Client) versionsFor(ctx context.Context, vault, name, version string) ([]Item, error) {
+	if err := CheckItem(name, version); err != nil {
+		return nil, err
+	}
+	if version == "" {
+		return nil, errors.New("only a version of a secret can become the current one")
+	}
+	return c.Versions(ctx, vault, Secret, name)
+}
+
+func older(all []Item, vault, name, version string) (Restorable, error) {
+	i := slices.IndexFunc(all, func(v Item) bool { return v.Version == version })
+	switch {
+	case i < 0:
+		return Restorable{}, gone(vault, name)
+	case all[0].Managed || all[i].Managed:
+		return Restorable{}, fmt.Errorf("%s belongs to a certificate, and Azure makes its versions", name)
+	// Azure only tells the second in which a version was made, and lists those
+	// from the same one in an order of its own.
+	case len(all) > 1 && all[0].Created.Equal(all[1].Created):
+		return Restorable{}, fmt.Errorf("the two newest versions of %s are from the same second, and only a value would tell which of them is the current one. Copy the older value and save it as a new version instead", name)
+	case i == 0:
+		return Restorable{}, fmt.Errorf("%s has no newer version than this one, so it is the current one already", name)
+	case !all[i].Enabled:
+		return Restorable{}, &finding{Disabled, "this version of " + name + " is disabled, and Azure only gives out values that are enabled"}
+	}
+	return Restorable{all[i], all[0], ids(all)}, nil
+}
+
+func ids(versions []Item) []string {
+	all := make([]string, len(versions))
+	for i, v := range versions {
+		all[i] = v.Version
+	}
+	slices.Sort(all)
+	return all
+}
+
+// MakeCurrent saves an older version once more: its value, with the content
+// type, the tags and the dates that it has. The copy is the current version
+// then, and no other version changes. Nothing is saved unless the secret has
+// the versions that it had in seen, whatever their dates say, and the two that
+// the user was asked about are as they were.
+func (c *Client) MakeCurrent(ctx context.Context, vault, name string, seen Restorable) (Item, error) {
+	all, err := c.versionsFor(ctx, vault, name, seen.Old.Version)
+	if err != nil {
+		return Item{}, err
+	}
+	changed := fmt.Errorf("%s has changed meanwhile, so nothing was saved. Look at it once more", name)
+	if len(all) > 0 && !slices.Equal(ids(all), seen.versions) {
+		return Item{}, changed
+	}
+	now, err := older(all, vault, name, seen.Old.Version)
+	switch {
+	case err != nil:
+		return Item{}, err
+	case !now.Current.Updated.Equal(seen.Current.Updated) || !now.Old.Updated.Equal(seen.Old.Updated):
+		return Item{}, changed
+	}
+	secret, err := c.SecretValue(ctx, vault, name, now.Old.Version)
+	if err != nil {
+		return Item{}, err
+	}
+	p := Properties{Enabled: true, Expires: now.Old.Expires, NotBefore: now.Old.NotBefore, ContentType: now.Old.ContentType}
+	return c.set(ctx, vault, name, secret.Reveal(), p, tags(now.Old.Tags, nil, nil))
+}
+
 func gone(vault, name string) error {
 	return &finding{NotFound, name + " is not in " + vault + " any more"}
 }
