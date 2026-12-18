@@ -56,6 +56,89 @@ func TestALookInsideTheDemo(t *testing.T) {
 	}
 }
 
+// "The audit says that some secrets never expire." Whoever tries the demo sees
+// the lists that a look has for it: what has expired and what expires soon,
+// from all vaults, and what has no expiry date at all, with what is disabled
+// among it.
+func TestWhatExpiresInTheDemo(t *testing.T) {
+	settings, err := store.Open(filepath.Join(t.TempDir(), "settings.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	made := demo.Azure()
+	made.Delay = 0
+	s := app.New(app.Options{Auth: &demo.Auth{}, HTTP: egress.New(made), Store: settings, Demo: true})
+	if state := s.Start(t.Context()); !state.SignedIn {
+		t.Fatalf("not signed in: %+v", state)
+	}
+	if listed, err := s.LookInside(t.Context(), 15); err != nil || listed != 15 {
+		t.Fatalf("got %d, %v", listed, err)
+	}
+	list := func(pattern string, expiry app.Expiry) []string {
+		found, err := s.FindInside(pattern, search.Options{Regex: true}, expiry)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var lines []string
+		for _, i := range found.Items {
+			line := i.Vault + " " + string(i.Kind) + " " + i.Name
+			if !i.Enabled {
+				line += ", disabled"
+			}
+			lines = append(lines, line)
+		}
+		return lines
+	}
+	payments, web := []string{"payments-dev", "payments-prod", "payments-stg"}, []string{"identity-prod", "shared-with-partner", "web-dev", "web-prod", "web-stg"}
+	in := func(vaults []string, what string) (lines []string) {
+		for _, v := range vaults {
+			lines = append(lines, v+" "+what)
+		}
+		return lines
+	}
+
+	// Each certificate once, without its key and its secret, and nothing that
+	// has months to go. What is nearest to today comes first.
+	const some = "^(www-contoso-example|pay-contoso-example|paypal-client-secret|stripe-api-key|bank-sftp-password|bank-mutual-tls|receipt-signing)$"
+	got := list(some, app.Expired)
+	want := slices.Concat(
+		in(payments, "secret paypal-client-secret"), // 12 days ago
+		in(web, "certificate www-contoso-example"),  // 35 days ago
+	)
+	if !slices.Equal(got, want) {
+		t.Errorf("expired:\n%v, want\n%v", got, want)
+	}
+	got = list(some, app.ExpiresSoon)
+	want = slices.Concat(
+		in(payments, "secret stripe-api-key"), // in 9 days
+		in(payments, "certificate pay-contoso-example"),
+	)
+	if !slices.Equal(got, want) {
+		t.Errorf("soon:\n%v, want\n%v", got, want)
+	}
+	// Nine vaults answer and are not empty.
+	for expiry, vaults := range map[app.Expiry]int{app.Expired: 9, app.ExpiresSoon: 4} {
+		found, err := s.FindInside("", search.Options{}, expiry)
+		from := map[string]bool{}
+		for _, i := range found.Items {
+			from[i.Vault] = true
+		}
+		if err != nil || len(from) != vaults || found.Total != len(found.Items) {
+			t.Errorf("%s: %d of %d from %v, %v", expiry, len(found.Items), found.Total, from, err)
+		}
+	}
+
+	got = list("^(card-data-encryption|maps-api-key|orders-db-password-old|pay-contoso-example|stripe-api-key)$", app.NoExpiry)
+	want = slices.Concat(in(payments, "key card-data-encryption"), in(web, "secret maps-api-key, disabled"), in(payments, "secret orders-db-password-old, disabled"))
+	if !slices.Equal(got, want) {
+		t.Errorf("no expiry:\n%v, want\n%v", got, want)
+	}
+	// The vault that everybody has somewhere has more of them than anybody reads.
+	if never, err := s.FindInside("", search.Options{}, app.NoExpiry); err != nil || len(never.Items) != 200 || never.Total < 1000 {
+		t.Errorf("no expiry: %d of %d, %v", len(never.Items), never.Total, err)
+	}
+}
+
 // "The new region needs the same secrets." Whoever tries the demo can copy what
 // one vault shows into the empty one, and sees what stays behind and why.
 func TestACopyInTheDemo(t *testing.T) {
