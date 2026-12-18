@@ -4,6 +4,7 @@ import { service } from "./api";
 import { AppContext } from "./context";
 import { enter, shortcut, useKeys, useLoad } from "./hooks";
 import * as Icon from "./icons";
+import { InsideDialog } from "./InsideDialog";
 import { SettingsDialog } from "./SettingsDialog";
 import { Sidebar } from "./Sidebar";
 import { TenantDialog } from "./TenantDialog";
@@ -20,6 +21,8 @@ export function Workspace({ notices }: { notices: ReactNode }) {
   const [visits, setVisits] = useState(0);
   const [goal, setGoal] = useState<Goal | null>(null);
   const [dialog, setDialog] = useState<"settings" | "tenants" | null>(null);
+  const [inside, setInside] = useState<string | null>(null); // what to find in all vaults
+  const [left, setLeft] = useState(0); // how often that was given up
   const search = useRef<HTMLInputElement>(null);
 
   const show = (tab: string, item?: Target) => {
@@ -45,6 +48,10 @@ export function Workspace({ notices }: { notices: ReactNode }) {
   useEffect(() => {
     if (!active) search.current?.focus();
   }, [active]);
+  // The button that has led to it is gone by then, and the keyboard would be nowhere.
+  useEffect(() => {
+    if (left) search.current?.focus();
+  }, [left]);
   useKeys({
     "mod+k": () => enter(search.current),
     "mod+w": () => active && close(active),
@@ -63,7 +70,7 @@ export function Workspace({ notices }: { notices: ReactNode }) {
 
   return (
     <div className="workspace">
-      <Sidebar vaults={vaults} active={active} open={open} search={search} ask={setDialog} />
+      <Sidebar vaults={vaults} active={active} open={open} search={search} ask={setDialog} look={setInside} />
       <main>
         <div className="tabs" role="tablist" aria-label="Open vaults" onKeyDown={keys}>
           {tabs.map((tab) => (
@@ -94,6 +101,20 @@ export function Workspace({ notices }: { notices: ReactNode }) {
       </main>
       {dialog === "settings" && <SettingsDialog close={() => setDialog(null)} />}
       {dialog === "tenants" && <TenantDialog close={() => setDialog(null)} />}
+      {inside !== null && (
+        <InsideDialog
+          query={inside}
+          vaults={vaults.value?.length ?? 0}
+          open={(vault, item) => {
+            setInside(null);
+            open(vault, item);
+          }}
+          close={() => {
+            setInside(null);
+            setLeft((n) => n + 1);
+          }}
+        />
+      )}
     </div>
   );
 }

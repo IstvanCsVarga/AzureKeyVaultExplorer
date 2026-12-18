@@ -16,9 +16,11 @@ type Props = {
   open: (name: string, item?: Target) => void;
   search: RefObject<HTMLInputElement | null>;
   ask: (dialog: "settings" | "tenants") => void;
+  /** look goes on with what was typed, inside the vaults. */
+  look: (query: string) => void;
 };
 
-export function Sidebar({ vaults, active, open, search, ask }: Props) {
+export function Sidebar({ vaults, active, open, search, ask, look }: Props) {
   const app = useContext(AppContext);
   const [query, setQuery] = useState("");
   const wanted = query.trim();
@@ -98,6 +100,19 @@ export function Sidebar({ vaults, active, open, search, ask }: Props) {
               Open <b>{wanted}</b> by name
             </span>
             {wanted === first && <Enter />}
+          </button>
+        )}
+        {wanted && !exact && all.length > 0 && (
+          <button
+            className="by-name"
+            onClick={() => {
+              setQuery("");
+              look(wanted);
+            }}
+          >
+            <span>
+              Look inside all vaults for <b>{wanted}</b>
+            </span>
           </button>
         )}
         {vaults.busy && !vaults.value && <Skeleton />}

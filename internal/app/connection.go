@@ -31,6 +31,8 @@ type connection struct {
 	count    int                            // names the pages of open lists
 	texts    map[string]map[string][]string // by vault and item: what to search in
 	password azure.Value                    // of the certificate that was exported last
+	look     Look                           // into all vaults: the last one, or the one that runs
+	found    []Found                        // what that has found
 }
 
 // openList is a list that the window is going through.
@@ -57,6 +59,9 @@ func (c *connection) remember(old *connection) {
 	c.vaults, c.seen = old.vaults, maps.Clone(old.seen)
 	for vault, texts := range old.texts {
 		c.texts[vault] = maps.Clone(texts)
+	}
+	if !old.look.Running { // one that is under way ends with its session
+		c.look, c.found = old.look, old.found
 	}
 }
 

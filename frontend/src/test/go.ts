@@ -3,7 +3,7 @@ import { vi, type Mock } from "vitest";
 import type * as Real from "../../bindings/github.com/IstvanCsVarga/strongroom/internal/app/service";
 import { Method } from "../../bindings/github.com/IstvanCsVarga/strongroom/internal/auth/models";
 import { Kind, Reason } from "../../bindings/github.com/IstvanCsVarga/strongroom/internal/azure/models";
-import type { Item, Problem, State, Vault } from "../api"; // api itself needs this file
+import type { Item, Look, Problem, State, Vault } from "../api"; // api itself needs this file
 
 type Service = {
   [Name in keyof typeof Real]: (...args: Parameters<(typeof Real)[Name]>) => Promise<Awaited<ReturnType<(typeof Real)[Name]>>>;
@@ -39,6 +39,8 @@ export const trouble = (reason: Reason, more: Partial<Problem> = {}) => {
 
 /** contents are the vaults' items and values. Tests change them at will. */
 export let contents: Record<string, Item[]>;
+/** looked is what Go knows of its look into all vaults. Tests change that, too. */
+export let looked: Look;
 export const value = (name: string) => `value of ${name}`;
 
 const company: Service = {
@@ -71,6 +73,18 @@ const company: Service = {
   AllowAddress: async () => true,
   Items: async (name, kind) => ({ items: (contents[name] ?? []).filter((i) => i.kind === kind), next: "" }),
   FindItems: async (name, query) => (contents[name] ?? []).filter((i) => i.name.includes(query.toLowerCase())).map((i) => `${i.kind}/${i.name}`),
+  // Azure lists three vaults. They answer at once, and none refuses.
+  LookInside: async (told) => {
+    if (told === 3) Object.assign(looked, { running: false, asked: 3, vaults: 3, at: new Date().toISOString(), refused: null });
+    return 3;
+  },
+  Looked: async () => ({ ...looked }),
+  // Only what the vaults hold that were asked so far.
+  FindInside: async (query) => {
+    const all = Object.entries(contents).slice(0, looked.asked).flatMap(([vault, items]) => items.map(({ kind, name }) => ({ vault, kind, name })));
+    const items = all.filter((i) => i.name.includes(query.toLowerCase()));
+    return { items, total: items.length };
+  },
   Versions: async (name, kind, itemName) => {
     const found = contents[name].find((i) => i.kind === kind && i.name === itemName)!;
     return [
@@ -128,6 +142,7 @@ export const cancelled: string[] = [];
 
 export function reset() {
   cancelled.length = 0;
+  looked = { running: false, asked: 0, vaults: 0, at: null, refused: null };
   contents = {
     "payments-prod": [
       item(Kind.Secret, "db-password"),
