@@ -26,7 +26,7 @@ func short(p plan) string {
 
 const (
 	three = "checks linux macos windows"
-	all   = `checks linux linux_arm macos macos_intel windows windows_arm codeql=["go","javascript-typescript","actions"]`
+	all   = `checks linux linux_arm macos macos_intel windows windows_arm codeql=["go","go-windows","go-darwin","javascript-typescript","actions"]`
 )
 
 func TestWhatAChangeRuns(t *testing.T) {
@@ -49,18 +49,19 @@ func TestWhatAChangeRuns(t *testing.T) {
 		{"what the tests of the window read", []string{"testdata/hostile.js"}, three + ` codeql=["go","javascript-typescript"]`},
 		{"the page and Go", []string{"frontend/src/api.ts", "backend.go"}, three + ` codeql=["go","javascript-typescript"]`},
 
-		{"Go for macOS", []string{"native_darwin.go"}, "checks macos macos_intel"},
+		{"Go for macOS", []string{"native_darwin.go"}, `checks macos macos_intel codeql=["go-darwin"]`},
 		{"a test for macOS", []string{"window_darwin_test.go"}, "checks macos macos_intel"},
 		{"the package for macOS", []string{"build/darwin/Info.plist"}, "checks macos macos_intel"},
-		{"Go for Windows", []string{"internal/auth/cli_windows.go"}, "checks windows windows_arm"},
+		{"Go for Windows", []string{"internal/auth/cli_windows.go"}, `checks windows windows_arm codeql=["go-windows"]`},
+		{"a test for Windows", []string{"build/windows/store_test.go"}, "checks windows windows_arm"},
 		{"the packages for Windows", []string{"build/windows/installer.nsi", "build/windows/store/AppxManifest.xml"}, "checks windows windows_arm"},
 		{"Go for Linux", []string{"internal/auth/tokens_linux.go"}, `checks linux linux_arm codeql=["go"]`},
 		{"a test for Linux", []string{"mouse_linux_test.go"}, "checks linux linux_arm"},
 		{"a folder for Linux", []string{"internal/clipboard/linux/wayland.go"}, `checks linux linux_arm codeql=["go"]`},
 		{"a test in the folder for Linux", []string{"internal/clipboard/linux/board_test.go"}, "checks linux linux_arm"},
 		{"the packages for Linux", []string{"build/linux/nfpm.yaml"}, "checks linux linux_arm"},
-		{"two systems", []string{"native_darwin.go", "native_windows.go"}, "checks macos macos_intel windows windows_arm"},
-		{"one system and all", []string{"native_darwin.go", "main.go"}, `checks linux macos macos_intel windows codeql=["go"]`},
+		{"two systems", []string{"native_darwin.go", "native_windows.go"}, `checks macos macos_intel windows windows_arm codeql=["go-windows","go-darwin"]`},
+		{"one system and all", []string{"native_darwin.go", "main.go"}, `checks linux macos macos_intel windows codeql=["go","go-darwin"]`},
 		{"a test for every system", []string{"internal/app/changes_test.go"}, three},
 		{"a test and what it tests", []string{"internal/app/changes_test.go", "internal/app/changes.go"}, three + ` codeql=["go"]`},
 
@@ -214,6 +215,28 @@ func permissions(text string) map[string]string {
 		}
 	}
 	return found
+}
+
+// CodeQL reads Go as one system builds it. A reading that the workflow does not
+// know would be one more for Linux under another name.
+func TestCodeQLKnowsEveryReading(t *testing.T) {
+	text := workflow(t, "codeql.yml")
+	for _, line := range []string{
+		"    runs-on: ${{ matrix.language == 'go-darwin' && 'macos-26' || 'ubuntu-24.04' }}\n",
+		"      - if: matrix.language == 'go-windows'\n        run: echo GOOS=windows >> \"$GITHUB_ENV\"\n",
+		"          languages: ${{ startsWith(matrix.language, 'go') && 'go' || matrix.language }}\n",
+		"          category: /language:${{ matrix.language }}\n",
+	} {
+		if !strings.Contains(text, line) {
+			t.Errorf("codeql.yml has no %q", line)
+		}
+	}
+	_, list, _ := strings.Cut(everything().outputs(), "codeql=")
+	for _, reading := range regexp.MustCompile(`"(go-[^"]*)"`).FindAllStringSubmatch(list, -1) {
+		if !strings.Contains(text, "matrix.language == '"+reading[1]+"'") {
+			t.Errorf("codeql.yml does not know the reading %q", reading[1])
+		}
+	}
 }
 
 // Nothing may have to be fetched before the first job can say what runs.
