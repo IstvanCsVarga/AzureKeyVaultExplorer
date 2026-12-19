@@ -2,7 +2,7 @@ name: CodeQL
 
 on:
   push:
-    branches: [master]
+    branches: [master, try-scan-base] # for one trial, never merged
   pull_request:
   schedule:
     - cron: '41 6 * * 1' # its queries get better without a commit
