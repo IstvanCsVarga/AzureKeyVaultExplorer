@@ -30,11 +30,49 @@ defaults:
   run:
     shell: bash
 
-# Branch protection knows three of the jobs by name: Build Linux, Build macOS
-# Arm64 and Build Windows.
+# Branch protection knows one job by name: CI, the last one.
 jobs:
+  # A pull request only runs what its files concern. build/changes sorts them,
+  # and what it does not know runs everything, as a push, a Monday and a release
+  # do.
+  changes:
+    name: Changes
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      checks: ${{ steps.sort.outputs.checks }}
+      linux: ${{ steps.sort.outputs.linux }}
+      linux_arm: ${{ steps.sort.outputs.linux_arm }}
+      macos: ${{ steps.sort.outputs.macos }}
+      macos_intel: ${{ steps.sort.outputs.macos_intel }}
+      windows: ${{ steps.sort.outputs.windows }}
+      windows_arm: ${{ steps.sort.outputs.windows_arm }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 2 # a pull request is here as its merge into the base
+      - id: sort
+        run: |
+          # The Go of the runner builds it, outside the module, so that nothing
+          # has to be fetched before this job can say what runs.
+          cp build/changes/main.go "$RUNNER_TEMP/changes.go"
+          changes() { (cd "$RUNNER_TEMP" && GOTOOLCHAIN=local GOPROXY=off go run changes.go "$@"); }
+          # Without such a merge, nobody knows what the pull request changes.
+          if [ "$EVENT" = pull_request ] && git rev-parse --quiet --verify HEAD^2 > /dev/null; then
+            git diff --name-only --no-renames HEAD^1 HEAD | changes
+          else
+            changes -all
+          fi | tee -a "$GITHUB_OUTPUT"
+        env:
+          EVENT: ${{ github.event_name }}
+
+  # A job runs unless Changes has said "false", so that a name that one of the
+  # two does not know runs too much, and not too little.
   checks:
     name: Checks
+    needs: changes
+    if: needs.changes.outputs.checks != 'false'
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     steps:
@@ -70,14 +108,14 @@ jobs:
           npm audit
 
   linux:
-    name: Build Linux${{ matrix.suffix }}
+    name: Build Linux
+    needs: changes
+    if: needs.changes.outputs.linux != 'false'
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - { runner: ubuntu-24.04, suffix: '' }
-          - { runner: ubuntu-24.04-arm, suffix: ' ARM' }
-    runs-on: ${{ matrix.runner }}
+        processor: ${{ fromJSON(needs.changes.outputs.linux_arm == 'false' && '["x64"]' || '["x64", "ARM"]') }}
+    runs-on: ${{ matrix.processor == 'ARM' && 'ubuntu-24.04-arm' || 'ubuntu-24.04' }}
     timeout-minutes: 40
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -134,13 +172,15 @@ jobs:
           path: pictures
 
   macos:
-    name: Build macOS ${{ matrix.processor }}
+    name: Build macOS
+    needs: changes
+    if: needs.changes.outputs.macos != 'false'
     strategy:
       fail-fast: false
       matrix:
         # The package for both processors comes from the first. A release does not
         # wait for GitHub's Intel Macs, which take half an hour.
-        processor: ${{ fromJSON(inputs.version && '["Arm64"]' || '["Arm64", "Intel"]') }}
+        processor: ${{ fromJSON((inputs.version || needs.changes.outputs.macos_intel == 'false') && '["Arm64"]' || '["Arm64", "Intel"]') }}
     runs-on: ${{ matrix.processor == 'Intel' && 'macos-26-intel' || 'macos-26' }}
     timeout-minutes: 40
     steps:
@@ -176,6 +216,8 @@ jobs:
   # GitHub's Windows machines have no NSIS, and Ubuntu's archive does.
   installer:
     name: Installer for Windows
+    needs: changes
+    if: needs.changes.outputs.windows != 'false'
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     steps:
@@ -196,6 +238,8 @@ jobs:
   # The Microsoft Store signs these packages and installs them for its users.
   store:
     name: Package for the Microsoft Store
+    needs: changes
+    if: needs.changes.outputs.windows != 'false'
     runs-on: windows-2025
     timeout-minutes: 20
     steps:
@@ -241,21 +285,16 @@ jobs:
           if-no-files-found: error
 
   windows:
-    name: Build Windows${{ matrix.suffix }}
-    needs: [installer, store]
-    if: ${{ !cancelled() }}
+    name: Build Windows
+    needs: [changes, installer, store]
+    if: needs.changes.outputs.windows != 'false'
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - { runner: windows-2025, suffix: '' }
-          - { runner: windows-11-arm, suffix: ' ARM' }
-    runs-on: ${{ matrix.runner }}
+        processor: ${{ fromJSON(needs.changes.outputs.windows_arm == 'false' && '["x64"]' || '["x64", "ARM"]') }}
+    runs-on: ${{ matrix.processor == 'ARM' && 'windows-11-arm' || 'windows-2025' }}
     timeout-minutes: 40
     steps:
-      # Branch protection takes a job that was skipped for one that has passed.
-      - if: needs.installer.result != 'success' || needs.store.result != 'success'
-        run: exit 1
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
@@ -314,3 +353,26 @@ jobs:
         with:
           name: pictures-windows-${{ runner.arch }}
           path: bin/*.png
+
+  # Passes when every job that had something to do has passed. A job that was
+  # skipped has passed, one that was cancelled has not.
+  ci:
+    name: CI
+    needs: [changes, checks, linux, macos, installer, store, windows]
+    if: ${{ always() }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      actions: read # for the list of the jobs of this run
+    steps:
+      - run: |
+          echo "$NEEDS"
+          jq -e 'all(.[]; .result == "success" or .result == "skipped")' <<< "$NEEDS"
+          # GitHub's own list as well. It once cancelled a job for which it had
+          # found no runner, and this job was told nothing of it.
+          gh api --paginate "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/attempts/$GITHUB_RUN_ATTEMPT/jobs?per_page=100" \
+            --jq '.jobs[] | select(.status == "completed") | "\(.conclusion) \(.name)"' | tee jobs
+          if [ ! -s jobs ] || grep -v -E '^(success|skipped) ' jobs; then exit 1; fi
+        env:
+          NEEDS: ${{ toJSON(needs) }}
+          GH_TOKEN: ${{ github.token }}
