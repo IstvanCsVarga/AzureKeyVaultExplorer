@@ -11,9 +11,43 @@ permissions:
   contents: read
 
 jobs:
-  analyze:
-    name: Analyze (${{ matrix.language }})
+  # A pull request only has those languages read that it changes. build/changes
+  # sorts its files, as for the builds.
+  changes:
+    name: Changes
     runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      codeql: ${{ steps.sort.outputs.codeql }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 2 # a pull request is here as its merge into the base
+      - id: sort
+        run: |
+          # The Go of the runner builds it, outside the module, so that nothing
+          # has to be fetched before this job can say what runs.
+          cp build/changes/main.go "$RUNNER_TEMP/changes.go"
+          changes() { (cd "$RUNNER_TEMP" && GOTOOLCHAIN=local GOPROXY=off go run changes.go "$@"); }
+          # Without such a merge, nobody knows what the pull request changes.
+          if [ "$EVENT" = pull_request ] && git rev-parse --quiet --verify HEAD^2 > /dev/null; then
+            git diff --name-only --no-renames HEAD^1 HEAD | changes
+          else
+            changes -all
+          fi | tee -a "$GITHUB_OUTPUT"
+        shell: bash # so that it fails if one side of a pipe does
+        env:
+          EVENT: ${{ github.event_name }}
+
+  # It reads Go as one system builds it, so there are three readings of Go: for
+  # Linux, for Windows, which Linux can build, and for macOS on a Mac, because
+  # much of that code is in C.
+  analyze:
+    name: Analyze
+    needs: changes
+    if: needs.changes.outputs.codeql != '[]'
+    runs-on: ${{ matrix.language == 'go-darwin' && 'macos-26' || 'ubuntu-24.04' }}
     timeout-minutes: 60
     permissions:
       contents: read
@@ -21,23 +55,22 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - { language: go, build-mode: manual }
-          - { language: javascript-typescript, build-mode: none }
-          - { language: actions, build-mode: none }
+        language: ${{ fromJSON(needs.changes.outputs.codeql) }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - if: matrix.language == 'go'
+      - if: startsWith(matrix.language, 'go')
         uses: ./.github/setup
-      - if: matrix.language == 'go'
+      - if: startsWith(matrix.language, 'go')
         run: wails3 task page
+      - if: matrix.language == 'go-windows'
+        run: echo GOOS=windows >> "$GITHUB_ENV"
       - uses: github/codeql-action/init@819595899d1cfe1cc8699600736abce75d59edb3 # v4.39.6
         with:
-          languages: ${{ matrix.language }}
-          build-mode: ${{ matrix.build-mode }}
-      - if: matrix.language == 'go'
+          languages: ${{ startsWith(matrix.language, 'go') && 'go' || matrix.language }}
+          build-mode: ${{ startsWith(matrix.language, 'go') && 'manual' || 'none' }}
+      - if: startsWith(matrix.language, 'go')
         run: go build ./...
       - uses: github/codeql-action/analyze@819595899d1cfe1cc8699600736abce75d59edb3 # v4.39.6
         with:
