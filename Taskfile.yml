@@ -162,3 +162,5 @@ tasks:
     internal: true
     cmds:
       - FRONTEND_DEVSERVER_URL= bin/strongroom{{exeExt}}
+
+# a trial, never merged
