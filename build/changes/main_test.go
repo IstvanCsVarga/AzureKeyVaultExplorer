@@ -141,25 +141,41 @@ func TestTheWorkflowsReadWhatIsWritten(t *testing.T) {
 // Branch protection only waits for the job CI. A job that it does not wait for
 // could fail without anybody being stopped.
 func TestCIWaitsForEveryJob(t *testing.T) {
-	text := workflow(t, "build.yml")
+	lastJobWaitsForAll(t, "build.yml", "ci", "CI", 8)
+}
+
+// The same for the readings of CodeQL. That workflow has no shell of its own,
+// and without one a pipe hides what fails.
+func TestScansWaitsForEveryJob(t *testing.T) {
+	last := lastJobWaitsForAll(t, "codeql.yml", "scans", "Scans", 3)
+	if !strings.Contains(last, "        shell: bash ") {
+		t.Error("scans has no shell that fails if one side of a pipe does")
+	}
+}
+
+// lastJobWaitsForAll is about the job that a merge waits for: it is the last
+// one of its workflow, waits for all the others, and fails with any of them.
+func lastJobWaitsForAll(t *testing.T, file, id, name string, least int) (last string) {
+	t.Helper()
+	text := workflow(t, file)
 	_, jobs, _ := strings.Cut(text, "\njobs:\n")
 	var names []string
 	for _, found := range regexp.MustCompile(`(?m)^  (\w+):$`).FindAllStringSubmatch(jobs, -1) {
 		names = append(names, found[1])
 	}
-	if len(names) < 8 || names[len(names)-1] != "ci" {
-		t.Fatalf("the jobs are %q, and the last one is not ci", names)
+	if len(names) < least || names[len(names)-1] != id {
+		t.Fatalf("the jobs are %q, and the last one is not %s", names, id)
 	}
-	last := jobs[strings.Index(jobs, "\n  ci:\n"):]
+	last = jobs[strings.Index(jobs, "\n  "+id+":\n"):]
 	needs := regexp.MustCompile(`(?m)^    needs: \[(.*)\]$`).FindStringSubmatch(last)
 	if needs == nil {
-		t.Fatal("ci does not say what it waits for")
+		t.Fatalf("%s does not say what it waits for", id)
 	}
 	if got, want := strings.Split(needs[1], ", "), names[:len(names)-1]; !slices.Equal(got, want) {
-		t.Errorf("ci waits for %q\nand the jobs are %q", got, want)
+		t.Errorf("%s waits for %q\nand the jobs are %q", id, got, want)
 	}
 	for _, line := range []string{
-		"    name: CI\n",
+		"    name: " + name + "\n",
 		"    if: ${{ always() }}\n",
 		"      actions: read ",
 		`          jq -e 'all(.[]; .result == "success" or .result == "skipped")' <<< "$NEEDS"` + "\n",
@@ -169,9 +185,10 @@ func TestCIWaitsForEveryJob(t *testing.T) {
 		"          if [ ! -s jobs ] || grep -v -E '^(success|skipped) ' jobs; then exit 1; fi\n",
 	} {
 		if !strings.Contains(last, line) {
-			t.Errorf("ci has no %q", line)
+			t.Errorf("%s has no %q", id, line)
 		}
 	}
+	return last
 }
 
 // A called workflow gets no more than its caller lets it have. If a job of
