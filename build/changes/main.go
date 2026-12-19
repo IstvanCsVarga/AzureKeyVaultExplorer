@@ -49,6 +49,7 @@ func (p *plan) add(file string) {
 	}
 	three := func() { p.checks, p.linux, p.macOS, p.windows = true, true, true, true }
 	stem := strings.TrimSuffix(strings.TrimSuffix(name, ".go"), "_test")
+	read := stem+".go" == name // CodeQL leaves tests out
 	switch {
 	case stem != name && (strings.HasSuffix(stem, "_amd64") || strings.HasSuffix(stem, "_arm64")): // Go for one processor
 		*p = everything()
@@ -57,7 +58,8 @@ func (p *plan) add(file string) {
 	case only("windows"):
 		p.checks, p.windows, p.windowsARM = true, true, true
 	case only("linux"), under("internal/clipboard/linux"):
-		p.checks, p.linux, p.linuxARM, p.goCode = true, true, true, true
+		p.checks, p.linux, p.linuxARM = true, true, true
+		p.goCode = p.goCode || read
 	case under("build"): // how all of them are built and packaged, and this program
 		*p = everything()
 	case under("testdata"): // the tests of the window read it, and there is a page in it
@@ -65,7 +67,7 @@ func (p *plan) add(file string) {
 		p.goCode, p.page = true, true
 	case strings.HasSuffix(name, ".go"):
 		three()
-		p.goCode = true
+		p.goCode = p.goCode || read
 	case under("frontend"): // every system shows the page with a web view of its own
 		three()
 		p.page = true
