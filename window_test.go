@@ -201,6 +201,10 @@ func listen(t *testing.T) (address string, heard func() []string) {
 	}
 }
 
+// noAlerts says that macOS could not make an alert for an earlier test. A later
+// try can be in time, and the app then still waits for minutes for its own.
+var noAlerts bool
+
 // needAlerts skips a test on an Intel Mac that cannot make an empty alert either
 // when Apple's own osascript asks for one. GitHub's have no graphics, and there
 // macOS waits for minutes for the icon.
@@ -209,11 +213,15 @@ func needAlerts(t *testing.T) {
 	if runtime.GOOS != "darwin" || runtime.GOARCH != "amd64" {
 		return
 	}
+	if noAlerts {
+		t.Skip("macOS itself could not make an alert here before")
+	}
 	ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
 	defer cancel()
 	out, err := exec.CommandContext(ctx, "osascript", "-l", "JavaScript", "-e",
 		`ObjC.import("AppKit"); $.NSApplication.sharedApplication; $.NSAlert.alloc.init; "made"`).CombinedOutput()
 	if ctx.Err() != nil {
+		noAlerts = true
 		t.Skip("macOS itself cannot make an alert here in 20 seconds")
 	}
 	if err != nil || !strings.Contains(string(out), "made") {
