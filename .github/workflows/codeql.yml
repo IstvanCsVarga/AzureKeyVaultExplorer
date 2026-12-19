@@ -10,6 +10,12 @@ on:
 permissions:
   contents: read
 
+# A run for an older commit of a pull request ends when a newer one starts.
+# Otherwise it could report late and say what the newer one has found.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
   # A pull request only has those languages read that it changes. build/changes
   # sorts its files, as for the builds.
@@ -75,3 +81,45 @@ jobs:
       - uses: github/codeql-action/analyze@819595899d1cfe1cc8699600736abce75d59edb3 # v4.39.6
         with:
           category: /language:${{ matrix.language }}
+
+  # Passes when every reading that was started has finished and reported. A
+  # reading that was skipped has passed, one that was cancelled has not.
+  scans:
+    name: Scans
+    needs: [changes, analyze]
+    if: ${{ always() }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      actions: read # for the list of the jobs of this run
+      security-events: read # for what the readings have found
+    steps:
+      - run: |
+          echo "$NEEDS"
+          jq -e 'all(.[]; .result == "success" or .result == "skipped")' <<< "$NEEDS"
+          # GitHub's own list as well, as in the build.
+          gh api --paginate "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/attempts/$GITHUB_RUN_ATTEMPT/jobs?per_page=100" \
+            --jq '.jobs[] | select(.status == "completed") | "\(.conclusion) \(.name)"' | tee jobs
+          if [ ! -s jobs ] || grep -v -E '^(success|skipped) ' jobs; then exit 1; fi
+          # A reading passes whatever it finds, so this is where a finding
+          # stops a merge. GitHub's check CodeQL shows what it is.
+          if [ "$EVENT" = pull_request ] && grep -q '^success Analyze (' jobs; then
+            list() { gh api --paginate "repos/$GITHUB_REPOSITORY/code-scanning/$1&tool_name=CodeQL&per_page=100" --jq "$2" | sort -u; }
+            # GitHub must have every reading of this commit, or its list of
+            # findings is not complete yet.
+            list "analyses?ref=$GITHUB_REF" ".[] | select(.commit_sha == \"$GITHUB_SHA\") | .category" | tee known
+            if [ "$(wc -l < known)" -lt "$(grep -c '^success Analyze (' jobs)" ]; then exit 1; fi
+            # What these readings have found, by number: without what the owner
+            # has dismissed, and without what master has as well. Where GitHub
+            # cannot tell a reading what the pull request changes, the reading
+            # reports all that it finds.
+            list "alerts?ref=refs/heads/$MASTER&state=open" '.[].number' > old
+            list "alerts?ref=$GITHUB_REF&state=open" ".[] | select(.most_recent_instance.commit_sha == \"$GITHUB_SHA\") | .number" | comm -23 - old | tee found
+            if [ -s found ]; then exit 1; fi
+          fi
+        shell: bash # so that it fails if one side of a pipe does
+        env:
+          NEEDS: ${{ toJSON(needs) }}
+          EVENT: ${{ github.event_name }}
+          MASTER: ${{ github.event.repository.default_branch }}
+          GH_TOKEN: ${{ github.token }}

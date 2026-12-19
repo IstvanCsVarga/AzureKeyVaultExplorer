@@ -141,25 +141,64 @@ func TestTheWorkflowsReadWhatIsWritten(t *testing.T) {
 // Branch protection only waits for the job CI. A job that it does not wait for
 // could fail without anybody being stopped.
 func TestCIWaitsForEveryJob(t *testing.T) {
-	text := workflow(t, "build.yml")
+	lastJobWaitsForAll(t, "build.yml", "ci", "CI", 8)
+}
+
+// The same for the readings of CodeQL. That workflow has no shell of its own,
+// and without one a pipe hides what fails.
+func TestScansWaitsForEveryJob(t *testing.T) {
+	last := lastJobWaitsForAll(t, "codeql.yml", "scans", "Scans", 3)
+	if !strings.Contains(last, "        shell: bash ") {
+		t.Error("scans has no shell that fails if one side of a pipe does")
+	}
+	// It also fails for what a reading of a pull request has found: only if
+	// GitHub has every reading of this commit, and without what master has too.
+	for _, line := range []string{
+		"      security-events: read ",
+		`          if [ "$EVENT" = pull_request ] && grep -q '^success Analyze (' jobs; then` + "\n",
+		`            list() { gh api --paginate "repos/$GITHUB_REPOSITORY/code-scanning/$1&tool_name=CodeQL&per_page=100" --jq "$2" | sort -u; }` + "\n",
+		`            list "analyses?ref=$GITHUB_REF" ".[] | select(.commit_sha == \"$GITHUB_SHA\") | .category" | tee known` + "\n",
+		`            if [ "$(wc -l < known)" -lt "$(grep -c '^success Analyze (' jobs)" ]; then exit 1; fi` + "\n",
+		`            list "alerts?ref=refs/heads/$MASTER&state=open" '.[].number' > old` + "\n",
+		`            list "alerts?ref=$GITHUB_REF&state=open" ".[] | select(.most_recent_instance.commit_sha == \"$GITHUB_SHA\") | .number" | comm -23 - old | tee found` + "\n",
+		"            if [ -s found ]; then exit 1; fi\n",
+		"          EVENT: ${{ github.event_name }}\n",
+		"          MASTER: ${{ github.event.repository.default_branch }}\n",
+	} {
+		if !strings.Contains(last, line) {
+			t.Errorf("scans has no %q", line)
+		}
+	}
+	// A run for an older commit that reports late would say what the newest
+	// one has found.
+	if !strings.Contains(workflow(t, "codeql.yml"), "\nconcurrency:\n  group: ${{ github.workflow }}-${{ github.ref }}\n  cancel-in-progress: ${{ github.event_name == 'pull_request' }}\n") {
+		t.Error("codeql.yml lets two runs of one pull request go on side by side")
+	}
+}
+
+// lastJobWaitsForAll is about the job that a merge waits for: it is the last
+// one of its workflow, waits for all the others, and fails with any of them.
+func lastJobWaitsForAll(t *testing.T, file, id, name string, least int) (last string) {
+	t.Helper()
+	text := workflow(t, file)
 	_, jobs, _ := strings.Cut(text, "\njobs:\n")
 	var names []string
 	for _, found := range regexp.MustCompile(`(?m)^  (\w+):$`).FindAllStringSubmatch(jobs, -1) {
 		names = append(names, found[1])
 	}
-	if len(names) < 8 || names[len(names)-1] != "ci" {
-		t.Fatalf("the jobs are %q, and the last one is not ci", names)
+	if len(names) < least || names[len(names)-1] != id {
+		t.Fatalf("the jobs are %q, and the last one is not %s", names, id)
 	}
-	last := jobs[strings.Index(jobs, "\n  ci:\n"):]
+	last = jobs[strings.Index(jobs, "\n  "+id+":\n"):]
 	needs := regexp.MustCompile(`(?m)^    needs: \[(.*)\]$`).FindStringSubmatch(last)
 	if needs == nil {
-		t.Fatal("ci does not say what it waits for")
+		t.Fatalf("%s does not say what it waits for", id)
 	}
 	if got, want := strings.Split(needs[1], ", "), names[:len(names)-1]; !slices.Equal(got, want) {
-		t.Errorf("ci waits for %q\nand the jobs are %q", got, want)
+		t.Errorf("%s waits for %q\nand the jobs are %q", id, got, want)
 	}
 	for _, line := range []string{
-		"    name: CI\n",
+		"    name: " + name + "\n",
 		"    if: ${{ always() }}\n",
 		"      actions: read ",
 		`          jq -e 'all(.[]; .result == "success" or .result == "skipped")' <<< "$NEEDS"` + "\n",
@@ -169,9 +208,19 @@ func TestCIWaitsForEveryJob(t *testing.T) {
 		"          if [ ! -s jobs ] || grep -v -E '^(success|skipped) ' jobs; then exit 1; fi\n",
 	} {
 		if !strings.Contains(last, line) {
-			t.Errorf("ci has no %q", line)
+			t.Errorf("%s has no %q", id, line)
 		}
 	}
+	// Nothing in it may let a failure pass.
+	if steps := strings.Count(last, "\n      - "); steps != 1 || !strings.Contains(last, "\n    steps:\n      - run: |\n") {
+		t.Errorf("%s has %d steps, want one that always runs", id, steps)
+	}
+	for _, way := range []string{"continue-on-error", "exit 0", "set +", "|| true", "\n        if:"} {
+		if strings.Contains(last, way) {
+			t.Errorf("%s has %q", id, way)
+		}
+	}
+	return last
 }
 
 // A called workflow gets no more than its caller lets it have. If a job of
