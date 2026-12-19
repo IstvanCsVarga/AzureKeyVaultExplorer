@@ -115,14 +115,17 @@ func TestClearLeavesLaterCopiesAlone(t *testing.T) {
 	}
 }
 
-// hold keeps the clipboard from others for a while, as another app could.
-func hold(t *testing.T, d time.Duration) {
+// hold keeps the clipboard from others, as another app could, until release
+// is called. It does not keep it for a time: how long the app tries before it
+// gives up depends on the computer.
+func hold(t *testing.T) (release func()) {
 	t.Helper()
-	opened := make(chan error, 1)
+	opened, let, done := make(chan error, 1), make(chan struct{}), make(chan struct{})
 	go func() {
+		defer close(done)
 		err := withClipboard(func(uintptr) error {
 			opened <- nil
-			time.Sleep(d)
+			<-let
 			return nil
 		}, func(uintptr) {})
 		if err != nil {
@@ -132,23 +135,27 @@ func hold(t *testing.T, d time.Duration) {
 	if err := <-opened; err != nil {
 		t.Fatal(err)
 	}
+	return func() {
+		close(let)
+		<-done
+	}
 }
 
 func TestClipboardInUse(t *testing.T) {
 	needClipboard(t)
-	hold(t, 300*time.Millisecond)
+	time.AfterFunc(300*time.Millisecond, hold(t))
 	mark, err := newBoard().Put("s3cret")
 	if err != nil {
 		t.Errorf("did not wait for another app to finish: %v", err)
 	}
-	hold(t, 3*time.Second)
+	release := hold(t)
 	if err := newBoard().Clear(mark); err == nil {
 		t.Error("says the clipboard was cleared while another app had it")
 	}
 	if _, err := newBoard().Put("another"); err == nil {
 		t.Error("says it copied while another app had the clipboard")
 	}
-	time.Sleep(2 * time.Second)
+	release()
 	if text, _, _ := look(t); text != "s3cret" {
 		t.Errorf("the clipboard holds %q", text)
 	}
