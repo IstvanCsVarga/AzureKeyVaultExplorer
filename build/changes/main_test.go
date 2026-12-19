@@ -151,6 +151,29 @@ func TestScansWaitsForEveryJob(t *testing.T) {
 	if !strings.Contains(last, "        shell: bash ") {
 		t.Error("scans has no shell that fails if one side of a pipe does")
 	}
+	// It also fails for what a reading of a pull request has found: only if
+	// GitHub has every reading of this commit, and without what master has too.
+	for _, line := range []string{
+		"      security-events: read ",
+		`          if [ "$EVENT" = pull_request ] && grep -q '^success Analyze (' jobs; then` + "\n",
+		`            list() { gh api --paginate "repos/$GITHUB_REPOSITORY/code-scanning/$1&tool_name=CodeQL&per_page=100" --jq "$2" | sort -u; }` + "\n",
+		`            list "analyses?ref=$GITHUB_REF" ".[] | select(.commit_sha == \"$GITHUB_SHA\") | .category" | tee known` + "\n",
+		`            if [ "$(wc -l < known)" -lt "$(grep -c '^success Analyze (' jobs)" ]; then exit 1; fi` + "\n",
+		`            list "alerts?ref=refs/heads/$MASTER&state=open" '.[].number' > old` + "\n",
+		`            list "alerts?ref=$GITHUB_REF&state=open" ".[] | select(.most_recent_instance.commit_sha == \"$GITHUB_SHA\") | .number" | comm -23 - old | tee found` + "\n",
+		"            if [ -s found ]; then exit 1; fi\n",
+		"          EVENT: ${{ github.event_name }}\n",
+		"          MASTER: ${{ github.event.repository.default_branch }}\n",
+	} {
+		if !strings.Contains(last, line) {
+			t.Errorf("scans has no %q", line)
+		}
+	}
+	// A run for an older commit that reports late would say what the newest
+	// one has found.
+	if !strings.Contains(workflow(t, "codeql.yml"), "\nconcurrency:\n  group: ${{ github.workflow }}-${{ github.ref }}\n  cancel-in-progress: ${{ github.event_name == 'pull_request' }}\n") {
+		t.Error("codeql.yml lets two runs of one pull request go on side by side")
+	}
 }
 
 // lastJobWaitsForAll is about the job that a merge waits for: it is the last
@@ -186,6 +209,15 @@ func lastJobWaitsForAll(t *testing.T, file, id, name string, least int) (last st
 	} {
 		if !strings.Contains(last, line) {
 			t.Errorf("%s has no %q", id, line)
+		}
+	}
+	// Nothing in it may let a failure pass.
+	if steps := strings.Count(last, "\n      - "); steps != 1 || !strings.Contains(last, "\n    steps:\n      - run: |\n") {
+		t.Errorf("%s has %d steps, want one that always runs", id, steps)
+	}
+	for _, way := range []string{"continue-on-error", "exit 0", "set +", "|| true", "\n        if:"} {
+		if strings.Contains(last, way) {
+			t.Errorf("%s has %q", id, way)
 		}
 	}
 	return last
