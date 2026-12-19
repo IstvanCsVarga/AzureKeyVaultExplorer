@@ -22,12 +22,14 @@ type plan struct {
 	linux, linuxARM     bool
 	macOS, macOSIntel   bool
 	windows, windowsARM bool
-	// What CodeQL reads. It reads Go as Linux builds it.
-	goCode, page, actions bool
+	// What CodeQL reads. It reads Go as one system builds it, so there is one
+	// reading for each.
+	goCode, goWindows, goMac bool
+	page, actions            bool
 }
 
 func everything() plan {
-	return plan{true, true, true, true, true, true, true, true, true, true}
+	return plan{true, true, true, true, true, true, true, true, true, true, true, true}
 }
 
 func planFor(files []string) plan {
@@ -49,23 +51,27 @@ func (p *plan) add(file string) {
 	}
 	three := func() { p.checks, p.linux, p.macOS, p.windows = true, true, true, true }
 	stem := strings.TrimSuffix(strings.TrimSuffix(name, ".go"), "_test")
+	read := stem+".go" == name // CodeQL leaves tests out
 	switch {
 	case stem != name && (strings.HasSuffix(stem, "_amd64") || strings.HasSuffix(stem, "_arm64")): // Go for one processor
 		*p = everything()
 	case only("darwin"):
 		p.checks, p.macOS, p.macOSIntel = true, true, true
+		p.goMac = p.goMac || read
 	case only("windows"):
 		p.checks, p.windows, p.windowsARM = true, true, true
+		p.goWindows = p.goWindows || read
 	case only("linux"), under("internal/clipboard/linux"):
-		p.checks, p.linux, p.linuxARM, p.goCode = true, true, true, true
+		p.checks, p.linux, p.linuxARM = true, true, true
+		p.goCode = p.goCode || read
 	case under("build"): // how all of them are built and packaged, and this program
 		*p = everything()
 	case under("testdata"): // the tests of the window read it, and there is a page in it
 		three()
 		p.goCode, p.page = true, true
-	case strings.HasSuffix(name, ".go"):
+	case strings.HasSuffix(name, ".go"): // a pull request has it read for Linux, and master for the others too
 		three()
-		p.goCode = true
+		p.goCode = p.goCode || read
 	case under("frontend"): // every system shows the page with a web view of its own
 		three()
 		p.page = true
@@ -83,7 +89,7 @@ func (p plan) outputs() string {
 	for _, language := range []struct {
 		name string
 		read bool
-	}{{"go", p.goCode}, {"javascript-typescript", p.page}, {"actions", p.actions}} {
+	}{{"go", p.goCode}, {"go-windows", p.goWindows}, {"go-darwin", p.goMac}, {"javascript-typescript", p.page}, {"actions", p.actions}} {
 		if language.read {
 			languages = append(languages, `"`+language.name+`"`)
 		}

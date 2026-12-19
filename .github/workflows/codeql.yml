@@ -40,11 +40,14 @@ jobs:
         env:
           EVENT: ${{ github.event_name }}
 
+  # It reads Go as one system builds it, so there are three readings of Go: for
+  # Linux, for Windows, which Linux can build, and for macOS on a Mac, because
+  # much of that code is in C.
   analyze:
     name: Analyze
     needs: changes
     if: needs.changes.outputs.codeql != '[]'
-    runs-on: ubuntu-24.04
+    runs-on: ${{ matrix.language == 'go-darwin' && 'macos-26' || 'ubuntu-24.04' }}
     timeout-minutes: 60
     permissions:
       contents: read
@@ -57,15 +60,17 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - if: matrix.language == 'go'
+      - if: startsWith(matrix.language, 'go')
         uses: ./.github/setup
-      - if: matrix.language == 'go'
+      - if: startsWith(matrix.language, 'go')
         run: wails3 task page
+      - if: matrix.language == 'go-windows'
+        run: echo GOOS=windows >> "$GITHUB_ENV"
       - uses: github/codeql-action/init@819595899d1cfe1cc8699600736abce75d59edb3 # v4.39.6
         with:
-          languages: ${{ matrix.language }}
-          build-mode: ${{ matrix.language == 'go' && 'manual' || 'none' }}
-      - if: matrix.language == 'go'
+          languages: ${{ startsWith(matrix.language, 'go') && 'go' || matrix.language }}
+          build-mode: ${{ startsWith(matrix.language, 'go') && 'manual' || 'none' }}
+      - if: startsWith(matrix.language, 'go')
         run: go build ./...
       - uses: github/codeql-action/analyze@819595899d1cfe1cc8699600736abce75d59edb3 # v4.39.6
         with:
